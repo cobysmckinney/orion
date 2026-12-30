@@ -7,7 +7,7 @@ import {
 } from "../bot-handoff.js";
 import { endsTurnWithDone, withoutDoneText } from "./mark-done.js";
 import {
-  checkInstructions, contributionPlan, leadChecks, NO_ANSWER, noteForAnswer, planChecks, possibleChecks, reasonsNote, recordQuotes, recordReport,
+  checkInstructions, contributionPlan, leadChecks, NO_ANSWER, noteForAnswer, planChecks, possibleChecks, recordQuotes, recordReport,
 } from "./board-checks.js";
 import { replyProse } from "./history-view.js";
 import { SENT_RESULT_CHARS } from "../constants.js";
@@ -665,17 +665,15 @@ export async function startBotBoard(ctx, turn, offered) {
     addedNote = note && "\n\n" + note;
     return note ? { answer, note } : null;
   }
-  // For a board that closed early: its reports no longer matter, only why
-  // the outcome is Partial.
-  function noteReasons(_frame, reply, tools) {
-    const answer = finalAnswer(reply, tools);
-    if (answer === null || !turn.current.helpersPartial && !turn.current.incompleteGuests?.size) return null;
-    return withNote(answer, reasonsNote(corrected() ? new Map([["The bots stopped when you updated the request.", []]]) : board.reasons));
+  // A board that closes early: the answer still gets the reasons.
+  function close(reason) {
+    board.closed = true;
+    board.partial(reason);
+    turn.policy = { ...turn.policy, noteAnswer };
   }
   function interrupted() {
     if (!members.length) return;
-    board.partial("The time limit was reached before the bots finished.");
-    turn.policy = { ...turn.policy, noteAnswer: noteReasons };
+    close(corrected() ? "The bots stopped when you updated the request." : "The time limit was reached before the bots finished.");
     turn.boardNote = () => "Collaboration was interrupted. Follow the latest user message and flag any outstanding checks.";
   }
   if (!ready()) return interrupted();
@@ -687,8 +685,7 @@ export async function startBotBoard(ctx, turn, offered) {
     if (!members.length) return;
     const reason = "Collaboration was not approved. No invitations were sent.";
     turn.boardNote = () => reason;
-    board.partial(reason);
-    turn.policy = { ...turn.policy, noteAnswer: noteReasons };
+    close(reason);
     turn.sink.activity(reason, "warning");
     return;
   }
@@ -1039,11 +1036,15 @@ export async function startBotBoard(ctx, turn, offered) {
   turn.views.response = () => canInvite() ? holdAddress(response()) : response();
   // The answer stays as the lead wrote it. The note goes after it.
   function noteAnswer(frame, reply, tools) {
-    if (corrected() || !board.current()) return noteReasons(frame, reply, tools);
     const answer = finalAnswer(reply, tools);
-    if (answer === null || !board.evidence.size && !turn.current.helpersPartial && !turn.current.incompleteGuests?.size) return null;
+    if (answer === null) return null;
+    // After an update the answer is about the new message. Only what already
+    // made the request Partial still matters.
+    const closed = Boolean(board.closed || corrected() || !board.current());
+    if ((closed || !board.evidence.size) && !turn.current.helpersPartial && !turn.current.incompleteGuests?.size) return null;
     board.checked = false;
-    const note = noteForAnswer(board, frame, answer);
+    const note = noteForAnswer(board, frame, answer, closed);
+    if (closed) return withNote(answer, note);
     if (!ready() || !Object.values(board.checks).some(Boolean)) board.checked = false;
     const plan = board.procedureCandidate;
     if (board.checked && plan && board.reviewable && !turn.reviewedDirection && !ctx.knowledgeHolds.length && !invitations.notices.length &&

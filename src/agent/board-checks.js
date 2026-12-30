@@ -5,8 +5,8 @@
 // holds and who approved what is for the lead, which has the posts and the
 // checks to make. The host knows only what guests submitted as data: their
 // status, their gaps, and findings with sources and quotes. After the answer, which is
-// delivered whole, it may add one note with those, and only what the answer
-// lacks. The outcome is Partial for a gap in them, whatever the answer says.
+// delivered whole, it may add one note with those. It leaves out only values the
+// answer already shows. The outcome is Partial for a gap in them, whatever the answer says.
 import { correctedQuotes, quoteTotals, totalsForLead, totalsNote } from "./board-quotes.js";
 import { datesIn, daysApart, sameDate } from "./reported-dates.js";
 import { OTHER_ZONE, readScale, sameCurrency, sameTimes, withoutTimes } from "./reported-values.js";
@@ -239,10 +239,6 @@ function hasWords(answer, value) {
   const words = wordsIn(answer), numbers = numbersIn(answer);
   return [...factWords(value)].every(word => words.has(word) || [...wordsIn(word)].every(part => words.has(part)) || /^\d/.test(word) && [...numbersIn(word)].every(number => numbers.has(number)));
 }
-// Whether the answer itself says that something about this is missing. Read
-// only in English: in another language the note is added as well.
-const lacking = /\b(?:no|not|none|never|cannot|without|missing|unknown|unclear|unconfirmed|unverified|incomplete|partial(?:ly)?|pending|outstanding|unavailable|fail\w*|gaps?|blocked)\b|n[’']t\b/i;
-const admits = (answer, names) => answer.split(/[.!?](?=\s)|\n/).some(sentence => names(sentence) && lacking.test(sentence));
 
 export const NO_ANSWER = "No answer from @ to a question.";
 
@@ -252,16 +248,12 @@ const reasonsText = (reasons, named = []) => [...reasons ?? []].flatMap(([reason
   const left = reason === NO_ANSWER ? bots.filter(bot => !named.includes(bot.handle)) : bots;
   return bots.length && !left.length ? [] : [reason.replace("@", () => handles(left))];
 });
-const asNote = notes => notes.length ? "Note: " + notes.join(" ") : "";
-export const reasonsNote = reasons => asNote(reasonsText(reasons));
 
 function noteFor({ conflicts, incomplete, shortened, unsourced, silent, quotes }, answer, reasons) {
   const notes = [];
-  const add = (text, shown) => { if (!shown) notes.push(text); };
-  const admitted = items => items.every(item => admits(answer, sentence => hasWords(sentence, item.handle)));
   for (const [key, said] of [...conflicts].slice(0, 2)) {
     const values = byValue(said.map(item => ({ ...item, value: shorten(item.value, 60) })));
-    add("Findings on " + shorten(key, 60) + ": " + attributed(values) + ".", said.every(item => hasWords(answer, item.value)));
+    if (!said.every(item => hasWords(answer, item.value))) notes.push("Findings on " + shorten(key, 60) + ": " + attributed(values) + ".");
   }
   const numbers = numbersIn(answer);
   // Cents are enough to find most amounts. One with more decimals is looked
@@ -270,23 +262,32 @@ function noteFor({ conflicts, incomplete, shortened, unsourced, silent, quotes }
     new RegExp("(?<![\\d.,])" + RegExp.escape(text) + "(?!\\d|[.,]\\d)").test(answer);
   const totals = totalsNote(quotes, has);
   if (totals) notes.push(totals);
-  if (incomplete.length) add("Incomplete report from " + handles(incomplete) + ".", admitted(incomplete));
+  // These are always added. Whether the answer says the same in its own words
+  // would be a guess.
+  if (incomplete.length) notes.push("Incomplete report from " + handles(incomplete) + ".");
   if (shortened.length) notes.push(shortened.length > 1 ? "The reports from " + handles(shortened) + " were shortened." : handles(shortened) + "'s report was shortened.");
-  if (silent.length) add("No report from " + handles(silent) + ".", admitted(silent));
-  if (unsourced) add("No opened source is recorded for this request.", admits(answer, sentence => /\b(?:sources?|evidence|citations?)\b/i.test(sentence)));
-  return asNote([...notes, ...reasonsText(reasons, silent.map(item => item.handle))]);
+  if (silent.length) notes.push("No report from " + handles(silent) + ".");
+  if (unsourced) notes.push("No opened source is recorded for this request.");
+  notes.push(...reasonsText(reasons, silent.map(item => item.handle)));
+  return notes.length ? "Note: " + notes.join(" ") : "";
 }
 
 // Reads the reports for the outcome and the answer only for the values it
 // already shows. Returns the note to add after it, or "". A request that ends
-// Partial because of its bots always says why, there or in the answer.
-export function noteForAnswer(board, turn, answer) {
+// Partial because of its bots always says why. closed: the answer is no longer
+// about these reports, so only what already made the request Partial counts.
+export function noteForAnswer(board, turn, answer, closed = false) {
   const assessment = assessBoard(board, turn.replyRecord);
+  if (closed) {
+    assessment.quotes = quoteTotals([]);
+    if (!board.factsPartial) Object.assign(assessment, { conflicts: new Map(), unsourced: false, partial: false });
+  }
+  // An interrupted board has its own reason, not each guest that it stopped.
+  if (board.closed) Object.assign(assessment, { incomplete: [], shortened: [], silent: [] });
   // A guest whose only post was a question has no report.
-  const asked = (board.members ?? []).filter(member => turn.current.incompleteGuests?.has(member.id) && !board.evidence.has(member.id));
-  assessment.incomplete.push(...asked);
+  else assessment.incomplete.push(...(board.members ?? []).filter(member => turn.current.incompleteGuests?.has(member.id) && !board.evidence.has(member.id)));
   const { gaps, unresolved, corroborated, partial } = assessment;
-  if (partial) turn.current.helpersPartial = true;
+  if (partial) turn.current.helpersPartial = board.factsPartial = true;
   // Suggesting to repeat a split needs facts that two contributors support
   // from different sources and that reached the user. It is no opinion on
   // the answer.

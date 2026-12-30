@@ -2204,6 +2204,29 @@ test("a request without checks also says why it ends Partial", async t => {
   }
 });
 
+test("an update while the lead answers keeps the real reason, not that the bots stopped", async t => {
+  for (const [first, note] of [
+    [calls(["submit_report", { status: "partial", summary: "Step two is unclear.", gaps: ["Who does it."] }]), "\n\nNote: Incomplete report from @Cedar."],
+    [answer("Step two is clear."), ""],
+  ]) {
+    removeTree(CONFIG_DIR);
+    const ids = ["Cedar", "Maple"].map(name => make(name).id), text = "Check the plan. @Cedar @Maple";
+    const started = Promise.withResolvers(), finish = Promise.withResolvers();
+    const { agent, requests } = await setup(t, (_request, i) => {
+      if (i === 3) { started.resolve(); return finish.promise; }
+      return i === 1 ? first : answer(i === 2 ? "Fine." : "The new plan is ready.");
+    });
+    const work = agent.submit(text, { board: invitedBots(text, null, ids) });
+    await started.promise;
+    await agent.submit("/update Use the new plan.");
+    finish.resolve(answer("The plan is ready."));
+    await work;
+    assert.deepEqual(requests.map(request => request.bot), ["Cedar", "Maple", null, null]);
+    assert.equal(agent.conversation.at(-1).content, "The new plan is ready." + note);
+    assert.equal(agent.sessionSnapshot().replyRecords.at(-1).outcome, note ? "Partial" : "Finished");
+  }
+});
+
 test("a note after the answer is not part of the lead's draft", async t => {
   const draft = "Hello Ana, see you on Friday.";
   const { agent, final } = await verifiedBoard(t, "Prepare a note for Ana.", [draft,

@@ -115,11 +115,12 @@ test("an incomplete report is named at any length, and one the host shortened sa
   ]) for (const request of ["Compare the supplier quotes.", "Check the plan."]) {
     assert.equal(note({ status, summary: "A base USD 95.".padEnd(length, "x"), gaps }, request), expected, status + " " + length + " " + request);
   }
-  // Naming the bot is not enough. The answer has to say that something is missing.
+  // The answer's own wording never replaces the note.
   const partial = { status: "partial", summary: "A base USD 95.", gaps: ["Delivery fee missing"] };
-  assert.equal(note(partial, "Check the plan.", "Thanks to @Cedar, the plan is ready."), incomplete);
-  assert.equal(note(partial, "Check the plan.", "No changes. Cedar checked the plan."), incomplete);
-  assert.equal(note(partial, "Check the plan.", "Cedar could not find the delivery fee."), "");
+  for (const answer of ["Thanks to @Cedar, the plan is ready.", "Cedar found no problems with the plan.", "Cedar and Maple agree there are no hidden fees.",
+    "Cedar could not find the delivery fee."]) assert.equal(note(partial, "Check the plan.", answer), incomplete, answer);
+  const unsourced = { status: "complete", summary: "Green." };
+  assert.equal(note(unsourced, "Compare the reports and cite sources.", "The sources leave no doubt."), "Note: No opened source is recorded for this request.");
 });
 
 test("a guest is asked only for the facts its own part needs", () => {
