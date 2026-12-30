@@ -119,9 +119,13 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     guard?.();
     let next;
     try { next = await googleAccess(previous, { signal, fetchImpl }); }
-    catch {
+    catch (error) {
       signal?.throwIfAborted();
-      throw new AppProblem("Google could not renew access. Check your network or reconnect Google Workspace.", "expired");
+      // Here "invalid" concerns the saved OAuth client. An invalid search
+      // or message ID from a later Gmail request needs different guidance.
+      const problem = appProblem(error);
+      if (problem.reason === "invalid") throw new AppProblem(problem.message, "invalid_client");
+      throw problem;
     }
     signal?.throwIfAborted();
     if (next !== previous) await accounts.rotate(current, next);
