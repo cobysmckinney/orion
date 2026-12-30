@@ -42,9 +42,12 @@ function mockUi() {
   return ui;
 }
 let callSerial = 0;
-function call(name, args = {}) {
-  return finishReply({ role: "assistant", content: null, tool_calls: [{ id: `call-${++callSerial}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
+function calls(...specs) {
+  return finishReply({ role: "assistant", content: null, tool_calls: specs.map(([name, args = {}]) => ({
+    id: `call-${++callSerial}`, type: "function", function: { name, arguments: JSON.stringify(args) },
+  })) }, "tool_calls");
 }
+const call = (name, args) => calls([name, args]);
 function custom(name, execute, effect = "mutating") {
   return { name, execute, definition: { type: "function", effect, function: { name, description: "Fixture operation", parameters: { type: "object", properties: {}, additionalProperties: false } } } };
 }
@@ -674,16 +677,20 @@ test("the /models picker left open past the deadline still applies the model pic
   agent.quit();
 });
 
-test("a request past its deadline between rounds wraps up with a normal final reply", async () => {
+test("a long read keeps its result but skips a later change in the same reply at the deadline", async () => {
   config("REQUEST_DEADLINE_MS=60000\n");
+  await askBefore("make_change");
   const ui = mockUi();
   let release;
   const sent = [];
-  let round = 0;
-  const tools = [custom("long_read", () => new Promise((resolve) => { release = resolve; }), "read-only")];
+  let round = 0, changes = 0;
+  const tools = [
+    custom("long_read", () => new Promise((resolve) => { release = resolve; }), "read-only"),
+    custom("make_change", () => { changes++; return { ok: true }; }),
+  ];
   const { agent } = await agentWith(async (messages, _onText, _signal, options) => {
     sent.push({ text: JSON.stringify(messages), options });
-    return ++round === 1 ? call("long_read") : final("Here is what I found, and what remains.");
+    return ++round === 1 ? calls(["long_read"], ["make_change"]) : final("Here is what I found, and what remains.");
   }, { tools, ui });
   mock.timers.enable({ apis: ["setTimeout", "Date"] });
   try {
@@ -694,6 +701,12 @@ test("a request past its deadline between rounds wraps up with a normal final re
     await running;
   } finally { mock.timers.reset(); }
   assert.equal(round, 2);
+  assert.equal(changes, 0);
+  assert.equal(ui.events.some(([kind]) => kind === "approval"), false);
+  assert.equal(toolResult(agent, 0).text, "findings");
+  assert.equal(toolResult(agent, 1).not_executed, true);
+  assert.match(toolResult(agent, 1).error, /time budget/);
+  assert.match(sent[1].text, /findings/);
   assert.match(sent[1].text, /used its time budget \(REQUEST_DEADLINE_MS\)/);
   assert.equal(sent[1].options.toolChoice, "none");
   // The budget, not the model, ended the work: Partial, and the next plain
@@ -701,6 +714,87 @@ test("a request past its deadline between rounds wraps up with a normal final re
   assert.deepEqual(endRuns(ui), ["Partial"]);
   assert.equal(ui.events.filter((event) => event[0] === "continuation").at(-1)[1]?.outcome, "Partial");
   assert(!ui.events.some((event) => event[0] === "message" && /ERROR/.test(event[1])));
+});
+
+test("a change that throws after the deadline stays unknown and later calls never start", async t => {
+  config("REQUEST_DEADLINE_MS=60000\nCONFIRM_TOOLS=0\n");
+  const ran = [], choices = [];
+  const tools = [
+    custom("send_invoice", () => {
+      ran.push("send");
+      t.mock.timers.tick(61_000);
+      throw new Error("Receipt lost");
+    }),
+    custom("confirm_invoice", () => { ran.push("confirm"); return { ok: true }; }, "read-only"),
+    custom("next_change", () => { ran.push("change"); return { ok: true }; }),
+  ];
+  const { agent, ui } = await agentWith(async (_messages, _stream, _signal, options) => {
+    choices.push(options.toolChoice);
+    return choices.length === 1 ? calls(["send_invoice"], ["confirm_invoice"], ["next_change"]) : final("No receipt.");
+  }, { tools });
+  t.after(() => agent.quit());
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await agent.submit("Send the invoice and confirm it");
+  assert.deepEqual(ran, ["send"]);
+  assert.equal(toolResult(agent, 0).outcome_unknown, true);
+  for (const index of [1, 2]) {
+    assert.equal(toolResult(agent, index).not_executed, true);
+    assert.match(toolResult(agent, index).error, /time budget/);
+  }
+  assert.deepEqual(choices, [undefined, "none"]);
+  assert.deepEqual(endRuns(ui), ["Unknown"]);
+  const { taskEvidence } = loadSession(agent.recoveryId);
+  assert.deepEqual(taskEvidence.actions.map(action => action.state), ["outcome_unknown"]);
+  assert.equal(createTaskEvidence(taskEvidence.taskId, taskEvidence).unknownFor("send_invoice", {})?.id, taskEvidence.actions[0].id);
+});
+
+test("a change that runs out of time during its checkpoint is recorded as not executed", async t => {
+  config("REQUEST_DEADLINE_MS=60000\n");
+  await askBefore("make_change");
+  let changes = 0, checkpoints = 0;
+  const choices = [];
+  const { agent, ui } = await agentWith(async (_messages, _stream, _signal, options) => {
+    choices.push(options.toolChoice);
+    return choices.length === 1 ? call("make_change") : final("No change made.");
+  }, {
+    tools: [custom("make_change", () => { changes++; return { ok: true }; })],
+    deps: { async saveRecovery(state, ...args) {
+      if (state.taskEvidence?.actions[0]?.state === "outcome_unknown") {
+        checkpoints++;
+        t.mock.timers.tick(61_000);
+      }
+      return saveRecovery(state, ...args);
+    } },
+  });
+  t.after(() => agent.quit());
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await agent.submit("Make a change");
+  assert.equal(checkpoints, 1);
+  assert.equal(changes, 0);
+  assert.equal(ui.events.some(([kind]) => kind === "approval"), false);
+  assert.equal(toolResult(agent).not_executed, true);
+  assert.match(toolResult(agent).error, /time budget/);
+  assert.equal(loadSession(agent.recoveryId).taskEvidence.actions[0].state, "not_executed");
+  assert.deepEqual(choices, [undefined, "none"]);
+  assert.deepEqual(endRuns(ui), ["Blocked"]);
+});
+
+test("a slow approval preview cannot start a prompt or change before the deadline timer catches up", async t => {
+  config("REQUEST_DEADLINE_MS=60000\n");
+  await askBefore("make_change");
+  let clock = 0, changes = 0, requests = 0;
+  const tool = custom("make_change", () => { changes++; return { ok: true }; });
+  tool.definition.approvalDetail = () => { clock += 61_000; return { approval_text: "Make a change" }; };
+  const { agent, ui } = await agentWith(async () => ++requests === 1 ? call("make_change") : final("Skipped."), { tools: [tool] });
+  t.after(() => agent.quit());
+  t.mock.method(performance, "now", () => clock);
+  await agent.submit("Make a change");
+  assert.equal(clock, 61_000);
+  assert.equal(ui.events.some(([kind]) => kind === "approval"), false);
+  assert.equal(changes, 0);
+  assert.equal(toolResult(agent).not_executed, true);
+  assert.match(toolResult(agent).error, /time budget/);
+  assert.equal(requests, 2);
 });
 
 test("a malformed bridge request in the deadline wrap-up cannot start another round", async () => {
@@ -876,10 +970,7 @@ test("an open ask_user does not stop the clock while a subagent beside it keeps 
     const text = JSON.stringify(messages);
     if (text.includes("GIZMO SUBAGENT: worker")) return messages.some((message) => message.role === "tool") ? call("submit_report", { status: "complete", summary: "Looked up." }) : call("slow_lookup");
     if (messages.some((message) => message.role === "tool")) return final("Done.");
-    return finishReply({ role: "assistant", content: null, tool_calls: [
-      { id: `call-${++callSerial}`, type: "function", function: { name: "ask_user", arguments: JSON.stringify({ question: "Which folder?" }) } },
-      { id: `call-${++callSerial}`, type: "function", function: { name: "delegate_task", arguments: JSON.stringify({ agent: "worker", task: "Look it up" }) } },
-    ] }, "tool_calls");
+    return calls(["ask_user", { question: "Which folder?" }], ["delegate_task", { agent: "worker", task: "Look it up" }]);
   };
   const { agent } = await agentWith(api, { tools, ui });
   mock.timers.enable({ apis: ["setTimeout", "Date"] });

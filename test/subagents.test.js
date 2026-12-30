@@ -986,14 +986,17 @@ test("a malformed bridge report at the deadline stops without another reply or u
   const { api } = router({
     root: () => ++rootCalls === 1 ? final('orion: delegate_task({"task":"Find a file"})') : final(),
     child: () => {
-      if (++childCalls === 1) {
-        t.mock.timers.tick(61_000);
-        return final('orion: find_files({"pattern":"notes"})');
-      }
+      if (++childCalls === 1) return final('orion: find_files({"pattern":"notes"})');
       return final('orion: submit_report({"status":"complete","summary":"Untrusted summary","findings":[{"key":"cost","value":3}]})');
     },
   });
   const { agent, ui } = await agentWith(api, outcomeUi());
+  // Expire as the read finishes. The report must still account for it.
+  const finished = ui.toolFinished;
+  ui.toolFinished = (tool, ...args) => {
+    finished(tool, ...args);
+    if (tool.name === "find_files") t.mock.timers.tick(61_000);
+  };
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   await agent.submit("Find it");
   const result = ui.events.find(([kind, name]) => kind === "toolFinished" && name === "delegate_task")[3];
