@@ -125,7 +125,7 @@ const outline = (build) => snapshotOf(standInDocument(build)).content.split("\n"
 // A tab's webContents for the page driver. Runtime.evaluate runs the
 // expression in the tab's current document; an isolated world belongs to the
 // document it was made in. onInput(method, params) sees each input event.
-function standInTab(firstPage) {
+function standInTab(firstPage, options) {
   const listeners = [], detachListeners = [];
   const worlds = new Map();
   const tab = { page: firstPage, destroyed: false, loading: false, sent: [], expressions: [], onInput: () => {} };
@@ -165,7 +165,7 @@ function standInTab(firstPage) {
     getTitle: () => { alive(); return tab.page.document.title; },
     capturePage: async () => { alive(); return { isEmpty: () => true }; },
   };
-  tab.driver = createPageDriver(tab.webContents);
+  tab.driver = createPageDriver(tab.webContents, options);
   return tab;
 }
 
@@ -174,6 +174,41 @@ const refsIn = (content) => [...content.matchAll(/\[(e\d+)\]/g)].map((match) => 
 // --- Refs across documents (#96) ---------------------------------------------
 
 const accountPage = (label) => standInDocument((el) => el("body", {}, el("h1", {}, "Account"), el("button", {}, label)), { url: "https://example.test/account" });
+
+test("an aborted navigation without a commit never returns the old outline", async () => {
+  const tab = standInTab(accountPage("Cancel"));
+  const first = await tab.driver.run("snapshot", {});
+  assert.match(first.content, /\[e1\] button "Cancel"/);
+  const url = "https://example.test/next";
+  for (const code of ["ERR_ABORTED", "ERR_NAME_NOT_RESOLVED"]) {
+    tab.webContents.loadURL = async () => { throw Object.assign(new Error(code), { code }); };
+    const outlines = () => tab.expressions.filter(expression => expression.includes('"method":"outline"')).length;
+    const before = outlines();
+    const result = await tab.driver.navigate(url, undefined, { snapshot: true });
+    assert.equal(result.ok, undefined);
+    assert.equal(result.page, undefined);
+    assert.match(result.error, new RegExp(code));
+    assert.equal(result.url, first.url);
+    assert.equal(outlines(), before, "the driver never built an outline for the failed navigation");
+  }
+
+  // The URL alone cannot distinguish a reload from the unchanged page.
+  tab.webContents.reload = () => tab.load(accountPage("Save"));
+  const reloaded = await tab.driver.travel("reload", undefined, { snapshot: true });
+  assert.equal(reloaded.ok, true);
+  assert.match(reloaded.page.content, /\[e2\] button "Save"/);
+  assert.equal(await tab.driver.describeRef("e1"), null);
+});
+
+test("a reload that never reports a result times out without claiming a commit", async () => {
+  const tab = standInTab(accountPage("Cancel"), { loadTimeoutMs: 80 });
+  tab.webContents.reload = () => {};
+  const result = await tab.driver.travel("reload", AbortSignal.timeout(1_500), { snapshot: true });
+  assert.equal(result.timed_out, true);
+  assert.equal(result.outcome_unknown, true);
+  assert.equal(result.ok, undefined);
+  assert.equal(result.page, undefined);
+});
 
 test("a ref from an earlier document never names a control of a later one", async () => {
   const tab = standInTab(accountPage("Cancel"));
