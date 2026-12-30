@@ -2,7 +2,7 @@
 // is checked in the built renderer (test/helpers/editor-smoke.js).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { clearDraft, findDraft, putDraft, strandedDrafts, suggestionProblem } from "../src/desktop/renderer/skill-drafts.js";
+import { clearDraft, createDraftStore, findDraft, putDraft, strandedDrafts, suggestionProblem } from "../src/desktop/renderer/skill-drafts.js";
 
 const place = (owner, id = "report", kind = "skill") => ({ owner, kind, id });
 
@@ -18,11 +18,45 @@ test("a draft belongs to one bot, one kind of item and one name", () => {
   assert.deepEqual(clearDraft(drafts, place("main")).map(draft => draft.owner), ["aaaaaaaa"]);
 });
 
-test("a finished save clears the text it saved, not text typed since", () => {
-  const drafts = putDraft([], place("main"), { initial: "a", text: "newer" });
-  assert.equal(clearDraft(drafts, place("main"), "older").length, 1);
-  assert.equal(clearDraft(drafts, place("main"), "newer").length, 0);
-  assert.equal(clearDraft(drafts, place("main")).length, 0);
+test("a draft saves once at a time and keeps a refusal", async () => {
+  const store = createDraftStore();
+  let drawn = 0;
+  const stop = store.subscribe(() => { drawn++; });
+  store.put(place("main"), { initial: "a", text: "b" });
+  store.put(place("aaaaaaaa"), { initial: "a", text: "c" });
+  const calls = [];
+  const save = () => store.save(place("main"), draft => {
+    const { promise, resolve, reject } = Promise.withResolvers();
+    calls.push({ text: draft.text, resolve, reject });
+    return promise;
+  });
+  const first = save();
+  await save();
+  assert.deepEqual(calls.map(call => call.text), ["b"], "a second save waits for the first to end");
+  assert.equal(findDraft(store.all(), place("main")).saving, true);
+  assert.equal(findDraft(store.all(), place("aaaaaaaa")).saving, undefined, "another bot's draft is not saving");
+  assert.deepEqual(strandedDrafts(store.all(), { owner: "main", kind: "skill" }, []), [], "its own save can take the item off the list");
+  calls[0].reject(new Error("Sample refusal"));
+  await first;
+  const refused = findDraft(store.all(), place("main"));
+  assert.deepEqual([refused.text, refused.saving, refused.error], ["b", false, "Sample refusal"]);
+  const second = save();
+  assert.equal(findDraft(store.all(), place("main")).error, "");
+  calls[1].resolve();
+  await second;
+  assert.deepEqual(store.all().map(draft => draft.owner), ["aaaaaaaa"]);
+  await store.save(place("main"), () => assert.fail("nothing is left to save"));
+  assert.ok(drawn >= 6);
+  stop();
+});
+
+test("leaving the page keeps edited text only", () => {
+  const store = createDraftStore();
+  store.put(place("main", "opened"), { name: "opened" });
+  store.put(place("main", "unchanged"), { initial: "a", text: "a" });
+  store.put(place("main", "edited"), { initial: "a", text: "b" });
+  store.dropUnchanged();
+  assert.deepEqual(store.all().map(draft => draft.id), ["edited"]);
 });
 
 test("only edited text of the bot on screen is offered once its item is gone", () => {

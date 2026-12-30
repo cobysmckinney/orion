@@ -87,6 +87,23 @@ export function returnFocus(element) {
   nearest?.focus();
 }
 
+// The rows of a page from one row on: itself, those after it, then those
+// before it, nearest first.
+export function rowsFrom(page, row) {
+  const rows = [...page.querySelectorAll(".row")];
+  const index = rows.indexOf(row);
+  return index < 0 ? rows : [...rows.slice(index), ...rows.slice(0, index).reverse()];
+}
+
+// Focus a row, never a control in it that decides something: a held Enter
+// would go on to use it. element: a row, or a page without one.
+export function focusRow(element) {
+  if (!element) return;
+  const heading = element.querySelector(".row-head");
+  if (!heading) element.tabIndex = -1;
+  (heading ?? element).focus();
+}
+
 // Where focus goes when a prompt appears:
 //   "stay"    the user is typing in a field that still works: leave it there
 //   "card"    the user was typing (the message box has just been disabled):
