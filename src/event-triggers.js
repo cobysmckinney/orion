@@ -18,6 +18,11 @@ import { MIN_INTERVAL_MINUTES } from "./schedule-spec.js";
 
 const QUIET = { outcome: "Finished", quiet: true };
 const MAIL_MEMORY = 500;
+// How many failed checks in a row pause a trigger.
+const MAX_FAILURES = 3;
+// How many unchanged checks an empty file gets before it waits like any
+// other file: for a change in the folder or the rule's interval.
+const EMPTY_CHECKS = 3;
 const MIN_GAP = MIN_INTERVAL_MINUTES * 60_000;
 const clock = deps => (deps.now ?? Date.now)();
 
@@ -52,6 +57,7 @@ async function baseline(config, botId, deps, initial = false) {
   const event = { ...config, started, checked: started };
   delete event.seen;
   delete event.pendingFiles;
+  delete event.emptyChecks;
   delete event.gap;
   delete event.failures;
   const verify = jobs => {
@@ -93,8 +99,20 @@ function waitingItems(job, rows) {
 }
 
 // Compare file identities in this process only. A name alone could refer
-// to a different file by the time the dialog closes.
-const describeFile = (_, stat) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs];
+// to a different file by the time the dialog closes. A new file can reuse
+// the number of a deleted one, but not the time it was created.
+const describeFile = (_, { dev, ino, birthtimeNs, size, mtimeNs, ctimeNs }) =>
+  ({ file: [dev, ino, birthtimeNs].join(":"), size, times: [mtimeNs, ctimeNs] });
+
+// A file that only grew is the reviewed one, still being copied. It has to
+// stay unchanged for two checks after the resume like any other arrival.
+function sameWaiting(reviewed, current) {
+  return reviewed.length === current.length && reviewed.every((row, index) => {
+    const now = current[index];
+    return isDeepStrictEqual(row, now) || Boolean(row.details && row.stamp === now.stamp &&
+      row.details.file === now.details?.file && now.details.size > row.details.size);
+  });
+}
 
 async function resumeSnapshot(job, deps, phase) {
   const { event, ownerBotId = null } = job;
@@ -172,7 +190,7 @@ export async function eventBaselines(triggers, options, current) {
     const approved = include.get(job.id);
     const { ready, verify, rows } = await resumeSnapshot(job, deps, approved ? "confirm" : "skip");
     if (approved) {
-      if (!isDeepStrictEqual(waitingItems(job, rows), approved)) throw changed();
+      if (!sameWaiting(approved, waitingItems(job, rows))) throw changed();
       if (ready.source === "file") {
         // The ordinary two stable checks and cooldown still apply.
         const seen = new Set(job.event.seen);
@@ -256,13 +274,16 @@ function validCursor(job, at) {
 
 const tooSoon = (event, at) => event?.action === "run" && event.lastMatch <= at && at - event.lastMatch < MIN_GAP;
 
+// Copies still arriving are looked at again on the scheduler's next tick.
+const settling = event => Boolean(event.pendingFiles?.length) && !(event.emptyChecks >= EMPTY_CHECKS);
+
 export function eventReady(job, jobs, signals, now) {
   const event = job.event;
   if (!job.enabled || !isEventTask(job) || !event || tooSoon(event, now)) return false;
   // A startup delay in the previous child can put its match just inside
   // the cooldown. Leave even a due poll intact until the next tick.
   if (Date.parse(job.next_run_at) <= now) return true;
-  if (event.source === "file") return Boolean(event.pendingFiles?.length || signals.changed(job.id));
+  if (event.source === "file") return settling(event) || Boolean(signals.changed(job.id));
   if (event.source !== "task") return false;
   const task = jobs.find(item => item.id === event.binding?.id);
   return !task || (task.last_status !== "running" && (task.last_run_at ?? null) !== event.version);
@@ -277,14 +298,26 @@ function pendingRevisions({ files, next }) {
   return [...(next.pendingFiles ?? []), ...files.map(row => row.revision)];
 }
 
+// A file still pending with the revision of the previous check is empty.
+// Every other one became ready. Count only checks that saw nothing else.
+function countEmptyChecks(event, pendingFiles) {
+  const previous = new Set(event.pendingFiles);
+  if (!pendingFiles.length || !pendingFiles.every(revision => previous.has(revision))) return {};
+  return { emptyChecks: Math.min((event.emptyChecks ?? 0) + 1, EMPTY_CHECKS) };
+}
+
+// A copy that has settled is waiting here for its folder, not to be filled.
+function withPending({ emptyChecks, ...event }, pendingFiles) {
+  return { ...event, pendingFiles };
+}
+
 // Undo only the claim. Keep observations of other copies from this scan
 // and the previous cooldown. Changed files must settle again.
 function unclaimedFiles(event, batch) {
   const { files, next } = batch;
   const names = new Set(files.map(row => row.stamp));
   const { lastMatch, ...scan } = next;
-  return { ...scan, seen: next.seen.filter(stamp => !names.has(stamp)),
-    pendingFiles: pendingRevisions(batch),
+  return { ...withPending(scan, pendingRevisions(batch)), seen: next.seen.filter(stamp => !names.has(stamp)),
     ...(event.lastMatch !== undefined && { lastMatch: event.lastMatch }) };
 }
 
@@ -304,10 +337,10 @@ async function detect(job, at, deps, stillScheduled) {
     const stamps = rows.map(row => row.stamp);
     // A message moved away and back can still be in the overlap window.
     const seen = mailSource(event.source) ? [...new Set([...event.seen, ...stamps])].slice(-MAIL_MEMORY) : stamps;
-    const { failures, pendingFiles: previousFiles, ...ready } = event;
+    const { failures, pendingFiles: previousFiles, emptyChecks, ...ready } = event;
     const files = event.source === "file" && event.action === "run" && items.length ? matches : null;
     return { items, files, next: { ...ready, seen, ...(version !== undefined && { version }), checked: at, gap: null,
-      ...(pendingFiles.length && { pendingFiles }),
+      ...(pendingFiles.length && { pendingFiles }), ...countEmptyChecks(event, pendingFiles),
       ...(items.length && { lastMatch: at }) } };
   } catch (error) {
     if (missingFolder(event, error)) return waitForFolder(event);
@@ -382,7 +415,7 @@ export async function checkEventTask(job, deps = {}) {
       const missing = jobWorkspaceMissing(entry, jobs);
       if (batch.files) {
         destination = !missing && workspaceIdentity(job.workspace);
-        if (!destination) batch = waitForFolder({ ...job.event, pendingFiles: pendingRevisions(batch) });
+        if (!destination) batch = waitForFolder(withPending(job.event, pendingRevisions(batch)));
       } else if (missing) return entry;
     }
     // Drop the read-only marker in the same write that claims the batch.

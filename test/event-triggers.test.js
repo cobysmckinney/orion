@@ -1329,6 +1329,111 @@ test("an empty placeholder waits through other deliveries and cooldown until two
   assert.doesNotMatch(readFileSync(SCHEDULE_PATH, "utf8"), /ready\.pdf|report\.pdf|existing\.pdf/);
 });
 
+test("an empty file stops waking the rule after a few checks, and filling it later still runs the bot once (#1568)", async t => {
+  const provider = recordingProvider(final("Logged."));
+  const job = await fileAction();
+  writeFileSync(join(folder, "scan.pdf"), "");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const starts = [];
+  const open = () => startScheduler({ intervalMs: 3600000, runJob: current => {
+    starts.push(now);
+    return runJobHere(current.id, { createAgent: (ui, options) => createAgent(ui, { ...options, processHooks: false,
+      executeLlmCall: provider.api, loadCustomTools: async () => [] }) });
+  } });
+  let scheduler = open();
+  const minutes = async count => { for (const end = now + count * 60_000; now < end; now += 30_000) await scheduler.tick(); };
+  try {
+    await minutes(10);
+    const quick = starts.filter(at => at - starts[0] < 120_000).length;
+    assert.ok(quick >= 3 && quick <= 4, `${quick} quick checks`);
+    assert.ok(starts.length <= quick + 2, `${starts.length} checks in ten minutes`);
+    assert.equal(findJob(job.id).event.pendingFiles.length, 1);
+    assert.equal(scheduleView().jobs[0].event.waiting, 1);
+    // A restart keeps waiting. The count is with the rule.
+    await stop(scheduler);
+    scheduler = open();
+    const before = starts.length;
+    await minutes(5);
+    assert.ok(starts.length <= before + 1);
+    writeFileSync(join(folder, "scan.pdf"), "The finished scan");
+    await minutes(7);
+    assert.equal(provider.sent.length, 1);
+    assert.match(JSON.stringify(provider.sent[0].messages), /scan\.pdf/);
+    await minutes(12);
+    assert.equal(provider.sent.length, 1);
+    assert.equal(findJob(job.id).event.pendingFiles, undefined);
+    assert.equal(findJob(job.id).event.emptyChecks, undefined);
+  } finally { await stop(scheduler); }
+});
+
+test("another arrival is still checked quickly beside an empty file that is waiting (#1568)", async () => {
+  const job = await fileAction();
+  const ready = changed => eventReady(findJob(job.id), readJobs(), { changed: () => changed }, Date.now());
+  const poll = () => checkEventTask(findJob(job.id));
+  writeFileSync(join(folder, "empty.pdf"), "");
+  for (let check = 0; check < 4; check++) assert.equal((await poll()).quiet, true);
+  assert.equal(ready(false), false);
+  assert.equal(ready(true), true);
+  write("delivery.pdf");
+  assert.equal((await poll()).quiet, true);
+  assert.equal(ready(false), true);
+  const batch = await poll();
+  assert.match(batch.context, /delivery\.pdf/);
+  assert.doesNotMatch(batch.context, /empty\.pdf/);
+  // Handing a file back starts its quick checks again.
+  await pauseAll();
+  assert.equal(batch.beforeSubmit(), false);
+  await batch.deferFiles();
+  assert.equal(findJob(job.id).event.emptyChecks, undefined);
+  assert.equal(ready(false), true);
+});
+
+for (const scope of ["trigger", "scheduler"]) for (const change of ["grows", "replaced", "recreated", "shrinks", "rewritten"]) {
+  test(`including a file · ${change} during the review · ${scope} (#1568)`, async () => {
+    const job = await fileAction();
+    const path = join(folder, "scan.pdf");
+    if (scope === "trigger") setJobEnabled(job.id, false);
+    else await pauseAll();
+    writeFileSync(path, "first part");
+    const paused = findJob(job.id);
+    const reviewMissed = async ({ items }) => {
+      assert.deepEqual(items, ["scan.pdf"]);
+      // File times can be some milliseconds coarse.
+      await new Promise(resolve => setTimeout(resolve, 20));
+      if (change === "grows") writeFileSync(path, ", second part", { flag: "a" });
+      if (change === "shrinks") writeFileSync(path, "first");
+      if (change === "rewritten") writeFileSync(path, "other text");
+      if (change === "replaced") {
+        writeFileSync(path + ".part", "a different and longer document");
+        renameSync(path + ".part", path);
+      }
+      if (change === "recreated") {
+        // The file system can give the new file the old one's number.
+        unlinkSync(path);
+        writeFileSync(path, "a different and longer document");
+      }
+      return "include";
+    };
+    const resume = () => scope === "trigger" ? resumeEventTask(findJob(job.id), { reviewMissed }) : resumeAll(reviewMissed);
+    if (change !== "grows") {
+      await assert.rejects(resume(), /changed/);
+      assert.deepEqual(findJob(job.id), paused);
+      return;
+    }
+    await resume();
+    const poll = () => checkEventTask(findJob(job.id));
+    assert.equal((await poll()).quiet, true);
+    writeFileSync(path, ", last part", { flag: "a" });
+    assert.equal((await poll()).quiet, true, "the copy was still running");
+    const batch = await poll();
+    assert.match(batch.context, /scan\.pdf/);
+    assert.equal(batch.beforeSubmit(), true);
+    const done = findJob(job.id);
+    assert.equal((await checkEventTask(done, { now: () => done.event.lastMatch + 300000 })).quiet, true);
+  });
+}
+
 test("a file task runs in a working folder that is a link, and stops if the link moves during startup", async () => {
   const [target, other] = ["real-desk", "other-desk"].map(name => join(workspace, name));
   for (const path of [target, other]) mkdirSync(path);
