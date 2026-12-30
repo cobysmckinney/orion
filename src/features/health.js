@@ -1,12 +1,11 @@
 // Feature module: recurring health checks with baselines (core in ../health.js).
 import {
-  runHealthChecks, readBaseline, saveBaseline, diffResults, defineCustomCheck, healthCatalog, normalizeHealthJobOptions,
+  runHealthChecks, readBaseline, saveBaselineWithDetails, diffResults, defineCustomCheck, healthCatalog, normalizeHealthJobOptions,
   runScheduledHealth, selectChecks, DEFAULT_THRESHOLDS, NOTIFY_POLICIES, BASELINE_PATH, baselinePathFor, hostBaselineNames,
-  normalizeHostEntries, LOCAL_HOST, MAX_JOB_HOST_ENTRIES, editionChangeNote,
+  normalizeHostEntries, LOCAL_HOST, MAX_JOB_HOST_ENTRIES, editionChangeNote, isMeasurement,
 } from "../health.js";
 import { addJob } from "../schedule.js";
-import { remoteTargets, assessRemoteCommand, connectScript } from "../remote.js";
-import { mapLimit } from "../map-limit.js";
+import { remoteTargets, assessRemoteCommand, connectScript, collectOnHosts, hostCollectionResult } from "../remote.js";
 import { toolDefinition as definition, param } from "./tool-definition.js";
 import { resolveTargets, readHosts, isLocalHostName } from "../hosts.js";
 import { checkRemoteCall } from "../remote-approval.js";
@@ -132,20 +131,25 @@ async function collectResult(args, { signal, runChecks = runHealthChecks, remote
   } catch (error) { return signal?.aborted ? cancelled() : { error: error.message }; }
 }
 
-// Each inventory host has its own baseline. A failed host contributes a
-// row without preventing the remaining checks or changing their order.
-async function runOnHosts(targets, args, { signal, runChecks, baselineDir } = {}, resultFor) {
-  const results = await mapLimit(targets, 4, async target => {
-    if (target.error) return { host: target.name, error: target.error };
-    const pathFor = () => baselinePathFor(target.remote ? target.name : LOCAL_HOST, baselineDir ? { directory: baselineDir } : {});
-    const result = await collectResult(args, { signal, runChecks, remote: target.remote }, resultFor, pathFor);
-    return { host: target.name, ...result };
-  });
-  return { hosts: results.length, results, ...(results.some(row => row.cancelled) ? cancelled() : {}) };
+// Keep a cancellation visible even if another host finished before Stop.
+function healthReport(results, succeeded, error) {
+  const report = hostCollectionResult(results, succeeded, error);
+  return results.some(row => row.cancelled) ? { ...report, ...cancelled() } : report;
 }
 
-export function healthOnHosts(targets, args, options) {
-  return runOnHosts(targets, args, options, checkedResult);
+// Each inventory host has its own baseline. A failed host contributes a
+// row without preventing the remaining checks or changing their order.
+function runOnHosts(targets, args, { signal, runChecks, baselineDir } = {}, resultFor) {
+  return collectOnHosts(targets, async target => {
+    const pathFor = () => baselinePathFor(target.remote ? target.name : LOCAL_HOST, baselineDir ? { directory: baselineDir } : {});
+    return collectResult(args, { signal, runChecks, remote: target.remote }, resultFor, pathFor);
+  });
+}
+
+export async function healthOnHosts(targets, args, options) {
+  const results = await runOnHosts(targets, args, options, checkedResult);
+  const measured = results.filter(row => row.results?.some(isMeasurement)).length;
+  return healthReport(results, measured, "No host returned a health measurement. See the results for each host.");
 }
 
 const refusal = (error) => ({ blocked: { error, not_executed: true } });
@@ -208,18 +212,19 @@ function healthAction(onHosts, resultFor) {
 // not run are left out, so they keep what the baseline had.
 function savedBaselineResult(run, pathFor) {
   const path = pathFor ? pathFor() : BASELINE_PATH;
-  const usable = run.results.filter((result) => result.status !== "error");
-  if (!usable.length) return { error: "No check produced a usable result; the baseline was not changed.", results: run.results };
-  const baseline = saveBaseline({ ...run, results: usable }, path);
-  return { action: "baseline_saved", path, created_at: baseline.created_at, summary: run.summary, checks: usable.map((result) => `${result.name}: ${result.status}`),
-    ...(usable.length < run.results.length ? { not_saved: run.results.filter((result) => result.status === "error").map((result) => `${result.name}: ${result.message}`) } : {}) };
+  const { baseline, saved, notSaved } = saveBaselineWithDetails(run, path);
+  const omitted = notSaved.map(result => `${result.name}: ${result.message}`);
+  if (!baseline) return { error: "No check produced a usable result; the baseline was not changed.", results: run.results, not_saved: omitted };
+  return { action: "baseline_saved", path, created_at: baseline.created_at, summary: run.summary, checks: saved.map(result => `${result.name}: ${result.status}`),
+    ...(omitted.length ? { not_saved: omitted } : {}) };
 }
 
 // health_baseline with host: each host's baseline is its own file.
 export async function hostBaselines(targets, args, options) {
-  const report = await runOnHosts(targets, args, options, savedBaselineResult);
-  const saved = report.results.filter((result) => result.action === "baseline_saved").length;
-  return { action: saved ? "baselines_saved" : "baselines_not_saved", saved, ...report };
+  const results = await runOnHosts(targets, args, options, savedBaselineResult);
+  const saved = results.filter((result) => result.action === "baseline_saved").length;
+  return { action: saved ? "baselines_saved" : "baselines_not_saved", saved,
+    ...healthReport(results, saved, "No host baseline was saved. See the results for each host.") };
 }
 
 const healthCheckRun = healthAction(healthOnHosts, checkedResult);

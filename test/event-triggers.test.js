@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, removeTree } from "./helpers/fixture-home.js";
+import { scheduledChild } from "./helpers/scheduler-child.js";
 
 const { workspace } = agentFixture("event-triggers");
 const { CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
@@ -412,8 +413,9 @@ test("quitting before a match is claimed leaves an active watch and no phantom r
   const scheduler = startScheduler({ intervalMs: 3600000, notify: never, killRun: () => true,
     runJob: (entry, { onSpawn }) => {
       abandoned = findJob(entry.id);
-      onSpawn(4242);
+      const exit = scheduledChild(4242, onSpawn);
       scheduler.stop({ endRun: true });
+      exit();
       return { outcome: "Crashed" };
     } });
   try { await scheduler.tick(); } finally { await stop(scheduler); }

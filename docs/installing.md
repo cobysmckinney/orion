@@ -4,7 +4,7 @@ Gizmo runs from source. There is no packaged installer or .exe: the desktop app 
 
 ## Installing from the website
 
-The one-line commands on https://agent.ascii.computer install the latest release:
+[letgizmo.work](https://letgizmo.work/#install) and [agent.ascii.computer](https://agent.ascii.computer/#install) offer the same installer. If your work network blocks the new address, use the commands below. Setup and automatic updates still use `agent.ascii.computer`.
 
 Windows (PowerShell; where policy blocks Windows PowerShell 5.1, from [PowerShell 7](#powershell-7)):
 
