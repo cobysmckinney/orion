@@ -17,8 +17,15 @@ const disabled = 'Save the Google connection on this computer and allow schedule
 const grant = 'Reconnect Google Workspace with Gmail access in Settings → Accounts.';
 const missing = 'Connect Google Workspace with Gmail access and allow scheduled reads in Settings → Accounts.';
 
+// Renewal and Inbox reads have the same retry policy. A confirmed grant
+// failure still wins if the outer check also reaches its timeout.
+function retryReason(error, signal) {
+  if (error instanceof AppProblem) return googleRetryReason(error.reason);
+  return signal?.aborted || error?.name === 'TimeoutError' ? googleRetryReason('timeout') : '';
+}
+
 function problem(error) {
-  const retry = googleRetryReason(error?.name === 'TimeoutError' ? 'timeout' : error instanceof AppProblem && error.reason);
+  const retry = retryReason(error);
   if (retry) return retry + ' Try again later.';
   if (error instanceof AppProblem) {
     switch (error.reason) {
@@ -113,9 +120,7 @@ export function gmailInbox(expected, { service = appService, policy = machinePol
     try {
       messages = await service.gmailHeaders(account, { inboxSince: since }, { signal, check: () => check(account) });
     } catch (error) {
-      if (signal.aborted || (error instanceof AppProblem && ['timeout', 'unavailable', 'rate_limited'].includes(error.reason))) {
-        throw new InboxUnavailable();
-      }
+      if (retryReason(error, signal)) throw new InboxUnavailable();
       throw error;
     }
     return messages.flatMap(message => {

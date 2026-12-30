@@ -8,6 +8,7 @@
 // The package is written by pptxgenjs. Images are embedded from bytes the
 // caller read (never fetched), and nothing in a slide can link outside it.
 import { repackWithoutFolders } from "./package.js";
+import { sliceProblem } from "./chart-values.js";
 import { unsupportedCharacter } from "../documents/xml.js";
 import { isRecord } from "../is-record.js";
 import { luminance } from "./office-colors.js";
@@ -143,6 +144,8 @@ function chartOf(value, where) {
     return { name: textOf(item.name, 100, `${at}.name`) || `Series ${index + 1}`, values };
   });
   if (["pie", "doughnut"].includes(type) && series.length !== 1) invalid(`${where}: a ${type} chart shows one series.`);
+  const problem = sliceProblem(type, series);
+  if (problem) invalid(`${where}: ${problem}`);
   return { type, title: textOf(value.title, 200, `${where}.title`), categories, series };
 }
 

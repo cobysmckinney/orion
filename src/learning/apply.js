@@ -84,12 +84,19 @@ function noticeText(result) {
 // A learned memory may not reuse an existing name unless it says it replaces
 // that memory. replaces naming itself rewrites in place; another name retires
 // that memory (saveMemory checks it). Returns { memory, revision } or { rejected }.
-function memoryToSave(proposed, expectedRevision) {
+function memoryToSave(proposed, { reviewedMemories, expectedMemoryRevision }) {
   const { replaces, ...memory } = proposed;
   const stored = listMemories();
-  if (stored.some(item => item.name === memory.name) && replaces !== memory.name) return { rejected: "memory_exists" };
+  const destination = stored.find(item => item.name === memory.name);
+  // Forget or Undo during a review must not free a name for that same
+  // review to reuse, even when the proposal replaces a different fact.
+  if (!destination && reviewedMemories?.has(memory.name)) return { rejected: "stale" };
+  if (destination && replaces !== memory.name) return { rejected: "memory_exists" };
   const original = replaces ? stored.find(item => item.name === replaces) : undefined;
   const revision = original && memoryRevision(original);
+  // A live review can only replace a memory it saw. A queued suggestion
+  // carries just the source revision (absent on older suggestions).
+  const expectedRevision = reviewedMemories ? reviewedMemories.get(replaces) ?? null : expectedMemoryRevision;
   if (replaces && (original?.status !== "active" || (expectedRevision !== undefined && revision !== expectedRevision))) {
     return { rejected: "stale" };
   }
@@ -118,12 +125,12 @@ function writeSkill({ mode, skill, expected }, sessionId) {
 // reflection never saw (see resolveTarget), or of one learned with /learn, is
 // always queued for review.
 // Returns a result with a notice text, or { status: "rejected"|"skipped", reasons }.
-export function applyProposal(proposal, { mode, sessionId = "", skills = [], seenSkills = null, expectedMemoryRevision }) {
+export function applyProposal(proposal, { mode, sessionId = "", skills = [], seenSkills = null, reviewedMemories, expectedMemoryRevision }) {
   if (!proposal || proposal.action === "none") return { status: "skipped", reasons: ["none"] };
   if (proposal.action === "save_memory") {
     const safety = checkMemorySafety(proposal.memory);
     if (!safety.ok) return { status: "rejected", kind: "memory", reasons: safety.reasons };
-    const target = memoryToSave(proposal.memory, expectedMemoryRevision);
+    const target = memoryToSave(proposal.memory, { reviewedMemories, expectedMemoryRevision });
     if (target.rejected === "stale") return refused("memory", "stale", "This memory changed or is no longer active. Review the latest copy on the Memory page.");
     if (target.rejected) return { status: "rejected", kind: "memory", reasons: [target.rejected] };
     if (mode === "suggest") {

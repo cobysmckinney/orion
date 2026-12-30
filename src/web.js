@@ -600,6 +600,21 @@ export function unreadablePageReason({ html = "", text = "", requestedUrl = "", 
   return "";
 }
 
+function completeDocument({ status, headers }, size) {
+  if (status === 204 || status === 205 || !size) return false;
+  const range = headers.get("content-range");
+  const ranged = status === 206 || range !== null;
+  // fetch decodes compressed bodies. A wire length can differ from size,
+  // and we cannot verify an encoded byte range against the decoded bytes.
+  const encoding = headers.get("content-encoding")?.toLowerCase();
+  if (encoding && encoding !== "identity") return !ranged;
+  const length = headers.get("content-length");
+  if (length !== null && (!/^\d+$/.test(length) || Number(length) !== size)) return false;
+  if (!ranged) return true;
+  const match = /^bytes +0+-(\d+)\/(\d+)$/i.exec(range ?? "");
+  return !!match && Number(match[1]) === size - 1 && Number(match[2]) === size;
+}
+
 // PDF, Office and CSV responses are saved whole (never truncated, which
 // would corrupt them) for extract_document to read.
 async function documentResult(response, base, { extension, disposition, started, signal }) {
@@ -610,6 +625,10 @@ async function documentResult(response, base, { extension, disposition, started,
   const { bytes, truncated } = await readLimited(response, MAX_DOCUMENT_BYTES);
   signal.throwIfAborted();
   if (truncated) return tooLarge();
+  if (!completeDocument(response, bytes.length)) {
+    return { ...base, duration_ms: Date.now() - started,
+      error: "The site returned an empty or incomplete document, so it was not saved." };
+  }
   const savedPath = saveDocument(bytes, { url: base.final_url, disposition, extension });
   return { ...base, duration_ms: Date.now() - started, fetched_at: new Date(started).toISOString(), saved_path: savedPath, bytes: bytes.length,
     note: `Saved the ${extension.slice(1).toUpperCase()} document instead of returning text. Read it with extract_document on saved_path.`,

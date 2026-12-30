@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeLink, settleDataFolderAtStart } from "../src/data-folder-move.js";
+import { launcherCommandText, terminalCommandText } from "../src/desktop/app-identity.js";
 import { planUninstall, removePlanned, runsElevated, runUninstall, runsThisCopy, scannedEdithProcesses, sharedElectronProfile, sizeLabel } from "../src/update/uninstall.js";
 import { removeTreeSync } from "../src/core/remove-tree.js";
 import { folderId, runningDir } from "../src/update/versions.js";
@@ -336,6 +337,95 @@ function programFilesCopy() {
   // Program Files and ProgramData as Windows names them: stand-ins, never the environment (#945).
   return { ...fixture, root, programFiles, programData, systemFolders: { programFiles, programData } };
 }
+
+test("removing a personal copy leaves a separate machine copy's runtime and launchers alone", async () => {
+  const machine = programFilesCopy(), personal = installed();
+  const runtime = join(machine.programFiles, "Wingman", "electron");
+  const executable = join(runtime, "win32-x64-v1", "electron.exe");
+  writeFileSync(executable, "machine runtime");
+  const options = { systemFolders: machine.systemFolders, platform: "win32", canChange: path => !path.startsWith(machine.programFiles) };
+  // Its update task needs the runtime even when there are no visible launchers.
+  const plan = planUninstall({ ...personal, ...options });
+  assert.ok(!plan.admin.some(item => item.machineRuntime));
+  assert.ok(plan.kept.some(line => line.includes(runtime)));
+  assert.ok(plan.remove.some(item => item.path === personal.runtime));
+
+  const launcher = { launcherRoot: machine.root, executable };
+  const shortcut = join(personal.folders[0].folder, "Gizmo.cmd"), command = join(personal.base, "bin", "gizmo.cmd");
+  writeFileSync(shortcut, launcherCommandText(launcher));
+  writeFileSync(command, terminalCommandText(launcher));
+  // An all-users shortcut to the personal copy still needs elevation. The
+  // machine runtime must be absent from those steps and from the busy check.
+  personal.folders[1].admin = true;
+  writeFileSync(join(personal.folders[1].folder, "Gizmo.cmd"), launcherCommandText({ ...launcher, launcherRoot: personal.root }));
+  const running = await run(personal, [], { ...options, execPath: executable, ask: async () => false,
+    processes: [{ pid: 4242, command: launcherCommandText(launcher) }] });
+  assert.match(running.output, /This removes:/);
+  assert.doesNotMatch(running.output, /still running/);
+  const asked = [];
+  const { code, output } = await run(personal, ["--yes"], { ...options, execPath: executable, later: () => {},
+    elevate: async ({ script }) => { asked.push(script); return { approved: true }; } });
+  assert.equal(code, 0, output);
+  assert.equal(asked.length, 1);
+  assert.ok(!asked[0].includes(runtime));
+  assert.doesNotMatch(asked[0], /schtasks\.exe/);
+  assert.equal(existsSync(personal.root), false);
+  assert.equal(existsSync(personal.runtime), false);
+  assert.equal(readFileSync(shortcut, "utf8"), launcherCommandText(launcher));
+  assert.equal(readFileSync(command, "utf8"), terminalCommandText(launcher));
+  assert.ok(existsSync(executable) && existsSync(join(machine.root, "src", "main.js")));
+  assert.ok(planUninstall({ ...machine, ...options }).admin.some(item => item.machineRuntime), "last owner");
+});
+
+test("removing the machine copy first keeps the runtimes a personal install can start with", async () => {
+  const machine = programFilesCopy(), personal = installed();
+  const root = join(personal.env.LOCALAPPDATA, "Programs", "Orion");
+  mkdirSync(join(root, ".."), { recursive: true });
+  renameSync(personal.root, root);
+  const runtime = join(machine.programFiles, "Wingman", "electron");
+  const executable = join(runtime, "win32-x64-v1", "electron.exe");
+  writeFileSync(executable, "machine runtime");
+  const options = { platform: "win32", env: personal.env, folders: personal.folders, canChange: () => true };
+  const plan = planUninstall({ ...machine, ...options });
+  assert.ok(!plan.admin.some(item => item.machineRuntime));
+  assert.ok(!plan.remove.some(item => item.path === personal.runtime));
+  // Setup prefers Program Files even for a per-user install. An older
+  // command can still name the user's own runtime.
+  const shortcut = join(personal.folders[0].folder, "Gizmo.cmd"), command = join(personal.base, "bin", "gizmo.cmd");
+  const local = join(personal.runtime, "win32-x64-v1", "electron.exe");
+  const desktop = launcherCommandText({ launcherRoot: root, executable });
+  const terminal = terminalCommandText({ launcherRoot: root, executable: local });
+  writeFileSync(shortcut, desktop);
+  writeFileSync(command, terminal);
+  const asked = [];
+  const { code, output } = await run(machine, ["--yes"], { ...options, processes: [{ pid: 4242, command: terminal }], later: () => {},
+    runAdmin: async ({ script }) => { asked.push(script); return { approved: true }; } });
+  assert.equal(code, 0, output);
+  assert.equal(asked.length, 1);
+  assert.ok(!asked[0].includes(runtime));
+  assert.match(asked[0], /schtasks\.exe/);
+  assert.equal(existsSync(machine.root), false);
+  assert.equal(readFileSync(shortcut, "utf8"), desktop);
+  assert.equal(readFileSync(command, "utf8"), terminal);
+  assert.ok(existsSync(executable) && existsSync(local) && existsSync(join(root, "src", "main.js")));
+  const last = planUninstall({ ...personal, ...options, root, systemFolders: machine.systemFolders });
+  assert.ok(last.admin.some(item => item.machineRuntime));
+  assert.ok(last.remove.some(item => item.path === personal.runtime));
+});
+
+test("surviving shortcuts and commands to a custom install protect only the runtimes they name", () => {
+  const machine = programFilesCopy(), other = installed();
+  const runtime = join(machine.programFiles, "Wingman", "electron");
+  const shortcut = join(machine.folders[0].folder, "Gizmo.lnk"), command = join(machine.base, "bin", "gizmo.cmd");
+  writeFileSync(shortcut, "");
+  const target = dir => join(dir, "pin", "electron.exe");
+  const plan = dir => planUninstall({ ...machine, platform: "win32",
+    readLnk: () => new Map([[shortcut, `${target(dir)} "${join(other.root, "src", "main.js")}" desktop`]]) });
+  writeFileSync(command, terminalCommandText({ executable: target(machine.runtime), launcherRoot: other.root }));
+  assert.ok(!plan(runtime.toUpperCase()).admin.some(item => item.machineRuntime));
+  assert.ok(!plan(runtime).remove.some(item => item.path === machine.runtime));
+  assert.ok(plan(runtime + "-other").admin.some(item => item.machineRuntime));
+});
 
 test("uninstall checks live shared records even when Windows omits another user's command line", async t => {
   const fixture = programFilesCopy();
