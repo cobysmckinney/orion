@@ -27,7 +27,7 @@ const sessions = await import("../src/sessions.js");
 const { reviewPrompt, parseReview, createChatReviewer, botChatReviewsIdle, reviewBotChat } = await import("../src/bot-chat-review.js");
 const { saveConfig } = await import("../src/config.js");
 const { withBotKnowledge } = await import("../src/bot-knowledge.js");
-const { listSuggestions, takeReflectionSlot } = await import("../src/learning/state.js");
+const { listSuggestions, MAX_SUGGESTIONS, queueSuggestion, takeReflectionSlot, takeSuggestion } = await import("../src/learning/state.js");
 const { learningView, suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
 
 beforeEach(() => {
@@ -870,6 +870,37 @@ for (const [before, after] of [["suggest", "auto"], ["auto", "suggest"], ["sugge
     assert.equal(bots.restorePreviousNotebook(bot.id), "");
   });
 }
+
+test("a full suggestion queue keeps the lesson for a later notebook review", async t => {
+  const { bot, state } = boundChat();
+  t.after(() => state.reviewer.close());
+  saveConfig({ LEARNING: "suggest" });
+  withBotKnowledge(bot.id, () => {
+    for (let index = 0; index < MAX_SUGGESTIONS; index++) {
+      assert.equal(queueSuggestion({ kind: "memory", memory: { name: `fact-${index}`, description: `Fact ${index}`, type: "fact", content: `Value ${index}.` } }).status, "queued");
+    }
+  });
+  const waiting = withBotKnowledge(bot.id, listSuggestions);
+  const activity = [];
+  const { event, seen } = chatTurn(skipNewsletters);
+  event.activity = (...entry) => activity.push(entry);
+  botsFeature.onRequestFinished(event, { state });
+  const pending = bots.pendingChat(bot.id);
+  assert.equal(pending.length, 1);
+  assert.deepEqual(await state.reviewer.flush(), { status: "queue_full" });
+  assert.deepEqual(bots.pendingChat(bot.id), pending);
+  assert.deepEqual(withBotKnowledge(bot.id, listSuggestions), waiting);
+  assert.equal(bots.readNotebook(bot.id), "");
+  assert.deepEqual(seen.notices, []);
+  assert.match(activity.flat().join(" "), /suggestion queue is full/);
+  // Once a place is free, the same lesson is suggested.
+  withBotKnowledge(bot.id, () => takeSuggestion(waiting[0].id));
+  botsFeature.onRequestFinished(chatTurn(skipNewsletters).event, { state });
+  const { status, suggestionId } = await state.reviewer.flush();
+  assert.equal(status, "queued");
+  assert.equal(withBotKnowledge(bot.id, listSuggestions).at(-1).id, suggestionId);
+  assert.deepEqual(bots.pendingChat(bot.id), []);
+});
 
 test("notebook suggestions validate the full text and refuse to overwrite a later edit", async t => {
   const { bot, state } = boundChat();

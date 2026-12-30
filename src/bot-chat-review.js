@@ -119,8 +119,8 @@ export async function reviewBotChat(id, { callModel, signal, readConfig = readLe
     // Approval may come after the chat queue has been cleared. Keep the
     // same originating turn that an automatic save would record.
     const queued = withBotKnowledge(id, () => queueSuggestion({ kind: "notebook", botId: id, notebook: text,
-      expectedNotebookRevision: revision, replyId: through.replyId }, { ifRoom: true }));
-    if (!queued) return { status: "queue_full" };
+      expectedNotebookRevision: revision, replyId: through.replyId }));
+    if (queued.status !== "queued") return { status: "queue_full" };
     // The suggestion now holds the lesson. Do not also send the exchange
     // to a run that could save it before the user makes a decision.
     clearPendingChat(id, through);
