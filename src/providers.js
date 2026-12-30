@@ -359,42 +359,49 @@ export function matchModel(provider, model) {
   return key ? offered.find((id) => modelKey(id) === key) ?? null : null;
 }
 
-// API routes carry keys and must stay in the main process.
-function apiRoute(provider, model) {
+// Only an otherwise eligible route can shorten a quota pause. Report its
+// reset without returning the route until then. API routes carry keys and
+// must stay in the main process.
+function apiRoute(provider, model, now, onReset) {
+  if (isProviderDisabled(provider, now)) {
+    onReset?.(provider.disabledUntil);
+    return null;
+  }
   return { ...providerTransport(provider), id: provider.id, name: provider.name, apiUrl: provider.apiUrl, apiKey: provider.apiKey, model };
 }
 
 // A named backup can follow a quota refusal only. It stays out of the
 // balancer entirely. Balancing is a separate permission for API providers
 // and never authorizes sharing a local sign-in's requests.
-export function quotaFallbackRoute(state, active, { model, toolMode, kind = "api", now = Date.now() }) {
+export function quotaFallbackRoute(state, active, { model, toolMode, kind = "api", now = Date.now(), onReset }) {
   if (!active?.quotaFallbackId || !model || (active.kind ?? "api") !== (kind || "api")) return null;
   if ((active.kind ?? "api") === "api" && state.balance?.enabled === true) return null;
   const backup = state.providers.find((provider) => provider.id === active.quotaFallbackId);
-  if (!compatibleBackup(active, backup) || !backup.apiKey || backup.toolMode !== toolMode || isProviderDisabled(backup, now)) return null;
+  if (!compatibleBackup(active, backup) || !backup.apiKey || backup.toolMode !== toolMode) return null;
   const id = matchModel(backup, model);
-  return id ? apiRoute(backup, id) : null;
+  return id ? apiRoute(backup, id, now, onReset) : null;
 }
 
 // Where a request can start. An eligible backup replaces a provider
 // already off for its quota. While the primary is available, only load
 // balancing allows a request to start on another provider.
-export function balanceRoutes(state, { model, toolMode, kind = "api", now = Date.now() } = {}) {
+export function balanceRoutes(state, { model, toolMode, kind = "api", now = Date.now(), onReset } = {}) {
   const active = state.providers.find((provider) => provider.id === state.active);
   if (!active || !model || (active.kind ?? "api") !== (kind || "api")) return [];
   const activeOff = isProviderDisabled(active, now);
   if (state.balance?.enabled !== true || (active.kind ?? "api") !== "api") {
-    const backup = activeOff && quotaFallbackRoute(state, active, { model, toolMode, kind, now });
+    const backup = activeOff && quotaFallbackRoute(state, active, { model, toolMode, kind, now, onReset });
     return backup ? [backup] : [];
   }
   const routes = [];
   for (const provider of [active, ...state.providers.filter((entry) => entry !== active)]) {
-    if (isProviderDisabled(provider, now) || (provider.kind ?? "api") !== "api" || !provider.apiKey) continue;
+    if ((provider.kind ?? "api") !== "api" || !provider.apiKey) continue;
     if ((provider.dialect ?? "openai") !== (active.dialect ?? "openai")) continue;
     if (provider.dialect === "envision" && !provider.catalog.includes(model)) continue;
     if (provider !== active && provider.toolMode !== toolMode) continue;
     const id = provider === active ? model : matchModel(provider, model);
-    if (id) routes.push(apiRoute(provider, id));
+    const route = id && apiRoute(provider, id, now, onReset);
+    if (route) routes.push(route);
   }
   if (activeOff) return routes;
   return routes.length > 1 && routes[0].id === active.id ? routes : [];

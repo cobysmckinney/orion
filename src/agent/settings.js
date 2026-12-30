@@ -42,7 +42,7 @@ export function installSettings(ctx) {
   async function refreshExtensions(current) {
     ensureExtensionDirs();
     const personal = readUserSkillFiles();
-    const skills = [...readBundledSkills(personal.skills), ...personal.skills];
+    const skills = [...readBundledSkills(personal.owned), ...personal.skills];
     // An extension's effect is self-declared. A read-only run must not even
     // execute the module to discover its tools.
     const tools = managed.disableCustomTools || dependencies.readOnly ? [] : await (dependencies.loadCustomTools ?? loadCustomTools)();

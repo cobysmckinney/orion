@@ -160,6 +160,28 @@ test("PPTX hyperlinks keep their text instead of failing the deck", () => {
   assert.doesNotMatch(JSON.stringify(result), /example\.test/);
 });
 
+test("both readers accept the same PptxGenJS deck with and without ZIP folders (#1305)", async () => {
+  const { default: PptxGenJS } = await import("pptxgenjs");
+  const { default: JSZip } = await import("jszip");
+  const { repackWithoutFolders } = await import("../src/artifacts/package.js");
+  const { parsePresentation, presentationOutline } = await import("../src/artifacts/pptx-preview.js");
+  const { parsePptx } = await import("../src/pptx-extraction.js");
+  const { zipParts } = await import("../src/ooxml-package.js");
+  const pptx = new PptxGenJS();
+  pptx.addSlide().addText("Quarterly report", { x: 0.5, y: 1, w: 8, h: 1 });
+  const original = await pptx.write({ outputType: "nodebuffer" });
+  const repacked = await repackWithoutFolders(original);
+  const entries = Object.values((await JSZip.loadAsync(original)).files);
+  assert.ok(entries.some(entry => entry.dir), "exercise the library output before Gizmo removes its directories");
+  const expectedNames = entries.filter(entry => !entry.dir).map(entry => entry.name);
+  for (const bytes of [original, repacked]) {
+    assert.deepEqual(zipParts(bytes, () => {}, "PPTX").names, expectedNames);
+    const extracted = parsePptx(bytes, () => {});
+    assert.deepEqual(extracted.items.map(item => [item.slide, item.text]), [[1, "Quarterly report"]]);
+    assert.deepEqual(presentationOutline(parsePresentation(bytes)), { text: "Slide 1\nQuarterly report", truncated: false });
+  }
+});
+
 // A deck create_artifact writes (pptxgenjs: jpg declared as image/jpg, chart
 // targets with a leading "/") reads back through extract_document.
 test("extract_document reads the decks Gizmo writes, with charts, tables, pictures and notes", async () => {

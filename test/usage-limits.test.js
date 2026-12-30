@@ -7,6 +7,7 @@ fixtureHome("usage-limits");
 const { executeLlmCall } = await import("../src/api.js");
 const { createBalancer, balancedLlmCall, recordUsageLimit, routingView, requestPlan } = await import("../src/load-balancer.js");
 const { balanceRoutes } = await import("../src/providers.js");
+const { installQuotaPause, RESUME_GRACE_MS } = await import("../src/agent/quota-pause.js");
 
 const http = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 
@@ -138,18 +139,110 @@ test("an exhausted quota with no reset time switches the provider off for an hou
     (error) => error.usageLimit === true && error.resumeAt === null && !/switched it off/.test(error.message));
 });
 
-function stateWith({ activeOff = false, otherServes = true, balance = false, backup = "" } = {}) {
-  const until = new Date(Date.now() + 3_600_000).toISOString();
+function stateWith({ activeOff = false, activeUntil = activeOff ? new Date(Date.now() + 3_600_000) : null,
+  otherUntil = null, otherServes = true, balance = false, backup = "" } = {}) {
+  const paused = until => until ? { disabledUntil: until.toISOString(), disabledReason: "Usage limit reached" } : {};
   return {
     active: "a", balance: { enabled: balance },
     providers: [
       { id: "a", kind: "api", name: "A", apiUrl: "https://a.invalid/v1", apiKey: "a-key", toolMode: "bridge", models: ["m1"], catalog: [],
         ...(backup && { quotaFallbackId: backup }),
-        ...(activeOff ? { disabledUntil: until, disabledReason: "Usage limit reached" } : {}) },
-      { id: "b", kind: "api", name: "B", apiUrl: "https://b.invalid/v1", apiKey: "b-key", toolMode: "bridge", models: otherServes ? ["vendor/m1"] : ["m9"], catalog: [] },
+        ...paused(activeUntil) },
+      { id: "b", kind: "api", name: "B", apiUrl: "https://b.invalid/v1", apiKey: "b-key", toolMode: "bridge", models: otherServes ? ["vendor/m1"] : ["m9"], catalog: [],
+        ...paused(otherUntil) },
     ],
   };
 }
+
+for (const [mode, permission] of [["a named backup", { backup: "b" }], ["load balancing", { balance: true }]]) {
+  for (const [scenario, primary, backup, first, hosts] of [
+    ["both already paused", 480, 10, "b", []],
+    ["the primary now hits quota", 0, 10, "b", ["a.invalid"]],
+    ["the backup now hits quota", 10, 0, "a", ["b.invalid"]],
+  ]) {
+    test(`${mode} resumes on the earliest permitted reset when ${scenario}`, async (t) => {
+      const now = Date.now();
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
+      const minutes = count => count ? new Date(now + count * 60_000) : null;
+      const state = stateWith({ ...permission, activeUntil: minutes(primary), otherUntil: minutes(backup) });
+      const read = () => state;
+      const calls = [], resumed = [];
+      globalThis.fetch = async url => {
+        calls.push(new URL(url).host);
+        return Response.json({ error: { message: "Quota resets in 13 hours" } }, { status: 429 });
+      };
+      const record = (id, { resetAt }) => {
+        state.providers.find(entry => entry.id === id).disabledUntil = resetAt.toISOString();
+        return resetAt;
+      };
+      const error = await balancedLlmCall([], undefined, null, { mode: "bridge", retries: 0, balancer: createBalancer() },
+        { read, record }).catch(error => error);
+      assert.deepEqual(calls, hosts);
+      assert.equal(error.usageLimit, true);
+      assert.deepEqual(error.resumeAt, minutes(10));
+      const pause = installQuotaPause({ isHeadless: () => false, activeTaskEvidence: { taskId: "task-1" },
+        ui: { message() {} }, submit: (text, options) => resumed.push({ text, options }) });
+      assert.deepEqual(pause.pauseForQuota(error, { taskTurn: true }), minutes(11));
+      t.mock.timers.tick(10 * 60_000);
+      const next = requestPlan(process.env, read);
+      assert.equal(next.blocked, null);
+      assert.equal(next.routes[0]?.id ?? next.provider.id, first);
+      assert.deepEqual(resumed, []);
+      t.mock.timers.tick(RESUME_GRACE_MS);
+      assert.equal(resumed.length, 1);
+      assert.match(resumed[0].text, /^\/continue task-1 /);
+      assert.equal(resumed[0].options.automatic, true);
+    });
+  }
+}
+
+test("earlier resets cannot grant permission to an incompatible or unselected provider", async () => {
+  const late = new Date(Date.now() + 13 * 3_600_000);
+  const early = new Date(Date.now() + 10 * 60_000);
+  const calls = [];
+  globalThis.fetch = async url => { calls.push(new URL(url).host); return quota(); };
+  const send = (state, options = {}) => balancedLlmCall([], undefined, null, { mode: "bridge", retries: 0, ...options },
+    { read: () => state, record: () => late });
+  await assert.rejects(send(stateWith({ backup: "b", otherUntil: early, otherServes: false })), { usageLimit: true, resumeAt: late });
+  await assert.rejects(send(stateWith({ backup: "b", otherUntil: early }), { routes: [] }), { usageLimit: true, resumeAt: late });
+  for (const permission of [{ backup: "b" }, { balance: true }]) {
+    for (const edit of [{ models: ["else"] }, { apiKey: "" }, { kind: "codex" }, { toolMode: "native" }, { dialect: "google" }]) {
+      const state = stateWith({ ...permission, activeUntil: late, otherUntil: early });
+      Object.assign(state.providers[1], edit);
+      await assert.rejects(send(state), { usageLimit: true, resumeAt: late });
+    }
+  }
+  await assert.rejects(send(stateWith({ activeUntil: late, otherUntil: early })), { usageLimit: true, resumeAt: late });
+  assert.deepEqual(calls, ["a.invalid", "a.invalid"]);
+});
+
+test("a new refusal can reset before a paused pool member, even when several providers refused", async () => {
+  const now = Date.now();
+  const minutes = count => new Date(now + count * 60_000);
+  const state = stateWith({ balance: true, otherUntil: minutes(30) });
+  state.providers.push({ ...state.providers[0], id: "c", apiUrl: "https://c.invalid/v1" });
+  const calls = [];
+  globalThis.fetch = async url => { calls.push(new URL(url).host); return quota(); };
+  await assert.rejects(balancedLlmCall([], undefined, null, { retries: 0, balancer: createBalancer() },
+    { read: () => state, record: id => minutes(id === "a" ? 5 : 60) }), { usageLimit: true, resumeAt: minutes(5) });
+  assert.deepEqual(calls, ["a.invalid", "c.invalid"]);
+});
+
+test("a chat's disabled sign-in considers only its named backup, including with balancing enabled", async () => {
+  const later = new Date(Date.now() + 13 * 3_600_000);
+  const first = new Date(Date.now() + 10 * 60_000);
+  const state = stateWith({ balance: true, activeUntil: later, otherUntil: first, backup: "b" });
+  state.providers[0] = { ...state.providers[0], kind: "codex", apiUrl: "", apiKey: "" };
+  state.providers.push({ ...state.providers[1], id: "c", apiUrl: "https://c.invalid/v1", disabledUntil: new Date(Date.now() + 60_000).toISOString() });
+  state.active = "c";
+  const selection = { providerId: "a", model: "m1" };
+  globalThis.fetch = assert.fail;
+  const runtimeSession = { codex: { run: assert.fail } };
+  const send = () => balancedLlmCall([], undefined, null, { selection, runtimeSession }, { read: () => state, record: assert.fail });
+  await assert.rejects(send(), { usageLimit: true, resumeAt: first });
+  delete state.providers[0].quotaFallbackId;
+  await assert.rejects(send(), { usageLimit: true, resumeAt: later });
+});
 
 test("the default keeps the first quota failure and later requests on this provider even if another serves the model", async () => {
   const state = stateWith();

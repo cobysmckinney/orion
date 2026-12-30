@@ -2,11 +2,11 @@ import { fileRevision } from "./file-writes.js";
 import { writeDocumentBytes, writeFileBytesSync } from "./file-destination.js";
 import { beforeFileChange, rememberFileChange } from "./file-undo.js";
 import { statSync, lstatSync, realpathSync } from "node:fs";
-import {
-  SHELL_TOOL_NAME, DEFAULT_READ_MAX_LINES,
-} from "./constants.js";
-import { isPrivateConfigFile, describeProtection, resolveAbsPath } from "./paths.js";
+import { SHELL_TOOL_NAME, DEFAULT_SEARCH_TIMEOUT_MS } from "./constants.js";
+import { describeProtection, resolveAbsPath } from "./paths.js";
 import { MAX_TEXT_FILE_BYTES, readTextBytes, decodeText, encodeText, isLosslessText, lineCount, lineEndingStyle } from "./binary.js";
+import { readFilePage } from "./read-file.js";
+import { createWorkerQueue } from "./worker-queue.js";
 import { runShellTool } from "./shell.js";
 import {
   listFilesTool, fileInfoTool, deletePathTool, movePathTool, copyPathTool, makeDirectoryTool,
@@ -23,19 +23,33 @@ import { bodyDescription } from "./learning/skill-file.js";
 import { saveSourceSkill } from "./learning/from-source.js";
 import { webFetchTool, webSearchTool } from "./web.js";
 import { memorySaveTool, memorySearchTool, memoryDeleteTool } from "./memory.js";
-import { extractDocument, readDocumentExcerpt, isBinaryDocument } from "./document-extraction.js";
+import { extractDocument, readDocumentExcerpt } from "./document-extraction.js";
 
-const READ_MAX_LINES_CEILING = 20_000;
-// Below the 60,000-character tool result budget, leaving room for metadata
-// and JSON escaping, so a page is normally returned exactly as described.
-export const READ_MAX_CHARS = 40_000;
-const READ_CACHE_ENTRIES = 4;
-// Share the old four 8 MB allowances so a single larger file can be paged
-// without hashing and decoding it again. Count the source bytes, not lines.
-const READ_CACHE_BYTES = MAX_TEXT_FILE_BYTES;
-// Decoded line index per file revision, so paging a large file does not
-// re-read, re-hash and re-index it for every page.
-const readCache = new Map();
+export { READ_MAX_CHARS } from "./read-file.js";
+
+const readInWorker = createWorkerQueue(new URL("./document-worker.js", import.meta.url),
+  { label: "File read", timeoutMs: DEFAULT_SEARCH_TIMEOUT_MS });
+
+function dispatchFileRead(args = {}, read) {
+  // "filename" is the parameter's old name. It is no longer advertised, but
+  // saved sessions and learned skills still call with it.
+  const requested = typeof args.path === "string" && args.path ? args.path : args.filename;
+  if (!requested) {
+    return { error: "read_file needs a path." };
+  }
+  return read({ path: resolveAbsPath(requested), start_line: args.start_line, max_lines: args.max_lines });
+}
+
+// Keep the synchronous library entry for direct callers. The agent always
+// uses the queue, including when no cancellation signal was supplied.
+export function readFileTool(args) {
+  return dispatchFileRead(args, readFilePage);
+}
+
+function boundedReadFileTool(args, { signal } = {}) {
+  return dispatchFileRead(args, input => readInWorker({ kind: "read_file", ...input }, signal)
+    .catch(error => ({ path: input.path, error: signal?.aborted ? "File read cancelled." : error.message })));
+}
 
 // Every file result names its file once, as the absolute `path`: the same
 // spelling in every tool, and one the model can pass straight to the next call
@@ -49,187 +63,6 @@ function unchangedEdit(fullPath) {
     action: "unchanged",
     note: "The replacement text is identical to the existing text, so the file was left alone.",
   });
-}
-
-function readRange(args) {
-  const rawStart = args.start_line;
-  const rawLines = args.max_lines;
-  const startLine = rawStart === undefined || rawStart === null || rawStart === ""
-    ? 1
-    : Number(rawStart);
-  const maxLines = rawLines === undefined || rawLines === null || rawLines === ""
-    ? DEFAULT_READ_MAX_LINES
-    : Number(rawLines);
-
-  if (!Number.isInteger(startLine) || startLine < 1) {
-    throw new Error("read_file start_line must be a whole number of at least 1.");
-  }
-  if (!Number.isInteger(maxLines) || maxLines < 1) {
-    throw new Error("read_file max_lines must be a whole number of at least 1.");
-  }
-
-  return { startLine, maxLines: Math.min(maxLines, READ_MAX_LINES_CEILING) };
-}
-
-function rememberRead(key, entry) {
-  readCache.delete(key);
-  readCache.set(key, entry);
-  let bytes = 0;
-  for (const file of readCache.values()) bytes += file.sourceBytes;
-  for (const [path, file] of readCache) {
-    if (readCache.size <= READ_CACHE_ENTRIES && bytes <= READ_CACHE_BYTES) break;
-    readCache.delete(path);
-    bytes -= file.sourceBytes;
-  }
-}
-
-// Index one line in each block. A few megabytes of short lines can use
-// hundreds of megabytes if every line gets its own string in the cache.
-const LINE_BLOCK = 256;
-function indexLines(text) {
-  const blocks = [0];
-  let totalLines = 1;
-  for (let lf = text.indexOf("\n"); lf !== -1 && lf < text.length - 1; lf = text.indexOf("\n", lf + 1)) {
-    if (totalLines % LINE_BLOCK === 0) blocks.push(lf + 1);
-    totalLines++;
-  }
-  return { text, blocks, totalLines };
-}
-
-// Reused while size, timestamps and inode are unchanged. edit_file still
-// checks the revision against the bytes on disk.
-function fileLines(fullPath, stats) {
-  const stamp = `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}`;
-  const cached = readCache.get(fullPath);
-  if (cached?.stamp === stamp) {
-    rememberRead(fullPath, cached);
-    return cached;
-  }
-  const rawBytes = readTextBytes(fullPath, stats);
-  if (!rawBytes) return null;
-  const decoded = decodeText(rawBytes);
-  const entry = {
-    stamp,
-    sourceBytes: rawBytes.length,
-    revision: fileRevision(rawBytes),
-    ...indexLines(decoded.text),
-    eol: lineEndingStyle(decoded.text),
-    encoding: decoded.encoding,
-    bom: decoded.bom,
-  };
-  rememberRead(fullPath, entry);
-  return entry;
-}
-
-// Locate the page within its block, then slice the original text once so
-// mixed LF/CRLF terminators can be copied into exact edits.
-function selectPage({ text, blocks, totalLines }, startLine, maxLines) {
-  const offset = startLine - 1;
-  let start = blocks[Math.floor(offset / LINE_BLOCK)];
-  for (let i = 0; i < offset % LINE_BLOCK; i++) start = text.indexOf("\n", start) + 1;
-
-  const count = Math.min(maxLines, totalLines - offset);
-  let end = start;
-  let consumed = 0;
-  while (consumed < count) {
-    const lf = text.indexOf("\n", end);
-    const next = lf < 0 ? text.length : lf + 1;
-    if (next - start > READ_MAX_CHARS) break;
-    end = next;
-    consumed++;
-  }
-  if (!consumed) {
-    // A single longer line returns a prefix. Keep surrogate pairs and
-    // CRLF terminators intact.
-    end = start + READ_MAX_CHARS;
-    if ((text.charCodeAt(end - 1) & 0xfc00) === 0xd800 || (text[end - 1] === "\r" && text[end] === "\n")) end--;
-  }
-  return { content: text.slice(start, end), consumed, partialLine: !consumed, limitedByChars: consumed < count };
-}
-
-function pageNote({ startLine, lastLine, totalLines, partialLine, limitedByChars }) {
-  if (partialLine) {
-    const next = startLine < totalLines ? ` The next line is start_line ${startLine + 1}.` : "";
-    return `Line ${startLine} exceeds the ${READ_MAX_CHARS.toLocaleString("en-US")}-character page limit. Only its beginning is returned and it is not complete. Use a bounded character-range inspection for the rest of this line.${next}`;
-  }
-  const reason = limitedByChars ? ` (stopped before the ${READ_MAX_CHARS.toLocaleString("en-US")}-character page limit)` : "";
-  return `Returned complete lines ${startLine}-${lastLine} of ${totalLines}${reason}. Request the next range with start_line ${lastLine + 1}.`;
-}
-
-export function readFileTool(args = {}) {
-  // "filename" is the parameter's old name. It is no longer advertised, but
-  // saved sessions and learned skills still call with it.
-  const requested = typeof args.path === "string" && args.path ? args.path : args.filename;
-  if (!requested) {
-    return { error: "read_file needs a path." };
-  }
-  const fullPath = resolveAbsPath(requested);
-
-  try {
-    if (isPrivateConfigFile(fullPath)) {
-      return { path: fullPath, error: "Gizmo private configuration is not exposed to the model." };
-    }
-
-    const stats = statSync(fullPath);
-    if (!stats.isFile()) {
-      return {
-        path: fullPath,
-        error: "Path is not a regular file. Use list_files or find_files for directories.",
-      };
-    }
-    if (stats.size > MAX_TEXT_FILE_BYTES) {
-      return { path: fullPath, size_bytes: stats.size,
-        error: "File exceeds the 32 MB read_file limit. Use run_shell for a targeted inspection." };
-    }
-    const { startLine, maxLines } = readRange(args);
-    const file = fileLines(fullPath, stats);
-    if (!file) {
-      return {
-        path: fullPath,
-        size_bytes: stats.size,
-        error: isBinaryDocument(fullPath)
-          ? "This is a PDF or Office document, not plain text, so read_file cannot show it. Read its text with extract_document."
-          : "File looks like binary data, so its contents were not returned. Use run_shell for a hex or text dump.",
-      };
-    }
-
-    const { totalLines } = file;
-
-    if (startLine > totalLines) {
-      return {
-        path: fullPath,
-        total_lines: totalLines,
-        error: `start_line ${startLine} is past the end of the file (${totalLines} lines).`,
-      };
-    }
-
-    const page = selectPage(file, startLine, maxLines);
-    const lastLine = startLine - 1 + page.consumed;
-    const result = {
-      path: fullPath,
-      total_lines: totalLines,
-      revision: file.revision,
-      eol: file.eol,
-      encoding: file.encoding,
-      ...(file.bom ? { bom: true } : {}),
-      start_line: startLine,
-      returned_lines: page.consumed,
-      content: page.content,
-    };
-    if (page.partialLine || lastLine < totalLines) {
-      const next = page.partialLine ? startLine + 1 : lastLine + 1;
-      result.truncated = true;
-      // The line to pass as start_line for the next page.
-      if (next <= totalLines) result.next_start = next;
-      result.note = pageNote({ startLine, lastLine, totalLines, ...page });
-    }
-    return result;
-  } catch (err) {
-    return {
-      path: fullPath,
-      error: err.message,
-    };
-  }
 }
 
 function countOccurrences(haystack, needle, firstIndex) {
@@ -256,14 +89,6 @@ function replaceMatches(text, oldStr, newStr, firstIndex) {
     }
   }
   return result + parts.join("") + text.slice(start);
-}
-
-function matchEol(oldStr, eol) {
-  // Models usually emit "\n"; the workspace files are often CRLF. Accept either
-  // spelling rather than failing an exact-match edit on an invisible difference.
-  const normalized = oldStr.replace(/\r\n/g, "\n");
-  if (eol === "\r\n") return normalized.replace(/\n/g, "\r\n");
-  return normalized;
 }
 
 // An edit_file error returned before any write began is a clean refusal: the
@@ -358,8 +183,10 @@ function prepareEdit(args, plan) {
       return editResult(fullPath, { error: "Stale expected_revision. File changed since read_file; read it again. Nothing changed." });
     }
     const eolStyle = lineEndingStyle(original);
-    const normalizeText = (text) => eolStyle === "mixed" || eolStyle === "none"
-      ? text : matchEol(text, eolStyle === "CRLF" ? "\r\n" : "\n");
+    // Models usually emit LF. Preserve a uniform file's original endings,
+    // and require an exact match for a file with mixed endings.
+    const ending = { LF: "\n", CRLF: "\r\n", CR: "\r" }[eolStyle];
+    const normalizeText = (text) => ending ? text.replace(/\r\n?|\n/g, ending) : text;
     if (oldStr === "") {
       if (args.overwrite !== true || args.expected_revision === undefined) {
         return editResult(fullPath, { error: "File already exists. Whole-file replacement requires overwrite:true and expected_revision from read_file. Use nonempty old_str for an exact edit." });
@@ -375,7 +202,7 @@ function prepareEdit(args, plan) {
     const firstIndex = original.indexOf(normalizedOld);
 
     if (firstIndex === -1) {
-      const generic = eolStyle === "mixed" && original.replace(/\r\n/g, "\n").includes(oldStr.replace(/\r\n/g, "\n"));
+      const generic = eolStyle === "mixed" && original.replace(/\r\n?/g, "\n").includes(oldStr.replace(/\r\n?/g, "\n"));
       return editResult(fullPath, {
         action: "old_str_not_found",
         error: generic
@@ -414,7 +241,8 @@ function prepareEdit(args, plan) {
     plan.write = { target: writePath, bytes: replacementBytes, previous, originalBytes };
 
     const linesBefore = lineCount(original);
-    const linesAfter = linesBefore + occurrences * (lineCount(newStr) - lineCount(normalizedOld));
+    // An edit can join a CR and LF into one break, or split one in two.
+    const linesAfter = lineCount(replacement);
 
     return editResult(fullPath, {
       action: "modified",
@@ -436,7 +264,7 @@ function prepareEdit(args, plan) {
 
 export const TOOL_REGISTRY = {
   save_skill: saveSkillTool,
-  read_file: readFileTool,
+  read_file: boundedReadFileTool,
   extract_document: extractDocument,
   read_document_excerpt: readDocumentExcerpt,
   list_files: listFilesTool,
@@ -481,8 +309,8 @@ function saveAuthoredSkill(name, content, conversationId = "") {
   const text = typeof content === "string" ? content.replace(/\r\n/g, "\n") : "";
   const checked = checkSkillText(text);
   if (!checked.ok) return { name, error: `Not saved: ${safetyReasonText(checked.reasons)}. Nothing changed.`, not_executed: true };
-  if (readSkillFile(name)) return { name, error: "A skill with this name already exists; choose another name." };
   try {
+    if (readSkillFile(name)) return { name, error: "A skill with this name already exists; choose another name." };
     const saved = saveSkillText({ name, description: bodyDescription(text) || name, body: text, sessionId: conversationId ?? "", mode: "create" });
     return { action: "skill_saved", name, path: skillPath(name), version: saved.version, bytes_written: Buffer.byteLength(text, "utf8") };
   } catch (error) {

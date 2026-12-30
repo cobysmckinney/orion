@@ -92,6 +92,7 @@ test("a deny rule blocks a tool even in autonomous mode, and 'always' saves a na
 
 for (const [scenario, execute, expected] of [
   ["a nonzero exit", () => ({ exit_code: 7 }), { exit_code: 7 }],
+  ["an explicit negative receipt (#1106)", () => ({ ok: false }), { ok: false }],
   ["an uncertain outcome", () => ({ outcome_unknown: true }), { outcome_unknown: true }],
   ["a thrown error", () => { throw new Error("fixture failed"); }, { error: /fixture failed/ }],
   ["a rule change during a successful call", async () => {
@@ -283,6 +284,25 @@ test("bridge mode runs a sequence of state-changing operations in one round and 
   assert.equal(results.length, 3);
   assert.match(results[2], /Not executed: an earlier operation in this reply \(fill_email\) failed/);
   agent.quit();
+});
+
+test("bridge mode skips a write after an uncertain change and accepts a later corrected reply (#1106)", async t => {
+  process.env.TOOL_MODE = "bridge";
+  const ran = [];
+  const flow = recordingProvider(final("gizmo: submit_form({})\ngizmo: save_confirmation({})"),
+    final("gizmo: inspect_form({})"), final("gizmo: save_confirmation({})"), final());
+  const { agent } = await agentWith(flow.api, [
+    custom("submit_form", () => { ran.push("submit"); return { outcome_unknown: true }; }, "mutating"),
+    custom("inspect_form", () => { ran.push("inspect"); return { ok: true }; }, "read-only"),
+    custom("save_confirmation", () => { ran.push("save"); return { ok: true }; }, "mutating"),
+  ]);
+  t.after(() => agent.quit());
+  await agent.submit("Save a confirmation after submitting");
+  assert.deepEqual(ran, ["submit", "inspect", "save"]);
+  const results = agent.conversation.filter(message => message.content?.startsWith("ORION HOST RESULT"));
+  assert.equal(results.length, 4);
+  assert.match(results[1].content, /earlier operation.*submit_form.*unknown outcome/);
+  assert.match(results[1].content, /"not_executed":\s*true/);
 });
 
 test("usage is normalized across providers, priced, and kept in a daily ledger", async () => {
