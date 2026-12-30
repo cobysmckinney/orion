@@ -20,7 +20,7 @@ If you [assigned duties to a group](../bots-and-schedules.md#assign-duties-to-a-
 
 To keep the method too, choose **Group workflow** on a successful reply from a named group. Check each owner and the phrase, inputs, steps, expected result, verification and fallback. Choose **Preview procedure** to see your changes. Only **Approve and save** keeps it. **Undo** removes the new plan.
 
-When two separate jobs with the same duties passed matching checks, **Reuse this task** can explain what you could reuse and show when you did it before. Choose **Dismiss suggestion** to skip it or **Stop suggestions for this bot** to pause these reminders. You can still save a workflow yourself. Use **Skills → Group workflows** for the same bot to resume suggestions, edit or forget plans, or draft a scheduled task.
+When two separate jobs had the same duties, and each time two bots backed the same facts with different sources, **Reuse this task** can explain what you could reuse and show when you did it before. Choose **Dismiss suggestion** to skip it or **Stop suggestions for this bot** to pause these reminders. You can still save a workflow yourself. Use **Skills → Group workflows** for the same bot to resume suggestions, edit or forget plans, or draft a scheduled task.
 
 To [repeat the workflow](../bots-and-schedules.md#repeat-a-group-workflow), include the saved phrase and ask to work as before. Invitations and actions need their usual permissions. Turning learning off prevents saving or using a plan. It leaves one-time duties, live questions and forgetting available.
 

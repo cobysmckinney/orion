@@ -994,7 +994,7 @@ export async function startBotBoard(ctx, turn, offered) {
     const plan = board.procedureCandidate;
     if (board.checked && plan && board.reviewable && !turn.reviewedDirection && !ctx.knowledgeHolds.length && !invitations.notices.length &&
         !turn.current.helpersPartial && !turn.current.incompleteGuests?.size && plan.duties.every(row => board.work.has(row.botId)) && board.canReview()) {
-      turn.replyRecord.checkedHandoff = board.checkedScope(plan, board.checks, board.evidence);
+      turn.replyRecord.checkedHandoff = board.checkedScope(plan, board.evidence);
     }
     return note && { answer, note };
   }

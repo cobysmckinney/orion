@@ -109,15 +109,3 @@ export function sameDate(a, b) {
   const results = a.options.flatMap(one => b.options.map(other => compareOption(a, one, b, other)));
   return results.includes(true) ? true : results.includes(null) ? null : false;
 }
-
-// One entry per date, keeping the most complete wording.
-export function distinctDates(dates) {
-  const detail = date => Math.max(...date.options.map(option => Object.keys(option).length)) + (date.options.length === 1);
-  const kept = [];
-  for (const date of dates) {
-    const at = kept.findIndex(item => sameDate(item, date) === true);
-    if (at < 0) kept.push(date);
-    else if (detail(date) > detail(kept[at])) kept[at] = date;
-  }
-  return kept;
-}

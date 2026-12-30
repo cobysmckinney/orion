@@ -22,6 +22,7 @@ const { createBot, deleteBot, updateBot, writeNotebook, pendingChat } = await im
 const { createChatManager } = await import("../src/desktop/chats.js");
 const { botChatDirectory } = await import("../src/desktop/bots-data.js");
 const { loadSession, serializeSession, saveSession } = await import("../src/sessions.js");
+const { TOOL_REGISTRY } = await import("../src/tools.js");
 const { final, callsWith } = await import("./helpers/model-replies.js");
 const { addApprovalRule } = await import("../src/approvals.js");
 const { checkArguments } = await import("../src/desktop/ipc/contract.js");
@@ -1495,7 +1496,7 @@ test("the user can review and keep a compact group workflow, with no private pos
   const { share, send, requests, plan, main, ids, review, reply, decide, agent } = fixture;
   await share(plan, quotes);
   const preview = review().procedure;
-  assert.ok(preview.checked);
+  assert.equal(preview.checked, false, "nobody supported these figures with a source");
   assert.equal(preview.earlier, undefined);
   assert.equal(preview.source, reply().sentAt);
   assert.deepEqual(preview.owners.map(item => item.handle), ["Inbox", "Research"]);
@@ -1562,14 +1563,21 @@ test("a checked named group without preassigned duties can draft a procedure, wi
 
 test("a repeat suggestion needs checked answers from distinct jobs. Dismiss, suppress and Undo persist", async t => {
   let wrong = false;
-  const fixture = await groupTask(t, bot => !bot && wrong ? "A wins." : checkedQuotes(bot));
+  // Both guests open a page of their own and support the same total with it.
+  t.mock.method(TOOL_REGISTRY, "web_fetch", ({ url }) => ({ url, content: "Price page opened." }));
+  const fixture = await groupTask(t, (bot, text) => {
+    if (!bot) return wrong ? "A wins." : "B wins at $106.";
+    const url = "https://example.com/" + bot;
+    return text.includes("Price page opened.") ? callsWith("submit_report", { status: "complete", summary: "Checked.",
+      findings: [{ key: "Lowest delivered total", value: "$106", refs: [url] }] }) : callsWith("web_fetch", { url });
+  });
   const { share, review, plan, decide, reply, requests, agent } = fixture;
   wrong = true;
   await share(plan, quotes);
   assert.equal(reply().checkedHandoff, undefined);
   wrong = false;
   await share(plan, quotes);
-  assert.equal(review().procedure.earlier, undefined, "an answer without the totals counted for nothing");
+  assert.equal(review().procedure.earlier, undefined, "an answer without the total counted for nothing");
   const first = reply().sentAt;
   await share(plan, quotes);
   assert.equal(review().procedure.earlier, first);
@@ -1594,7 +1602,7 @@ test("a repeat suggestion needs checked answers from distinct jobs. Dismiss, sup
   await forgetGroupDuties(approved.id);
   await share(revised, quotes);
   assert.equal(review().procedure.earlier, undefined);
-  assert.equal(requests.length, 24, "eight live jobs, no calls for review or persistence");
+  assert.equal(requests.length, 40, "eight live jobs, no calls for review or persistence");
 });
 
 test("a later correction invalidates the stored workflow and its checked source", async t => {

@@ -24,10 +24,8 @@ export function sameOwners(expected, duties) {
 
 // Evidence keys can be compared within one lead's conversation. Neither
 // the underlying text nor any guessed role goes in the reply receipt.
-export function checkedScope(plan, checks, evidence) {
-  const topic = checks.delivery ? "delivered-cost" : [...new Set(
-    [...evidence.values()].flatMap(item => [...item.findings.keys()]),
-  )].sort();
+export function checkedScope(plan, evidence) {
+  const topic = [...new Set([...evidence.values()].flatMap(item => [...item.findings.keys()]))].sort();
   return fileRevision(JSON.stringify([plan.roster, plan.duties, !!plan.independent, topic]));
 }
 
