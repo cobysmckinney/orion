@@ -268,10 +268,11 @@ export function attachLaunch(role, { install, commit = null, pid = process.pid, 
   return attached;
 }
 
-// This start of the release became healthy: it no longer counts against it.
-export function markLaunchHealthy(role, { install, commit = null, now = new Date(), dataDir = dataDirectory() } = {}) {
-  const record = readLaunchRecord(role, { dataDir });
-  if (!sameRelease(record, install, commit) || record.healthy) return record;
+// A retiring desktop may still finish chats after another process has
+// taken over the same release. Only the current owner can confirm startup.
+export function markLaunchHealthy(role, { install, commit = null, pid = process.pid, now = new Date(), dataDir = dataDirectory() } = {}) {
+  const record = ownRecord(role, { install, commit, pid, dataDir });
+  if (!record || record.healthy) return record;
   const healthy = { ...record, healthy: true, healthyAt: now.toISOString() };
   writeJson(launchRecordPath(role, dataDir), healthy);
   return healthy;
