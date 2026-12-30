@@ -1381,11 +1381,11 @@ test("an http:// EDITH_UPDATE_URL is refused for the elevated update", async (t)
 });
 
 // The Gizmo Update task (#729, #739) as the desktop drives it: a stand-in
-// for Task Scheduler and the inbox. start() makes the next status reads say
-// what runs(started) returns for each read.
-function taskStandIn({ query = { exists: true, enabled: true }, runs = null, startError = null } = {}) {
-  const calls = { start: 0, envelopes: [], blobs: [], removed: [] };
-  let reads = [];
+// for Task Scheduler and the inbox. Before start(), the previous run may
+// still be visible. start() sets up the subsequent status reads.
+function taskStandIn({ query = { exists: true, enabled: true }, before = null, runs = null, startError = null } = {}) {
+  const calls = { start: 0, status: 0, envelopes: [], blobs: [], removed: [] };
+  let reads = [before];
   const task = {
     query: () => query,
     start: () => {
@@ -1395,7 +1395,7 @@ function taskStandIn({ query = { exists: true, enabled: true }, runs = null, sta
         { state: "done", result: "updated", startedAt, version: "5.2.0" }]))({ startedAt: new Date().toISOString(), attempt: calls.start });
       return { started: true, error: null };
     },
-    status: () => (reads.length > 1 ? reads.shift() : reads[0] ?? null),
+    status: () => { calls.status++; return reads.length > 1 ? reads.shift() : reads[0] ?? null; },
     inbox: () => "C:\\ProgramData\\Wingman\\inbox",
     putEnvelope: (inbox, channel, bytes) => { calls.envelopes.push({ inbox, channel, bytes: bytes.toString() }); return `envelope-${channel}-1.json`; },
     putBlob: async (inbox, file, options) => { calls.blobs.push({ inbox, file, baseUrl: options.baseUrl }); options.onProgress({ phase: "downloading", received: 1, total: 2 }); return `blob-${file.sha256}-1`; },
@@ -1510,6 +1510,76 @@ test("a run of the task already going is followed, then the task is started once
   assert.equal(stand.calls.start, 2);
   assert.deepEqual([controller.view().phase, controller.view().available], ["idle", false]);
   controller.dispose();
+});
+
+test("a recent completed update cannot decide the next update, in either direction", async (t) => {
+  for (const failed of [true, false]) {
+    const before = { state: failed ? "done" : "failed", pid: 41, startedAt: new Date(Date.now() - 3500).toISOString(),
+      finishedAt: new Date(Date.now() - 1000).toISOString(), message: "earlier failure" };
+    const stand = taskStandIn({ before, runs: ({ startedAt }) => [
+      { ...before }, { ...before, updatedAt: startedAt },
+      { state: failed ? "failed" : "done", pid: 42, startedAt, message: "new failure" },
+    ] });
+    const { controller, latest } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1, platformKey: "win32-x64",
+      check: async () => ({ latest: withArchives(latest), available: true }) });
+    t.after(() => controller.dispose());
+    const status = stand.task.status;
+    stand.task.status = () => {
+      assert.deepEqual(stand.calls.removed, [null], "the inbox is kept until the new result");
+      return status();
+    };
+    await controller.checkNow();
+    await taskSettled(controller);
+    const view = controller.view();
+    assert.deepEqual([view.phase, view.available, view.error], failed
+      ? ["error", true, "The Gizmo Update task did not install it: new failure"] : ["idle", false, ""]);
+    assert.equal(stand.calls.start, 1, "a task finished before the request needs no retry");
+    assert.equal(stand.calls.status, 4, "read the baseline, skip two stale replies and read the new result");
+    assert.equal(stand.calls.removed.length, 2);
+  }
+});
+
+test("an earlier update started 3.5 seconds ago can finish between polls without hiding the retry's failure", async (t) => {
+  for (const stillRunning of [true, false]) {
+    const before = { state: "running", pid: 41, startedAt: new Date(Date.now() - 3500).toISOString() };
+    const stand = taskStandIn({ before, runs: ({ startedAt, attempt }) => attempt === 1
+      ? [...(stillRunning ? [before] : []), { ...before, state: "done", finishedAt: startedAt }]
+      : [{ ...before, state: "done", finishedAt: startedAt }, { state: "failed", pid: 42, startedAt, message: "retry failed" }] });
+    const { controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1 });
+    t.after(() => controller.dispose());
+    await controller.checkNow();
+    await taskSettled(controller);
+    assert.equal(stand.calls.start, 2);
+    assert.equal(controller.view().error, "The Gizmo Update task did not install it: retry failed");
+    assert.equal(controller.view().needsAdmin, "install-folder");
+  }
+});
+
+test("a fresh update that finished before the first poll counts even on the same clock tick as its predecessor", async (t) => {
+  const instant = Date.now();
+  const before = { state: "failed", pid: 41, startedAt: new Date(instant).toISOString(), message: "old error" };
+  const stand = taskStandIn({ before, runs: () => [{ state: "done", pid: 42, startedAt: before.startedAt }] });
+  const { controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1, now: () => instant });
+  t.after(() => controller.dispose());
+  await controller.checkNow();
+  await taskSettled(controller);
+  assert.deepEqual([stand.calls.start, stand.calls.status, controller.view().phase, controller.view().available], [1, 2, "idle", false]);
+});
+
+test("an unchanged result expires without claiming success or starting the task twice", async (t) => {
+  for (const readable of [true, false]) {
+    let clock = Date.now();
+    const time = new Date(clock - (readable ? 0 : 3500)).toISOString();
+    const stale = { state: "done", pid: 41, startedAt: time, finishedAt: time };
+    const stand = taskStandIn({ before: readable ? stale : null, runs: () => { clock += 1000; return [stale]; } });
+    const { controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1, taskStartMs: 500, now: () => clock });
+    t.after(() => controller.dispose());
+    await controller.checkNow();
+    await taskSettled(controller);
+    assert.equal(stand.calls.start, 1);
+    assert.equal(controller.view().error, "The Gizmo Update task did not start.");
+    assert.equal(controller.view().available, true);
+  }
 });
 
 test("a damaged selection after checking blocks manual and automatic installation", async t => {
