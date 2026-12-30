@@ -4,10 +4,9 @@
 import { lstatSync } from "node:fs";
 import { basename, dirname, extname, join, sep } from "node:path";
 import { loadApprovalRules } from "./approvals.js";
-import { accessRevision } from "./automatic-access.js";
+import { accessRevision, backgroundAllowed, readAutomaticAccess, subscribed } from "./automatic-access.js";
 import { botComputer, checkBotFolder } from "./bot-computer.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotId, isBotJob } from "./bot-tasks.js";
-import { readTunables } from "./config.js";
 import { coveredByFileRule, eventFolder, folderSnapshot } from "./event-files.js";
 import { destinationIdentity, observeFile } from "./document-readiness.js";
 import { containsSecret } from "./learning/redact.js";
@@ -26,30 +25,49 @@ const digest = (...values) => messageStamp(JSON.stringify(values));
 const stamp = value => typeof value === "string" && /^[\w-]{43}$/.test(value);
 const regular = path => lstatSync(path, { throwIfNoEntry: false, bigint: true });
 
-// A temporary Run now slot can enable a quiet bot for one run. The
-// follow-up permission is deliberately independent of that scheduler bit.
-export function subscribed(bot, preferences) {
-  return bot?.enabled === true && bot.outreach_since !== null && !preferences.mutedFollowUps?.includes(bot.id);
-}
-
 export function actionsEnabled(bot, preferences) {
-  return preferences.automaticFollowUps === true && preferences.automaticActions === true &&
-    subscribed(bot, preferences) && !preferences.mutedActions?.includes(bot.id) && jobRunMode(bot) === "auto";
+  return subscribed(bot, preferences) && preferences.automaticActions === true &&
+    !preferences.mutedActions?.includes(bot.id) && jobRunMode(bot) === "auto";
 }
 
-function canRunAssignment(bot, policy) {
-  return isBotJob(bot) && isBotId(bot.id) && bot.enabled && bot.outreach_since !== null && !bot.next_run_at && !bot.run_now_at && !bot.pause_after_run &&
-    !hasTaskThread(bot) && jobRunMode(bot) === "auto" && Boolean(bot.prompt?.trim()) && bot.prompt !== DEFAULT_MISSION &&
-    WRITERS.some(name => !toolDisabled(name, policy) && !policy.requireApproval.includes(name));
+// The preview and the worker use the same eligibility decisions.
+export function assignmentBlock(bot, policy) {
+  if (!isBotJob(bot) || !isBotId(bot.id) || !bot.enabled || bot.outreach_since === null) return "inactive";
+  if (hasTaskThread(bot)) return "scheduled";
+  if (bot.next_run_at || bot.run_now_at || bot.pause_after_run) return "queued";
+  if (jobRunMode(bot) !== "auto") return "approval";
+  if (!bot.prompt?.trim() || bot.prompt === DEFAULT_MISSION) return "instructions";
+  if (!bot.computer?.ownFolder) return "folder";
+  if (!WRITERS.some(name => !toolDisabled(name, policy) && !policy.requireApproval.includes(name))) return "permissions";
+  return null;
 }
 
-function assignment(bot, policy) {
-  if (!canRunAssignment(bot, policy)) return null;
+export function assignmentFolder(bot, policy) {
   const { folder } = botComputer(bot);
-  if (!folder) return null;
-  const binding = eventFolder(checkBotFolder(folder), policy);
+  return folder && eventFolder(checkBotFolder(folder), policy);
+}
+
+// An existing folder, or one chosen for a schedule, grants no access to
+// unsolicited checks. Bind the opt-in to this bot and this directory on disk.
+export const watchKey = (bot, binding) => digest(bot.id, bot.created_at, bot.computer.key, binding.key);
+
+export function watchedFolder(bot, policy, access = readAutomaticAccess()) {
+  const watch = access.folders?.[bot.id];
+  if (!stamp(watch?.key) || !["names", "documents"].includes(watch.scope) || !subscribed(bot, access) || !backgroundAllowed(access, policy)) return null;
+  const binding = assignmentFolder(bot, policy);
+  return binding && watchKey(bot, binding) === watch.key ? binding : null;
+}
+
+function assignment(bot, policy, documents) {
+  if (assignmentBlock(bot, policy)) return null;
+  const access = readAutomaticAccess();
+  if (!actionsEnabled(bot, access) || !backgroundAllowed(access, policy)) return null;
+  if (documents && access.folders?.[bot.id]?.scope !== "documents") return null;
+  // An assignment without inputs may still create new outputs in Work.
+  const binding = documents ? watchedFolder(bot, policy, access) : assignmentFolder(bot, policy);
+  if (!binding) return null;
   const key = digest(binding.key, bot.id, bot.name, bot.created_at, bot.mission_updated_at, bot.prompt, bot.computer,
-    bot.approval_mode, accessRevision(bot));
+    bot.approval_mode, accessRevision(bot, access), Boolean(documents));
   return { key, binding };
 }
 
@@ -77,7 +95,7 @@ function documentRevision(folder, name, { output = false } = {}) {
 }
 
 export function waitingForWorkFolder(bot, policy) {
-  return canRunAssignment(bot, policy) && !destinationIdentity(join(bot.workspace, "Work"), { canCreate: true });
+  return !assignmentBlock(bot, policy) && !destinationIdentity(join(bot.workspace, "Work"), { canCreate: true });
 }
 
 // A stray image, sidecar or oversized file must not veto the documents
@@ -144,7 +162,7 @@ function inputAliases(folder, labels) {
 
 export function automaticMission(bot, source, documents, policy) {
   if (!["new assignment", "new filenames"].includes(source) || bot.last_status === "running") return null;
-  const task = assignment(bot, policy);
+  const task = assignment(bot, policy, source === "new filenames");
   if (!task) return null;
   if (waitingForWorkFolder(bot, policy)) return null;
   const files = source === "new filenames" ? [...automaticDocuments(bot, task.binding, documents).values()] : [];
@@ -155,7 +173,15 @@ export function automaticMission(bot, source, documents, policy) {
 export function mayStartMission(job, candidate, mission, policy) {
   return stamp(mission?.key) && Array.isArray(mission.files) && mission.files.length <= 20 && mission.files.every(stamp) &&
     job.last_run_at === candidate.last_run_at && job.last_status !== "running" &&
-    assignment(job, policy)?.key === mission.key;
+    assignment(job, policy, mission.files.length)?.key === mission.key;
+}
+
+// A report can outlive both the child and its original window. Keep its
+// one-way permission stamp so revocation also applies to later delivery.
+export function mayDeliverMission(bot, key, policy) {
+  try {
+    return stamp(key) && (assignment(bot, policy, false)?.key === key || assignment(bot, policy, true)?.key === key);
+  } catch { return false; }
 }
 
 // The prefix is deliberately not a job id. Even an older child cannot
@@ -200,13 +226,13 @@ function workPrompt(job, inputs) {
 // rule can never extend the scope of this assignment.
 export async function prepareAutomaticWork(job, mission, policy, preferences) {
   const changed = () => { throw new Error("Automatic work stopped because the assignment, files or permissions changed."); };
-  if (assignment(job, policy)?.key !== mission.key || job.last_run_at !== mission.started) changed();
+  if (assignment(job, policy, mission.files.length)?.key !== mission.key || job.last_run_at !== mission.started) changed();
   const check = () => {
     const jobs = intactJobs();
     const active = jobs?.find(item => item.id === job.id);
-    const task = assignment(active, policy);
+    const task = assignment(active, policy, mission.files.length);
     if (!task || task.key !== mission.key || active.last_status !== "running" || active.last_run_at !== mission.started ||
-        !actionsEnabled(active, preferences.read()) || !readTunables().tunables.schedulerEnabled || loadApprovalRules().warnings.length) changed();
+        !actionsEnabled(active, preferences.read()) || loadApprovalRules().warnings.length) changed();
     return { binding: task.binding, jobs };
   };
   const { binding } = check();
@@ -283,7 +309,7 @@ export async function prepareAutomaticWork(job, mission, policy, preferences) {
   const labels = documentNames([...inputs.keys()]);
   return {
     prompt: workPrompt(job, labels), verify, observe,
-    dependencies: { allowedTools: TOOLS, admitTool, inputAliases: inputAliases(folder, labels),
+    dependencies: { allowedTools: TOOLS, admitTool, beforeModelRequest: verify, inputAliases: inputAliases(folder, labels),
       maxToolRounds: 8, disableLearning: true, loadCustomTools: async () => [] },
     report() {
       const reason = inputs.size ? "Automatic work on newly arrived documents" : "Automatic work on your new assignment";

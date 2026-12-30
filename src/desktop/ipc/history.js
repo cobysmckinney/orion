@@ -38,13 +38,23 @@ export default [
   }),
   // The window's own preferences, including portable avatar choices.
   history('preferences', 'preferences:get', {
-    returns: '`{ autoDoneDays, showUsage, modelDone, theme, botLooks, animateBots, botGroups, pinnedBots, automaticFollowUps, mutedFollowUps, automaticActions, mutedActions }`',
+    returns: '`{ autoDoneDays, showUsage, modelDone, theme, botLooks, animateBots, botGroups, pinnedBots, automaticChoiceMade, automaticFollowUps, mutedFollowUps, automaticActions, mutedActions }`',
     notes: 'The window\'s own preferences, from `{dataDir}/desktop-preferences.json` (not the config, which 6.4 reads). `autoDoneDays`: a chat idle this many days becomes Done by itself, checked hourly (0: never; one of 0, 1, 3, 7, 14, 30; default 7). Never a chat that is working, waiting on the user, has an unread result, is pinned, is a bot\'s or is shown. `showUsage`: tokens and cost under replies and in the chat\'s menu; off for a new install, on for one used before. `theme`: `system`, `light` or `dark` (Settings, General, Appearance), applied by main through `nativeTheme.themeSource` before the window opens, so every page that follows `prefers-color-scheme` (the splash too) has it.',
+  }),
+  history('automaticOptions', 'preferences:automatic-options', {
+    returns: 'Bot capabilities and folder choices',
+    notes: 'Preview the effective permissions in Settings. No folder listing or model request.',
+  }),
+  history('setAutomaticFolder', 'preferences:automatic-folder', {
+    params: [arg('id', v.string({ pattern: 'BOT_ID' })), arg('revision', v.string({ min: 43, max: 43 })),
+      arg('scope', v.oneOf('off', 'names', 'documents'))],
+    invalid: 'Invalid folder choice.', returns: 'Updated bot capabilities and folder choices',
+    notes: 'Change just this specialist’s separate folder. The host verifies the preview and current permissions. Local choices are never exported.',
   }),
   history('setPreferences', 'preferences:set', {
     params: [arg('changes', v.plainObject(), { shape: ['copy'] })],
     invalid: 'Invalid preferences.',
     returns: 'the same view',
-    notes: 'Saves `{ autoDoneDays?, showUsage?, modelDone?, theme?, botLooks?, animateBots?, botGroups?, pinnedBots?, automaticFollowUps?, mutedFollowUps?, automaticActions?, mutedActions? }` after checking every value. Avatar choices in `botLooks` map a bot id or `main` to a shape and color. Motion uses a boolean. A read returns null for either field until set, so this window can migrate older choices. Each sidebar group has `{ id, name, botIds }`. Each bot can belong to one group. `pinnedBots` holds up to three distinct bot ids, including `main` if chosen, in sidebar order. It defaults to an empty list. Automatic follow-ups and actions default to on. `mutedFollowUps` excludes a bot from both. `mutedActions` allows messages only. Both lists accept `main`.',
+    notes: 'Saves `{ autoDoneDays?, showUsage?, modelDone?, theme?, botLooks?, animateBots?, botGroups?, pinnedBots?, automaticFollowUps?, mutedFollowUps?, automaticActions?, mutedActions? }` after checking every value. Avatar choices in `botLooks` map a bot id or `main` to a shape and color. Motion uses a boolean. A read returns null for either field until set, so this window can migrate older choices. Each sidebar group has `{ id, name, botIds }`. Each bot can belong to one group. `pinnedBots` holds up to three distinct bot ids, including `main` if chosen, in sidebar order. It defaults to an empty list. Both automatic permissions require an explicit true. `automaticChoiceMade` distinguishes a saved follow-up choice from the initial Quiet state. `mutedFollowUps` excludes a bot from both. `mutedActions` allows messages only. Both lists accept `main`.',
   }),
 ];

@@ -42,15 +42,16 @@ function Destination({ icon, label, detail, onClick }) {
   </button>;
 }
 
-function FollowUpSetting({ bot, scheduler, onPreferences, allow, saving }) {
+function FollowUpSetting({ bot, scheduler, onPreferences, onClose, allow, saving }) {
+  const actions = useChatActions();
   const { automaticFollowUps, mutedFollowUps = [], automaticActions, mutedActions = [] } = usePreferences();
   const paused = bot.runsDisabled || scheduler?.runsDisabled ? 'Paused by your administrator.'
     : bot.enabled === false && (!bot.quiet || bot.schedule) ? bot.starter ? 'Follow-ups are off. The briefing has its own schedule.' : 'This bot is paused.'
-    : automaticFollowUps === false ? 'Off for all bots in Settings → Behavior.'
+    : automaticFollowUps !== true ? 'Quiet for all bots in Settings → Behavior.'
     : scheduler?.enabled === false ? 'Paused while scheduled tasks are off.' : '';
   const follows = !paused && !bot.quiet && !mutedFollowUps.includes(bot.id);
   const reviewActions = bot.quiet === false && !bot.schedule && !bot.scope && bot.approvalMode === 'ask';
-  const canAct = follows && automaticActions !== false && (reviewActions || bot.approvalMode !== 'ask');
+  const canAct = follows && automaticActions === true && (reviewActions || bot.approvalMode !== 'ask');
   return <div className="bot-panel-group bot-follow-ups">
     <Toggle id="bot-follow-ups" label="Automatic follow-ups"
       description={paused || (bot.quiet ? 'Let this bot message you first about new work. Automatic actions stay off.' : 'Let this bot decide when to message you first.')}
@@ -58,14 +59,17 @@ function FollowUpSetting({ bot, scheduler, onPreferences, allow, saving }) {
       onChange={enabled => bot.quiet ? allow('allow-follow-ups') :
         onPreferences({ mutedFollowUps: enabled ? mutedFollowUps.filter(id => id !== bot.id) : [...mutedFollowUps, bot.id] })} />
     <Toggle id="bot-automatic-actions" label="Automatic actions"
-      description={!follows ? 'Requires automatic follow-ups.' : automaticActions === false ? 'Off for all bots in Settings → Behavior.'
-        : reviewActions ? 'Switch this bot from Ask to Auto to let it save drafts' + (bot.computer?.ownFolder ? ' and work on new documents in its separate folder.' : '.')
+      description={!follows ? 'Requires automatic follow-ups.' : automaticActions !== true ? 'Off for all bots in Settings → Behavior.'
+        : reviewActions ? 'Switch this bot from Ask to Auto to let it save drafts' + (bot.computer?.ownFolder ? ' and do private work within its folder choices.' : '.')
         : bot.approvalMode === 'ask' ? 'This bot’s permissions only allow messages.'
-        : bot.computer?.ownFolder && !bot.schedule ? 'Save drafts and let this bot decide whether to work on new documents. File triggers take priority. For repeatable work, choose New event trigger.'
+        : bot.computer?.ownFolder && !bot.schedule ? 'Let this bot decide whether to work on new documents within its folder choices. File triggers take priority. For repeatable work, choose New event trigger.'
         : 'Save private drafts and checklists in Files.'}
       disabled={!canAct || saving} checked={canAct && !reviewActions && !mutedActions.includes(bot.id)}
       onChange={enabled => reviewActions ? allow('allow-actions') :
         onPreferences({ mutedActions: enabled ? mutedActions.filter(id => id !== bot.id) : [...mutedActions, bot.id] })} />
+    <button className="bot-panel-more" type="button" onClick={() => { onClose(); actions.navigate('settings', 'behavior', 'automatic-work'); }}>
+      Review idle work and folders
+    </button>
   </div>;
 }
 
@@ -75,7 +79,7 @@ function BotActivity({ chatId, bot, onClose, onManage, onRead, onSchedule, onOpe
     .filter(item => !item.watch?.closed || item.runStarts?.length);
   const { run, saving, error } = useSubmission((id, action) => onSchedule(bot, id, action));
   return <>
-    <FollowUpSetting bot={bot} scheduler={scheduler} onPreferences={onPreferences} saving={saving} allow={action => run(bot.id, action)} />
+    <FollowUpSetting bot={bot} onClose={onClose} scheduler={scheduler} onPreferences={onPreferences} saving={saving} allow={action => run(bot.id, action)} />
     <OpenWork key={chatId} chatId={chatId} bot={bot} onClose={onClose} onManage={onManage} />
     <div className="bot-panel-heading spread"><h3>Scheduled tasks</h3>
       <IconButton label="New scheduled task" icon="plus" size={18} onClick={() => actions.taskDraft(bot.id, { blank: true })} />

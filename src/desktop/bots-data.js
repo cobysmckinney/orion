@@ -7,6 +7,8 @@ import {
   readNotebook, notebookInfo, recentRuns, botTeachPrompt, unreportedRuns, unreportedRunCount, markRunsReportedAsync, runReportPost,
   MAX_NOTEBOOK_CHARS, MAX_MISSION_CHARS, isBotId,
 } from '../bots.js';
+import { mayDeliverMission } from '../automatic-work.js';
+import { machinePolicy } from '../machine-policy.js';
 import { intactJobs, jobWorkspaceMissing, readJobs } from '../schedule.js';
 import { taskSourceLimits } from './task-source-limits.js';
 import { grantOwner } from '../grant-owner.js';
@@ -172,11 +174,19 @@ export const botChatDirectory = Object.freeze({
     catch { throw new Error('This bot’s folder is unavailable. Right-click the bot and choose Folder and browser profile.'); }
   },
   session: botChatSession,
-  // Only an explicit, on-demand mission can post in the conversation.
+  canDeliverAutomatic(id, key) {
+    return validBotId(id) && mayDeliverMission(findBot(id), key, machinePolicy());
+  },
+  // Only an on-demand mission can post in the conversation.
   // Never include named tasks, even when catching up after a restart.
   reports(id) {
     const bot = validBotId(id) && findBot(id);
-    return bot && !hasTaskThread(bot) ? unreportedRuns(id, [bot]) : { runs: [], earlier: 0 };
+    if (!bot || hasTaskThread(bot)) return { runs: [], earlier: 0 };
+    const owed = unreportedRuns(id, [bot]);
+    // A report read after a restart has the same consent boundary as a
+    // live post. Explicit Run now reports never carry an automatic stamp.
+    owed.runs = owed.runs.filter(run => run.automatic === undefined || mayDeliverMission(bot, run.automatic, machinePolicy()));
+    return owed;
   },
   post: runReportPost,
   // The chat remembers delivery in memory and with its saved conversation.

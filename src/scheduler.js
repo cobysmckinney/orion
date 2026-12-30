@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { hasTaskThread, ownerOf } from "./bot-tasks.js";
-import { mayStartMission, missionArgument, parseMissionArgument, prepareAutomaticWork } from "./automatic-work.js";
+import { mayDeliverMission, mayStartMission, missionArgument, parseMissionArgument, prepareAutomaticWork } from "./automatic-work.js";
 import { readJobs, intactJobs, updateJobs, findJob, removeJob, removeJobAsync, isBotJob, isRunNow, jobRunMode, jobWorkspaceMissing, endIfPast } from "./schedule.js";
 import { slotAfterStart, eligibleStart } from "./schedule-spec.js";
 import { writeRunRecord, recordedResultSince, removeRunRecords } from "./run-records.js";
@@ -314,6 +314,7 @@ function markStarted(job, signals, automatic, policy) {
     const started = new Date(now).toISOString();
     const reason = stoppedFor === "ended" ? "ended" : paused ? "paused" : "completed";
     return endIfPast({ ...withoutChild(rest), last_run_at: started, last_status: "running",
+      ...(automatic && { automatic_run: automatic.key }),
       ...(isEventTask(entry) && { event_check: { started, last: entry.last_run_at, status: entry.last_status } }),
       next_run_at: next, enabled, ...(!enabled && !isBotJob(entry) && { disabled_reason: reason }) }, now);
   }));
@@ -417,6 +418,7 @@ async function reportSilentRun(job, run, notify) {
   try {
     const saved = await saveTaskRun({ ...job, last_run_at: run.started }, {
       started: run.started, finished: new Date().toISOString(), outcome: run.outcome, reply: note,
+      ...(run.automatic && { automatic: run.automatic }),
       errors: run.error ? [String(run.error)] : [], sessionId: null, workspace: job.workspace,
     }, null, null, writeRunRecord);
     if (!saved) return null;
@@ -572,7 +574,7 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
     const { job, started } = claimed;
     const began = new Date(started).toISOString();
     signals.checking(job.id);
-    const timing = automatic ? { automatic: true } : startDelay(job, started);
+    const timing = automatic ? { automatic: true, automaticKey: automatic.key } : startDelay(job, started);
     recordDiagnostic("scheduled_job_started", { job: job.id, duration_ms: timing.delayMs });
     announce({ type: "started", job, ...timing });
     let result;
@@ -611,13 +613,15 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
       try { await notify({ title: noticeTitle(job), message: String(result.notice.message).slice(0, 480), job: noticeJob(job), result }); } catch {}
     }
     if (!result.runRecord && !result.quiet) {
-      const runRecord = await reportSilentRun(job, { started: began, outcome: result.outcome, error: result.error, timeoutMs: result.timeoutMs }, automatic ? null : notify);
+      const runRecord = await reportSilentRun(job, { started: began, outcome: result.outcome, error: result.error,
+        timeoutMs: result.timeoutMs, automatic: automatic?.key }, automatic ? null : notify);
       if (runRecord) result = { ...result, runRecord };
     }
     recordDiagnostic("scheduled_job_finished", { job: job.id, outcome: String(result.outcome).replace(/\s+/g, "_").toLowerCase(), ok: isSuccess(result.outcome) });
     if (!isCompleted(result.outcome)) {
       reportIncident("scheduled_job_failed", { error: result.error || result.outcome, phase: "scheduler" });
     }
+    if (automatic && !mayDeliverMission(findJob(job.id), automatic.key, policy)) result = { ...result, quiet: true };
     // A matching event has no start announcement, so show its delay here.
     announce({ type: "finished", job, result, ...((isEventTask(job) || automatic) && timing) });
     return true;
@@ -631,8 +635,11 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
       if (!jobExists(job.id)) continue;
       const began = Date.parse(job.last_run_at);
       const started = new Date(Number.isNaN(began) ? Date.now() : began).toISOString();
-      const runRecord = await reportSilentRun(job, { started, outcome: INTERRUPTED_STATUS }, notify);
-      announce({ type: "finished", job, result: { outcome: INTERRUPTED_STATUS, error: INTERRUPTED_NOTE, ...(runRecord ? { runRecord } : {}) } });
+      const automatic = job.automatic_run;
+      const runRecord = await reportSilentRun(job, { started, outcome: INTERRUPTED_STATUS, automatic }, automatic ? null : notify);
+      const quiet = automatic && !mayDeliverMission(findJob(job.id), automatic, policy);
+      announce({ type: "finished", job, ...(automatic && { automatic: true, automaticKey: automatic }),
+        result: { outcome: INTERRUPTED_STATUS, error: INTERRUPTED_NOTE, ...(runRecord && { runRecord }), ...(quiet && { quiet: true }) } });
     }
   }
 
@@ -728,7 +735,9 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
       // The desktop can offer one action while idle. Scheduled work
       // always wins, and only the lease holder can spend the action.
       if (request && !due.length) {
-        if (await request.reserve() && !stopped && readTunables().tunables.schedulerEnabled) {
+        const current = findJob(request.bot.id);
+        if (current && mayStartMission(current, request.bot, request.mission, policy) &&
+            await request.reserve() && !stopped && readTunables().tunables.schedulerEnabled) {
           dispatched = runQueue(tasks, [], request);
         }
       } else {
@@ -1128,7 +1137,8 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   const approval = submitted ? { mode: agent.approvalMode, refused: ui.refusedSteps } : null;
   const facts = { errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, sourceChecks: sources?.checks, review: ui.review };
   const saved = await saveTaskRun(job, { started, finished: new Date().toISOString(), outcome: executionOutcome({ ...facts, outcome: reported }),
-    reply: report, sessionId, workspace: job.workspace, evidence, ...facts }, observations?.result(), notes, writeRunRecord);
+    reply: report, sessionId, workspace: job.workspace, evidence, ...facts, ...(automatic && { automatic: automatic.key }) },
+    observations?.result(), notes, writeRunRecord);
   if (!saved) return removedRunResult(sessionId);
   const { record: { outcome, reply }, runRecord } = saved;
   if (sessionId && !stoppedAtLimit && !reportErrors.length) await ui.saveReview(sessionId);

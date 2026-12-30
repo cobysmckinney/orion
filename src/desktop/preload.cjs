@@ -312,6 +312,8 @@ const METHODS = [
   {"path":"revealHistoryFile","channel":"history:reveal","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"sessionId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"HISTORY_FILE_ID"}]},{"name":"reference","check":["string",{"min":32,"max":32}],"optional":true}],"invalid":"Invalid file."},
   {"path":"historyStorage","channel":"sessions:storage","params":[]},
   {"path":"preferences","channel":"preferences:get","params":[]},
+  {"path":"automaticOptions","channel":"preferences:automatic-options","params":[]},
+  {"path":"setAutomaticFolder","channel":"preferences:automatic-folder","params":[{"name":"id","check":["string",{"pattern":"BOT_ID"}]},{"name":"revision","check":["string",{"min":43,"max":43}]},{"name":"scope","check":["oneOf",["off","names","documents"]]}],"invalid":"Invalid folder choice."},
   {"path":"setPreferences","channel":"preferences:set","params":[{"name":"changes","check":["plainObject"],"shape":["copy"]}],"invalid":"Invalid preferences."},
   {"path":"browser.state","channel":"browser:state","params":[]},
   {"path":"browser.open","channel":"browser:open","params":[{"name":"address","check":["string",{"max":4096}],"default":""},{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true,"optional":true}],"invalid":"Invalid address."},

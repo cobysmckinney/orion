@@ -645,7 +645,10 @@ const runsOf = (id) => (isBotId(id) ? id : null);
 // the record), or null when it cannot be read.
 export function readRunSummary(id, stem, reportLimit, options) {
   const run = readRunRecord(id, stem, options);
-  return run && summarizeRun(id, stem, run, reportLimit);
+  const summary = run && summarizeRun(id, stem, run, reportLimit);
+  // Keep the permission stamp out of model, roster and history views.
+  if (options === DELIVERY_READ && run?.automatic !== undefined) summary.automatic = run.automatic;
+  return summary;
 }
 
 // Combine the bot's own runs with its tasks. Run records stay with their

@@ -4,6 +4,7 @@
 // --review exercises startup notices, the cross-bot list, run receipts, Undo and schedule preview.
 // --artifacts runs just the focused Files panel checks after setup.
 // --open-work covers saving separate reply suggestions and managing one bot’s checklist.
+// --idle-choice checks consent, per-bot previews, mutes and watched folder scopes.
 // --continuity covers reply details, saved preferences, workflows, plans and queues.
 // --events checks event setup, background detection and a linked alert before the first message.
 // --actions checks a private checklist. Add --mission for an isolated specialist run.
@@ -571,11 +572,15 @@ writeFileSync(join(fixture, '.edith/schedule.json'), JSON.stringify({ jobs: [{
   id: 'b1b1b1b1', kind: 'bot', name: 'Price watch bot', specialty: 'Supplier quotes', schedule: null, prompt: 'Report the widget price.', workspace: fixture,
   allow_computer: false, enabled: true, created_at: '2026-09-20T10:00:00.000Z', next_run_at: null,
   last_run_at: '2026-09-21T09:00:00.000Z', last_status: 'Finished', runs: 1 },
-  ...process.argv.includes('--events') || process.argv.includes('--actions') ? [{
+  ...process.argv.includes('--events') || process.argv.includes('--actions') || process.argv.includes('--idle-choice') ? [{
     id: 'b2b2b2b2', kind: 'bot', name: 'Launch planner', schedule: null, prompt: 'Prepare board slides for tomorrow.', workspace: fixture,
     allow_computer: false, enabled: true, created_at: new Date(Date.now() - 600_000).toISOString(), next_run_at: null,
     last_run_at: null, last_status: null, runs: 0 }] : []] }));
-if (process.argv.includes('--mission')) {
+if (process.argv.includes('--events') || process.argv.includes('--actions')) {
+  const { createPreferences } = await import('../src/desktop/preferences.js');
+  await createPreferences().set({ automaticFollowUps: true, automaticActions: true });
+}
+if (process.argv.includes('--mission') || process.argv.includes('--idle-choice')) {
   const { changeBotComputer } = await import('../src/bots.js');
   await changeBotComputer('b2b2b2b2', { ownFolder: true, ownBrowser: false }, () => {});
 }
@@ -741,13 +746,26 @@ try {
     await clickBot('#bot-panel-toggle');
     await until("!!document.querySelector('#bot-follow-ups:not(:checked)') && !!document.querySelector('#bot-automatic-actions:disabled:not(:checked)')");
     if (!process.argv.includes('--review')) {
-      await clickBot('#bot-follow-ups');
+      // All bots are quiet here, so the copy waits for that choice as well.
+      assert.ok(await js("document.getElementById('bot-follow-ups').disabled"));
+      const chooseIdle = async mode => {
+        await clickBot('.bot-follow-ups .bot-panel-more');
+        await clickBot('#idle-' + mode);
+        await until(`window.orion.preferences().then(view => view.automaticFollowUps === ${mode === 'private'})`);
+        await until(`document.querySelector('[data-automatic-bot="${created.id}"]')?.textContent.includes('Follow-ups are off') === ${mode === 'private'}`);
+        await clickBot('#place-back');
+        await clickBot('#bot-panel-toggle');
+      };
+      await chooseIdle('private');
+      await clickBot('#bot-follow-ups:enabled');
       await until("!!document.querySelector('#bot-follow-ups:checked') && !!document.querySelector('#bot-automatic-actions:enabled:not(:checked)')");
       assert.equal((await js(copy)).approvalMode, 'ask');
       await shot('template-allow-actions');
       await clickBot('#bot-automatic-actions');
       await until("!!document.querySelector('#bot-automatic-actions:checked')");
       assert.equal((await js(copy)).approvalMode, 'auto');
+      await chooseIdle('quiet');
+      await until("!!document.querySelector('#bot-follow-ups:disabled:not(:checked)')");
     }
     await clickBot('.bot-panel [aria-label="Close bot details"]');
     await closeBotConversation();
@@ -3556,6 +3574,15 @@ try {
     await until("!document.querySelector('.folder-chip')");
   } finally { dialog.showOpenDialog = realOpenDialog; }
 
+  if (process.argv.includes('--idle-choice')) {
+    const { checkIdleChoice } = await import('./helpers/idle-choice-smoke.js');
+    await checkIdleChoice({ js, until, click: clickBot, fill, shotAcross });
+    assert.equal(startupSuggestions, 0, 'no startup request was made before opting in');
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Initial Quiet, explicit opt-in, private work, folder choices, mutes and global pause passed.');
+    return;
+  }
   if (process.argv.includes('--open-work')) {
     const { checkOpenWork } = await import('./helpers/open-work-smoke.js');
     await checkOpenWork({ js, fill, idle, click: clickBot, until, send, shotAcross });
@@ -3575,6 +3602,8 @@ try {
   if (process.argv.includes('--events')) {
     const { checkEventTriggers } = await import('./desktop-event-triggers.js');
     await checkEventTriggers({ window, fixture, js, fill, click: clickBot, until, shot, shotAcross, withGmailMailbox, refreshSchedule });
+    await until("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'b0b0b0b0')?.inferredSpecialty === 'Order intake')");
+    assert.equal(startupSuggestions, 1, 'an opted-in, unlabeled bot is classified once at startup');
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Automatic first message, follow-up controls, event setup, scheduling, pings, reports and pause/resume passed.');
@@ -4349,17 +4378,13 @@ try {
   assert.equal(await js("!!document.querySelector('[data-setting=RECOVERY_ENABLED], [data-setting=CONFIRM_TOOLS], [data-setting=AGENTS_ENABLED]')"), false);
   assert.equal(await js("window.orion.getSettings().then(value => value.recoveryEnabled === false)"), false);
   await shot('settings-behavior');
-  assert.equal(await js("document.getElementById('automatic-follow-ups').checked"), true);
-  assert.equal(await js("document.getElementById('automatic-actions').checked"), true);
-  await clickBot('#automatic-actions');
-  await until("window.orion.preferences().then(view => view.automaticActions === false && view.automaticFollowUps)");
-  await clickBot('#automatic-actions');
-  await until("window.orion.preferences().then(view => view.automaticActions === true)");
-  await clickBot('#automatic-follow-ups');
-  await until("window.orion.preferences().then(view => view.automaticFollowUps === false)");
-  await until("document.querySelector('#automatic-actions:disabled:not(:checked)') !== null");
-  await clickBot('#automatic-follow-ups');
-  await until("window.orion.preferences().then(view => view.automaticFollowUps === true)");
+  assert.equal(await js("window.orion.preferences().then(view => view.automaticChoiceMade)"), false);
+  await clickBot('#idle-suggestions');
+  await until("window.orion.preferences().then(view => !view.automaticActions && view.automaticFollowUps)");
+  await clickBot('#idle-private');
+  await until("window.orion.preferences().then(view => view.automaticActions && view.automaticFollowUps)");
+  await clickBot('#idle-quiet');
+  await until("window.orion.preferences().then(view => !view.automaticActions && !view.automaticFollowUps && view.automaticChoiceMade)");
   const scope = '#settings-teamwork select';
   const teamRow = '#settings-teamwork .row-head';
   await until("document.querySelector('#settings-teamwork select')?.value === 'shared'");
@@ -4652,8 +4677,7 @@ try {
   // earlier version is retained but is no longer a separate active memory.
   await clickBot('#place-back');
   await until("document.getElementById('welcome')?.textContent.includes('Review 4 saved memories')");
-  await until("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'b0b0b0b0')?.inferredSpecialty === 'Order intake')");
-  assert.equal(startupSuggestions, 1, 'an existing unlabeled bot is classified once at startup');
+  assert.equal(startupSuggestions, 0, 'an older profile without an idle choice skips startup classification');
   // Only bots go in the roster. Tasks appear under their owner.
   const botsPage = 'main.bots-page';
   const rowNames = `[...document.querySelectorAll('${botsPage} .rows > .row .row-title > span:first-child')].map(node => node.textContent).join('|')`;

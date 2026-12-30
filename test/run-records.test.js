@@ -194,6 +194,20 @@ test("a run is written as data beside the same readable Markdown, and read back 
     workspace: "/w", evidence: "1 action", coverage: { partial: true, gaps: 1, artifacts: 2, changes: 0 }, report: reply, errors: ["Session not saved: disk full"] });
 });
 
+test("an automatic report keeps its delivery stamp private and loses permission on Markdown fallback", () => {
+  const bot = bots.createBot({ name: "Filing", mission: "Summarize the notes." });
+  const started = "2026-11-01T08:00:00.000Z";
+  const automatic = "k".repeat(43);
+  const path = records.writeRunRecord(bot, { started, finished: started, outcome: "Finished", reply: "Summary", automatic });
+  assert.equal(bots.unreportedRuns(bot.id, [bot]).runs[0].automatic, automatic);
+  assert.equal(bots.recentRuns(bot.id)[0].automatic, undefined);
+  assert.equal(readFileSync(path, "utf8").includes(automatic), false);
+  writeFileSync(path.slice(0, -3) + ".json", "{");
+  assert.equal(records.lastRun(bot.id).automatic, null);
+  assert.deepEqual(botsData.botChatDirectory.reports(bot.id).runs, []);
+  assert.equal(bots.recentRuns(bot.id)[0].report, "Summary");
+});
+
 test("the data wins over the Markdown, and a damaged data file falls back to it", () => {
   const job = { id: "abc12345", name: "Inbox" };
   records.writeRunRecord(job, { started: "2026-11-01T08:00:00.000Z", finished: "2026-11-01T08:01:00.000Z", outcome: "Finished", reply: "From the data.", errors: [], sessionId: null });

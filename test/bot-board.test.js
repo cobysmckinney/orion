@@ -66,6 +66,7 @@ async function setup(t, respond, { approval, ...dependencies } = {}) {
 test("an idle exchange is separate from the chat and helps just these two bots next time", async t => {
   const inbox = make("Inbox"), research = make("Research");
   writeNotebook(inbox.id, "Hidden notebook contents");
+  await createPreferences().set({ automaticFollowUps: true, automaticActions: true });
   const teamChats = createTeamChats();
   t.after(() => teamChats.cancel());
   const { agent, requests, events } = await setup(t, (_request, index) => [
@@ -129,6 +130,7 @@ test("only contributing guests reach teamwork after a lead invites a bot mid-tas
 
 test("solo work only introduces partners when enabled, and no private text reaches either speaker", async t => {
   make("Research");
+  await createPreferences().set({ automaticFollowUps: true, automaticActions: true });
   const teamChats = createTeamChats();
   t.after(() => teamChats.cancel());
   const { agent, requests } = await setup(t, ({ text }) => {

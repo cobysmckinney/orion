@@ -145,7 +145,7 @@ function choosePair(pairs, ids, bots, attempts) {
 
 // Claim the pair before either model request. Two windows or processes
 // cannot start the same conversation or each spend the whole daily cap.
-export async function claimTeamChat(ids, now, eligible) {
+export async function claimTeamChat(ids, now, eligible, participants) {
   let claim = null;
   await store.updateAsync(data => {
     if (data.scope === "off" || (!ids && data.scope !== "all") || !eligible()) return;
@@ -153,6 +153,7 @@ export async function claimTeamChat(ids, now, eligible) {
     const attempts = data.day === day && Array.isArray(data.attempts) ? data.attempts : [];
     if (attempts.length >= CHATS_PER_DAY) return;
     const bots = speakers();
+    if (participants) for (const id of bots.keys()) if (!participants.has(id)) bots.delete(id);
     const pair = choosePair(data.pairs, ids, bots, attempts);
     if (!pair) return;
     const { conversations, tasks, followUps, partial, agreed } = pair;

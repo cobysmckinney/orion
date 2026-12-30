@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useMemo, useState } from 'react';
-import { Button, Select, Field, Toggle, useMinute } from './ui.jsx';
+import { Button, Select, Field, Toggle, useMinute, usePreferences } from './ui.jsx';
 import { EditorDialog, EditorForm, useFields } from './EditorForm.jsx';
 import { BOT_PALETTE, colorHex, SHAPES } from './bot-appearance.js';
 import { taskCountText } from './bots-view.js';
@@ -26,11 +26,20 @@ function Starters({ form, selected, onChoose }) {
   </div>;
 }
 
+// This choice belongs to one bot. It never changes what all bots may do
+// while Gizmo is idle, so say when that setting still holds the bot back.
+function idleLimit(mode, { automaticFollowUps, automaticActions }) {
+  if (mode !== 'messages' && mode !== 'automatic') return '';
+  if (automaticFollowUps !== true) return ' All bots are quiet until you allow suggestions in Settings → Behavior.';
+  return mode === 'automatic' && automaticActions !== true ? ' Private work is off for all bots in Settings → Behavior.' : '';
+}
+
 function WorkPreference({ input, mode }) {
-  const hint = mode === 'automatic' ? 'Auto · Can message you first, save private drafts and work on new documents. Your rules still apply.'
+  const preferences = usePreferences();
+  const hint = mode === 'automatic' ? 'Auto · Can message you first and do private work. Choose folders to watch in Settings → Behavior. Your rules still apply.'
     : mode === 'messages' ? 'Ask · Can message you first about new work. Automatic actions stay off.'
       : 'Ask · No automatic follow-ups or actions. You can change this in Activity.';
-  return <Field label="When can this bot work?" hint={hint}>
+  return <Field label="When can this bot work?" hint={hint + idleLimit(mode, preferences)}>
     <Select id="bot-work" {...input('workMode')}>
       <option value="manual">Only when I ask</option>
       <option value="messages">Also allow follow-up messages</option>

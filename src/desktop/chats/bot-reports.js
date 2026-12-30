@@ -66,6 +66,13 @@ export function createBotReports({ chats, bots, botChat, isWorking, isQuitting, 
     const through = saved ? waiting.findLastIndex(run => postId(chat, run) === saved) : -1;
     for (let i = 0; i <= through; i++) rememberReport(chat, waiting[i].started);
     const recorded = waiting.filter((run) => !chat.reportedRuns.has(run.started));
+    // A save failure can leave an automatic result in memory until a
+    // busy chat goes idle. Apply the same check as for a stored report.
+    chat.unrecordedRuns = chat.unrecordedRuns.filter(run => {
+      if (run.automatic === undefined) return true;
+      try { return bots.canDeliverAutomatic?.(chat.botId, run.automatic); }
+      catch { return false; }
+    });
     const runs = [...recorded, ...chat.unrecordedRuns];
     if (!runs.length) {
       if (pending.has(chat) && persistList(chat)) confirmReports(chat);
@@ -107,11 +114,11 @@ export function createBotReports({ chats, bots, botChat, isWorking, isQuitting, 
   // open chat. Returns whether the bot's chat is open: its report is placed
   // there now, or as soon as the chat is idle. With the chat closed, the
   // report waits for the chat to open.
-  function botRunFinished(botId, { taskName, outcome, report, recorded = true } = {}) {
+  function botRunFinished(botId, { taskName, outcome, report, recorded = true, automatic } = {}) {
     const chat = botChat(botId);
     if (!chat) return false;
     if (!recorded) chat.unrecordedRuns = [...chat.unrecordedRuns,
-      { ...(taskName ? { taskName } : {}), outcome, report, recorded: false }].slice(-MAX_UNRECORDED_RUNS);
+      { ...(taskName ? { taskName } : {}), outcome, report, recorded: false, ...(automatic !== undefined && { automatic }) }].slice(-MAX_UNRECORDED_RUNS);
     deliverRunReports(chat);
     return true;
   }

@@ -142,6 +142,11 @@ test("main checks every call with the same table before its handler runs", () =>
   assert.throws(check("chats:add-work", chatId, "title", id, { owner: "other" }), /Invalid Open work item/);
   assert.throws(check("chats:change-work", chatId, id, id, "schedule"), /Invalid Open work change/);
   assert.throws(check("chats:change-work", chatId, id, "other", "complete"), /Invalid Open work change/);
+  const revision = "b".repeat(43);
+  assert.throws(check("preferences:automatic-folder", "../other", revision, "names"), /Invalid folder choice/);
+  assert.throws(check("preferences:automatic-folder", "bb1122aa", "unknown", "documents"), /Invalid folder choice/);
+  assert.throws(check("preferences:automatic-folder", "bb1122aa", revision, "files"), /Invalid folder choice/);
+  assert.doesNotThrow(check("preferences:automatic-folder", "bb1122aa", revision, "off"));
   assert.throws(check("browser:navigate", "t1", 5), /Invalid address\./);
   assert.throws(check("artifacts:show", "chat-x", "x1"), /Invalid artifact\./);
   assert.throws(check("learning-suggestion", null, "s1", "reject", "edited"), /Invalid suggestion\./);

@@ -116,6 +116,7 @@ function connectDiagnostics(ctx) {
 //   readOnly                offer only built-in reads and read-only subagents,
 //                           checking the actual effect again at dispatch
 //   admitTool(tool)         optional host limit on calls in every frame
+//   beforeModelRequest()    host permission check before sending each request
 //   allowedTools            optional set limiting the tools this run sees
 //   inputAliases            host input references resolved before approval,
 //                           with real names masked on the way to the model
@@ -192,7 +193,7 @@ export function createAgent(ui, dependencies = {}) {
     get lastPostId() { return ctx.lastPostId; },
     // Only the desktop host can initiate this optional, tool-free check.
     get canConsiderOutreach() { return canConsiderOutreach(ctx); },
-    considerOutreach: (prompt, signal, allowDraft) => ctx.inWorkspace(() => considerOutreach(ctx, prompt, signal, allowDraft)),
+    considerOutreach: (prompt, signal, allowDraft, ready) => ctx.inWorkspace(() => considerOutreach(ctx, prompt, signal, allowDraft, ready)),
     // Stops the /btw side question in flight (its panel was closed). With an
     // id, only that question. Returns whether one was stopped.
     cancelSideQuestion: (id) => ctx.cancelSideQuestion(id),

@@ -190,7 +190,8 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
   let activeChatId = null;
   let serial = 0;
   let model = data.providers?.model ?? recording.model;
-  const preferences = { autoDoneDays: 7, showUsage: true, modelDone: true, theme: 'system', botGroups: [], pinnedBots: [] };
+  const preferences = { automaticChoiceMade: true, automaticFollowUps: false, automaticActions: false,
+    mutedFollowUps: [], mutedActions: [], autoDoneDays: 7, showUsage: true, modelDone: true, theme: 'system', botGroups: [], pinnedBots: [] };
 
   const deliver = event => { for (const listener of [...listeners]) { try { listener(event); } catch { /* a view's error stays there */ } } };
   const summary = chat => ({
@@ -502,6 +503,9 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       limits: { conversations: 1000, bytes: 1_000_000_000 } })),
     // The demo shows usage figures, as an install that had them keeps them.
     preferences: value(() => ({ ...preferences })),
+    automaticOptions: value(() => [{ id: 'main', name: 'Gizmo' }, ...(data.bots?.bots ?? [])].map(bot => ({
+      id: bot.id, name: bot.name, enabled: bot.enabled !== false, restricted: bot.approvalMode === 'ask', drafts: false, demo: true,
+    }))),
     setPreferences: guarded(changes => Object.assign(preferences, changes) && { ...preferences }),
     overview: value(() => data.overview?.policy ? { policy: data.overview.policy } : {}),
     libraryCounts: value(libraryCounts),
@@ -583,7 +587,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
 // test/desktop-ipc-parity.test.js fails on
 // one that is neither (#772).
 export const DEMO_REFUSES = Object.freeze([
-  'historyDetail', 'revealHistoryFile', 'openHistoryChat',
+  'historyDetail', 'revealHistoryFile', 'openHistoryChat', 'setAutomaticFolder',
   'chats.openDirectory', 'chats.revealFile', 'chats.keep', 'chats.reply', 'chats.revealSource',
   'chats.controlPlan', 'chats.taskQueue', 'chats.enqueue', 'chats.editQueue',
   'chats.correction', 'chats.decideCorrection', 'chats.undoLearning', 'chats.workflow', 'chats.prepareWorkflow',

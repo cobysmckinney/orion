@@ -232,9 +232,9 @@ export const SETTINGS = Object.freeze([
 
   // --- The rest of Gizmo ----------------------------------------------------
   { key: "SCHEDULER_ENABLED", type: "boolean", default: true, field: "schedulerEnabled", scope: "app",
-    label: "Scheduled tasks", description: "1 lets scheduled tasks run. Set 0 to pause all schedules while keeping bots available for messages.", safeForDiagnostics: true,
+    label: "Scheduled tasks", description: "1 lets scheduled tasks run. Set 0 to pause schedules and idle work while keeping bots available for messages.", safeForDiagnostics: true,
     group: "Scheduled tasks and bots", changedIn: "Settings, Behavior (Run scheduled tasks)",
-    docs: "0 pauses all schedules in every Gizmo process. You can still message your bots." },
+    docs: "0 pauses schedules, triggers and idle work in every Gizmo process. You can still message your bots. Turning schedules on keeps your separate idle work choices in Settings, Behavior." },
   { key: "LEARNING", type: "enum", values: LEARNING_MODES, default: "auto", field: "learningMode", scope: "app",
     invalid: "Choose how Gizmo learns from your work.",
     label: "Learning", description: "auto applies learned skills and memories with undo, suggest queues them for review, off learns nothing.",

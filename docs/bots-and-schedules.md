@@ -10,23 +10,35 @@ An item shows its source conversation when available. If you accept two lines fr
 
 Choose **Mark done** or **Remove** to stop just that item’s automatic follow-up. **Reopen** puts it back on the list without restoring a reminder. No list edit schedules a task, changes permissions or cancels a timer, trigger or reply watch. Use **Manage schedules and reply watches separately** for those.
 
+## Choose what happens while Gizmo is idle
+
+Open **Settings → Behavior → When Gizmo is idle**. On a new installation, or after an update if you have never chosen, Gizmo stays **Quiet**. The chat offers **Review options** and **Keep quiet**. Opening the preview gives no permission. Your saved choices and individual mutes still apply.
+
+- **Quiet** leaves your timers, file triggers, reply watches and other requested work in place. It stops unsolicited checks and private work.
+- **Suggestions** lets a bot ask the model whether to message you. The bot can use recent conversation, assignments, notes and tasks awaiting review.
+- **Suggestions and private work** also lets eligible bots prepare private files. A specialist with its own folder and an on-demand assignment can create new files in **Work** without reading existing documents.
+
+**Automatic work by bot** shows what each bot can do and why. Check the folder path before choosing **Filenames only** or **Names and documents**. Without that separate choice, Gizmo skips the folder during idle checks. Filenames alone can reveal sensitive information. The second choice also permits a specialist on **Suggestions and private work** to send eligible new document contents to your configured provider. Changing the global choice never upgrades a filenames-only permission.
+
+A watch belongs to that bot and folder on this computer. Existing files are skipped. Choose **Don’t watch** to revoke access, even while paused. After restoring preferences, or if the folder is replaced, choose again. A folder you selected for an explicit trigger keeps that trigger’s own rules.
+
 ## When a bot messages you first
 
-The global switch for follow-ups starts on. Specialists created in **New bot** wait for you to allow them. No trigger or schedule is needed. For example, if a venue is holding a date until Friday, a bot can decide to check back on Thursday. If you tell it the booking is settled in the meantime, the old check is dropped. A specialist with a new assignment can also start its first conversation by asking for a missing decision.
+With either suggestions option, no trigger or schedule is needed. For example, if a venue is holding a date until Friday, a bot can decide to check back on Thursday. If you tell it the booking is settled in the meantime, the old check is dropped. A specialist with a new assignment can also start its first conversation by asking for a missing decision. Specialists created in **New bot** also wait for you to allow them there or in **Activity**.
 
 While the desktop app is running, including in the tray, an idle bot can use a short model request to decide whether to do some work, speak up, wait for a better time or stay quiet. A later check looks at the situation again. The bot posts in its own chat. Reply there to continue. Your current chat and unsent draft stay where they are.
 
-- A bot can consider its latest exchange, assignment and notebook, names of new files directly in its separate working folder, and the name and status of a task that still needs review an hour later. The decision uses no tools. It skips shared folders, file contents, saved reports and mailboxes.
+- A bot can consider its latest exchange, assignment and notebook, names of new files directly in a folder you chose to watch, and the name and status of a task that still needs review an hour later. The decision uses no tools. It skips shared folders, file contents, saved reports and mailboxes.
 - These checks use your configured model and can incur usage charges. All bots together get up to 16 checks and four follow-ups in 24 hours. Each bot can send at most two, at least four hours apart. Automatic work counts toward these limits. A bot can choose to revisit something for up to 14 days.
-- Choose a bot’s name above the chat and turn off **Activity → Automatic follow-ups** to mute it. Use **Settings → Behavior → Let bots message me first** for all bots. These choices leave your explicit schedules and triggers alone. Pausing scheduled tasks also pauses automatic follow-ups.
+- Choose a bot’s name above the chat and turn off **Activity → Automatic follow-ups** to mute it. Choose **Quiet** in **Settings → Behavior** to mute all bots. These choices leave your explicit schedules and triggers alone. Pausing scheduled tasks also pauses automatic follow-ups.
 - **Settings → General → Bot notifications** controls desktop alerts. Follow-up alerts appear only while Gizmo is in the background, between 8 a.m. and 9 p.m. local time. The message itself stays in the chat.
 
 ## When a bot takes action on its own
 
-The global switch for actions starts on. Choose whether each new specialist can take automatic actions in **New bot** or its **Activity** panel. You don’t need to write a rule or message the bot first.
+Choose **Suggestions and private work** to allow automatic actions. No rule or first message is needed. Choose whether each new specialist can take automatic actions in **New bot** or its **Activity** panel.
 
 - **Drafts and checklists** use information the bot already has. For example, after you discuss a launch, Gizmo can put together a meeting agenda. Choose **Open in Files** in its chat to read it. A draft stays private until you share it.
-- **Specialists** can start an on-demand assignment when you save new instructions or a relevant document arrives in their separate working folder. For example, a bot responsible for meeting notes can read newly arrived notes, create minutes in Word and keep a copy of the original. Choose **Open bot folder** under the report, then open **Work** to find the files. A scheduled mission keeps its own timing.
+- **Specialists** can start an on-demand assignment when you save new instructions or a relevant document arrives in a folder you allowed for **Names and documents**. For example, a bot responsible for meeting notes can read newly arrived notes, create minutes in Word and keep a copy of the original. Choose **Open bot folder** under the report, then open **Work** to find the files. A scheduled mission keeps its own timing.
 
 A specialist decides whether a new document needs work. For a task you want done every time, [set up a file trigger](#set-up-an-event-trigger) and choose **Run a task**. The bot’s automatic checks skip matching files, even when its rule is paused or set to **Ping me**. For example, a rule for `.pdf` handles incoming invoices while the bot can still consider a new spreadsheet on its own.
 
@@ -36,18 +48,18 @@ When you resume follow-ups, turn automatic actions back on or restore settings, 
 
 A bot can check back later on one group of documents while it handles other arrivals. If its folder has more than 200 files at the top level, automatic file checks pause until the count falls back to 200 or fewer. The bot keeps pending checks for up to 14 days.
 
-The bot can read up to 20 new text, Markdown, CSV, TSV, Word, Excel, PowerPoint or PDF files per run, each up to 16 MiB. It skips other file types. If a filename looks like it contains private information, Gizmo gives the model a label such as **Document 1.xlsx**. The name on your computer stays the same.
+With document access, the bot can read up to 20 new text, Markdown, CSV, TSV, Word, Excel, PowerPoint or PDF files per run, each up to 16 MiB. It skips other file types. If a filename looks like it contains private information, Gizmo gives the model a label such as **Document 1.xlsx**. The name on your computer stays the same.
 
 The bot can create and check up to five new files in **Work**. It can save text, Word, Excel and PowerPoint files or copy an incoming document. It cannot replace or delete existing files, run commands, use a browser or connected accounts, or send anything to someone else. Your approval rules still apply. Restricted bots can only send follow-ups.
 
 All bots together can start up to two automatic actions in 24 hours, at most one per bot. A specialist run can use additional model requests and send the relevant document text to your configured model. If you start chatting just as a draft is saved, Gizmo can show you the file when the chat is idle again. If Gizmo can’t confirm how an action ended, it won’t repeat that action automatically.
 
-For messages only, turn off **Activity → Automatic actions** for one bot or **Settings → Behavior → Let bots take action on their own** for all bots. Turning follow-ups off also pauses automatic actions.
+For messages only, turn off **Activity → Automatic actions** for one bot or choose **Suggestions** in **Settings → Behavior** for all bots. Turning follow-ups off also pauses automatic actions.
 
 ## Create a specialist
 
 1. Choose **New bot** (Ctrl+N) and enter a name. Describe the job or start with **Inbox**, **Writing**, **Research** or **Briefing**. Each template keeps its own edits in the draft. **Custom** returns to your own instructions.
-2. Under **When can this bot work?**, leave **Only when I ask** selected for a quiet specialist. You can also allow follow-up messages or both follow-ups and automatic actions. None of these choices adds a schedule.
+2. Under **When can this bot work?**, leave **Only when I ask** selected for a quiet specialist. You can also allow follow-up messages or both follow-ups and automatic actions. These apply once you [allow them for all bots](#choose-what-happens-while-gizmo-is-idle). None of these choices adds a schedule or watches a folder.
 3. Enter an optional **Specialty** for other bots to see. Gizmo suggests a face that stands out from the others. **Change appearance** opens shapes, colors, custom controls and expression previews. Switching templates keeps your chosen face.
 4. Select **Create bot** to start messaging. The bot gets a separate working folder and browser profile. To change either, open **Bot settings → Folder and browser profile**. To edit its instructions or identity later, use **Bot settings → Profile** and select **Save changes**. This leaves schedules and permissions alone.
 
@@ -71,7 +83,7 @@ In **Bot settings**, you can switch between **Profile**, **Skills**, **Memory** 
 
 Specialists also have **Notebook**, **Use as a template** and **Delete**. A template lets you edit the original’s instructions, specialty and appearance before saving. Check the instructions for private details. The new bot gets a separate folder and browser profile. Messages, files, notebook entries, personal skills, memory, permissions and schedules stay with the original.
 
-**Create quiet bot** starts the copy on demand in Ask mode. Choose its name above the chat and open **Activity** to allow **Automatic follow-ups**. That gives the bot permission to message you first about new work. To let it act on new documents too, turn on **Automatic actions** separately. The switch changes the on-demand bot from Ask to Auto. Earlier files and the copied assignment stay out of automatic work.
+**Create quiet bot** starts the copy on demand in Ask mode. Choose its name above the chat and open **Activity** to allow **Automatic follow-ups**. That gives the bot permission to message you first about new work. To let it do private work too, turn on **Automatic actions** separately. The switch changes the on-demand bot from Ask to Auto. Both switches need the matching choice in **Settings → Behavior → When Gizmo is idle**, where you can also choose to watch the new folder. Earlier files and the copied assignment stay out of automatic work.
 
 ## Find a bot by specialty
 
@@ -79,7 +91,7 @@ Gizmo and every specialist read the same roster at the start of each message and
 
 When AI suggestions are on, leave **Specialty** blank and save a bot with custom instructions. Gizmo asks your AI provider for a short description of its role. For instance, a bot that identifies birds by their calls and checks observations against migration dates might get **Birdsong identification**. The label appears in the roster when it’s ready. You can start chatting right away. Quiet bots and the Morning briefing starter skip the request.
 
-When Gizmo opens, it fills in missing specialties for existing bots one at a time. Each suggestion uses a model request and may count toward your provider’s usage or cost. Only the saved instructions go into that request. Gizmo keeps the result until the instructions change. Built-in templates have ready-made labels and the default bot offers **General help**. Neither needs a request.
+When Gizmo opens with suggestions enabled, it fills in missing specialties for active, unmuted bots one at a time. Pausing scheduled tasks also pauses these startup suggestions. Saving new instructions can still request a label. Each suggestion uses a model request and may count toward your provider’s usage or cost. Only the saved instructions go into that request. Gizmo keeps the result until the instructions change. Built-in templates have ready-made labels and the default bot offers **General help**. Neither needs a request.
 
 All bots see the label. The roster leaves out the instructions, notebook, chats and reports. Gizmo filters common private details, but it can miss names. If your instructions contain sensitive information, enter a **Specialty** before saving to skip the suggestion. Review suggested labels in **Bot settings → Profile**. If there’s too little information, the bot still appears by name and @handle. If the provider is unavailable, Gizmo tries again when you next save the profile or open the app.
 
@@ -139,7 +151,7 @@ When you use **All**, Gizmo may share shorter excerpts between bots or skip foll
 
 ## How bots learn to work together
 
-After a shared task, Gizmo waits for 90 seconds of quiet in the desktop app. One pair can then chat about how to divide the next job. For example, @Inbox might offer to flag urgent requests and @Research might offer to check the facts. When you invite them together again, each sees those roles as suggestions. Your new request takes priority.
+After a shared task, Gizmo waits for 90 seconds of quiet in the desktop app. Idle conversations require **Suggestions and private work** for both bots and **Run scheduled tasks** turned on. You can still invite bots and use saved roles while idle conversations are paused. One pair can then chat about how to divide the next job. For example, @Inbox might offer to flag urgent requests and @Research might offer to check the facts. When you invite them together again, each sees those roles as suggestions. Your new request takes priority.
 
 In **Settings → Behavior → Teamwork**, expand a pair to see its roles and how many tasks it has finished in full since saving them. The bots use recent outcomes to decide whether to keep the split or try a different one.
 

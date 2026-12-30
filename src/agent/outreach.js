@@ -129,14 +129,14 @@ export function canConsiderOutreach(ctx) {
     !ctx.stagedAttachments.size && ctx.pendingWorkspace === null && !ctx.conversation.at(-1)?.tool_calls?.length;
 }
 
-export async function considerOutreach(ctx, prompt, signal, allowDraft = false) {
+export async function considerOutreach(ctx, prompt, signal, allowDraft = false, ready) {
   if (!canConsiderOutreach(ctx)) return null;
   const route = backgroundRoute(ctx);
   const generation = ctx.generation;
   return withBackgroundModel(ctx, route, signal, async () => {
     const { tunables } = readTunables();
     const messages = [{ role: "user", content: prompt }];
-    if (measureRequest(messages).chars > tunables.maxContextChars) return null;
+    if (measureRequest(messages).chars > tunables.maxContextChars || (ready && !ready())) return null;
     const record = ctx.usage.forRequest({ prices: tunables.prices, model: ctx.currentModel() });
     const reply = await ctx.callApi(messages, () => {}, signal, {
       mode: "bridge", tools: [], tuning: cappedTuning(tunables, allowDraft ? 1000 : 384, ctx.selection),

@@ -1,10 +1,9 @@
 // Local evidence a bot can consider without a user-created trigger. The
 // host chooses its scope. No model-supplied paths, searches or accounts.
-import { describeArrival, documentNames } from "../automatic-work.js";
-import { botComputer, checkBotFolder } from "../bot-computer.js";
+import { describeArrival, documentNames, watchedFolder } from "../automatic-work.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotJob, ownerOf } from "../bot-tasks.js";
 import { notebookUpdatedAt, readNotebook } from "../bots.js";
-import { checkEventRead, checkFolder, coveredByFileRule, eventFolder, folderSnapshot } from "../event-files.js";
+import { checkEventRead, checkFolder, coveredByFileRule, folderSnapshot } from "../event-files.js";
 import { stableInput } from "../document-readiness.js";
 import { isEventTask } from "../event-task.js";
 import { isReplyWatch } from "../outlook-watch.js";
@@ -56,13 +55,6 @@ export function notebookReason(bot, now, chat) {
     key: fingerprint(ownerKey(bot), "notebook", observed, evidence) };
 }
 
-// A new specialist gets a dedicated folder. A shared workspace, a folder
-// selected in a chat and the contents of a file are all outside this scope.
-function botFolder(bot, policy) {
-  const { folder } = botComputer(bot);
-  return folder && eventFolder(checkBotFolder(folder), policy);
-}
-
 async function folderFiles(bot, jobs, binding, policy) {
   const scan = await folderSnapshot({ binding, filter: "" }, policy, { limit: 200, describe: describeArrival });
   if (!scan) return null;
@@ -102,7 +94,7 @@ function matchingFiles(batch, rows) {
 // Recheck only the proposed batch. This never counts as an observation
 // of a different file that arrived while the model was deciding.
 export async function confirmFiles(bot, jobs, selection, policy) {
-  const binding = botFolder(bot, policy);
+  const binding = watchedFolder(bot, policy);
   if (!binding || binding.key !== selection.directory) return false;
   const files = await folderFiles(bot, jobs, binding, policy);
   return Boolean(files && matchingFiles(selection, files.uncovered));
@@ -139,8 +131,7 @@ function newBatches(rows, prior, snapshot, add) {
   }
 }
 
-export async function inspectFiles(bot, jobs, state, now, policy, { createdHere, room, access }) {
-  const binding = botFolder(bot, policy);
+export async function inspectFiles(bot, jobs, state, now, policy, { binding, room, access }) {
   if (!binding) return {};
   const owner = ownerKey(bot);
   const previous = state.folders[owner];
@@ -155,10 +146,9 @@ export async function inspectFiles(bot, jobs, state, now, policy, { createdHere,
   if (!files) return sameFolder ? { snapshot: previous } : {};
   const snapshot = { directory: binding.key, version: files.version, seen: files.seen, at: now };
   if (access) snapshot.access = access;
-  // A new folder starts empty only for a bot created since the last
-  // scan. Resuming after a pause starts with the files already present.
-  const newBot = !previous && createdHere && now - Date.parse(bot.created_at) < 10 * MINUTE;
-  const baseline = !prior && !newBot;
+  // The explicit opt-in records a baseline immediately. A missing
+  // baseline, including after a pause, never replays existing files.
+  const baseline = !prior;
   const seen = new Set(baseline ? files.seen : prior?.seen);
   const choices = [];
   function add(batch, group, revision = batch.revision) {

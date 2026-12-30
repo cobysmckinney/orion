@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { CloseButton } from './Icons.jsx';
 import { BotProfiles } from './BotAvatar.jsx';
+import { AutomaticWorkNotice } from './AutomaticWork.jsx';
 import { BotPanel, useBotPanel } from './BotPanel.jsx';
 import { BotRemoval, botEditorTarget } from './BotsPage.jsx';
 import { BotGroupEditor } from './BotGroupEditor.jsx';
@@ -443,6 +444,9 @@ export function App() {
           {!covered && !browserSolo && notices}
           {!toast && <DoneNotice notice={handlers.doneNotice} onUndo={handlers.undoDone} onDismiss={handlers.dismissDone} />}
           <FallbackBar {...update} />
+          {showChat && !covered && !browserSolo && !store.setupRequired && summary?.ready && !chat?.prompt && !chat?.busy &&
+            !tour && !tourOffered && !whatsNewCard && !appearance.error && appearance.data?.automaticChoiceMade === false &&
+            <AutomaticWorkNotice onPreferences={requests.savePreferences} onReview={() => navigate('settings', 'behavior', 'automatic-work')} />}
           {(page === 'chat' || page === 'bots') && failedView.error &&
             <LoadError request={bothFailed ? { ...directory, reload: reloadBots } : failedView}
               label={bothFailed ? 'bots and tasks' : directory.error ? 'bots' : 'scheduled tasks'} />}

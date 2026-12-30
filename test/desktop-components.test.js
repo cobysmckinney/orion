@@ -42,6 +42,38 @@ test("the app, crash page and first-run welcome all identify Gizmo", async () =>
   assert.match(markup(FirstRun), /<h1 id="first-run-title"[^>]*>Welcome to Gizmo<\/h1>/);
 });
 
+test("the idle preview explains global pauses, per-bot choices and separate document access", async () => {
+  const { botChoice, AutomaticWorkSettings } = await import("../src/desktop/renderer/AutomaticWork.jsx");
+  const both = { automaticChoiceMade: true, automaticFollowUps: true, automaticActions: true };
+  const planner = { id: "bb1aa234", enabled: true, drafts: true, assignment: true, folder: { scope: "documents" } };
+  const view = (options, bot = {}, pause = "") => botChoice({ ...planner, ...bot }, { ...both, ...options }, pause);
+  assert.equal(botChoice(planner, {}, "").mode, "Quiet");
+  for (const stopped of [view({ automaticFollowUps: false }), view({ mutedFollowUps: [planner.id] }),
+    view({}, { enabled: false }), view({}, {}, "Paused by your administrator.")]) {
+    assert.equal(stopped.mode, "Quiet");
+    assert.match(stopped.why, /folder watch is paused/);
+    assert.ok(!stopped.names && !stopped.documents);
+  }
+  for (const suggestions of [view({ automaticActions: false }), view({ mutedActions: [planner.id] }),
+    view({}, { restricted: true }), view({}, { drafts: false, assignment: false })]) {
+    assert.equal(suggestions.mode, "Suggestions");
+    assert.ok(suggestions.names && !suggestions.documents);
+    assert.match(suggestions.why, /Only new filenames/);
+  }
+  for (const bot of [{ quiet: true }, { quiet: true, enabled: false }]) {
+    assert.equal(view({}, bot).mode, "Quiet");
+    assert.match(view({}, bot).why, /^Follow-ups are off\. Allow them in Activity\./);
+  }
+  assert.match(view({}, { starter: true, enabled: false }).why, /^Follow-ups are off\. The briefing has its own schedule\./);
+  assert.equal(view({}).mode, "Suggestions and private work");
+  assert.match(view({}).why, /drafts.*assignment.*document contents/);
+  assert.equal(view({}).documents, true);
+  assert.match(view({}, { assignment: false, assignmentBlock: "scheduled" }).why, /Activity.*Only new filenames/);
+  const admin = markup(AutomaticWorkSettings, { values: { runsDisabled: true }, preferences: both, onPreferences: NOOP });
+  assert.match(admin, /Paused by your administrator/);
+  assert.match(admin, /id="idle-private"[^>]*disabled=""/);
+});
+
 test("Needs review explains only available actions and shows expired groups without a dead report link", () => {
   const page = (items, extra) => markup(ReviewPage, { handlers: {}, review: { data: { items }, ...extra } });
   const empty = page([]);

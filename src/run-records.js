@@ -98,6 +98,7 @@ function runView(fields) {
     session: session && session !== "not saved" ? session : null,
     workspace: text(fields.workspace), evidence: text(fields.evidence),
     ...executionFacts(fields),
+    ...(fields.automatic !== undefined && { automatic: text(fields.automatic, 64) }),
     coverage: coverageOf(fields.coverage), ...(approval ? { approval } : {}),
     report: report === NO_REPLY ? "" : report,
     errors: errorList(fields.errors),
@@ -331,6 +332,7 @@ export function parseLegacyRunRecord(markdown, { requireRecord = false } = {}) {
     approval: legacyApproval(field("Approval")),
     review: review && { skipped: Number(review[1]), blocked: Number(review[2]), denied: Number(review[3]), uncertain: Number(review[4]) },
     provider: field("Model provider"),
+    ...(field("Started by") === "Automatic work" && { automatic: null }),
     actionCounts: actions && { attempted: Number(actions[1]), verified: Number(actions[2]) },
     workspace: field("Workspace"), evidence: field("Evidence"),
     coverage: coverage ? { partial: coverage[1] === "partial", gaps: Number(coverage[2]), artifacts: Number(coverage[3]), changes: Number(coverage[4]) } : null,
@@ -347,6 +349,7 @@ function runMarkdown(job, record, reply) {
     `- Started: ${record.started}`, `- Finished: ${record.finished}`, `- Outcome: ${record.outcome}`,
     `- Session: ${record.sessionId ?? "not saved"}`, `- Workspace: ${record.workspace}`,
     `- Evidence: ${record.evidence}`,
+    ...(record.automatic ? ["- Started by: Automatic work"] : []),
     ...(record.provider ? [`- Model provider: ${record.provider}`] : []),
     ...(record.actionCounts ? [`- Actions: ${record.actionCounts.attempted} attempted, ${record.actionCounts.verified} verified`] : []),
     ...(refusedStepsLine(record.approval) ? [`- Approval: ${refusedStepsLine(record.approval)}`] : []),
@@ -389,7 +392,7 @@ export function removeRunRecords(id) {
 
 // Writes the record of a run and returns the path of its Markdown. record:
 // { started, finished (ISO times), outcome, reply, errors[], sessionId,
-// workspace?, evidence?, coverage?, approval? ({ mode, refused }), review? }.
+// workspace?, evidence?, coverage?, approval? ({ mode, refused }), review?, automatic? (permission stamp) }.
 export function writeRunRecord(job, record) {
   if (!validJobId(job?.id)) throw new Error("Invalid job id.");
   if (!isRunStart(record.started)) throw new Error("Invalid run start time.");
@@ -398,6 +401,7 @@ export function writeRunRecord(job, record) {
   const full = {
     started: record.started, finished: record.finished, outcome: record.outcome, sessionId: record.sessionId ?? null,
     ...executionFacts(record),
+    ...(record.automatic && { automatic: text(record.automatic, 64) }),
     workspace: record.workspace ?? process.cwd(), evidence: record.evidence ?? "unavailable", coverage: record.coverage ?? null,
     ...(approvalOf(record.approval) ? { approval: approvalOf(record.approval) } : {}),
     errors: (record.errors ?? []).map(String),

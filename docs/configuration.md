@@ -284,7 +284,7 @@ What closing the window does while tasks are running. Choose ask (the question h
 
 ### SCHEDULER_ENABLED
 
-0 pauses all schedules in every Gizmo process. You can still message your bots.
+0 pauses schedules, triggers and idle work in every Gizmo process. You can still message your bots. Turning schedules on keeps your separate idle work choices in Settings, Behavior.
 
 *Default: 1 · Values: 1 or 0 · Changed in: Settings, Behavior (Run scheduled tasks)*
 

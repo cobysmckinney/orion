@@ -2,6 +2,11 @@
 // priority. Only the latest invitation waits, with shared work preferred
 // over introductions, and an exchange can never trigger another one.
 import { decideApproval, loadApprovalRules } from "../approvals.js";
+import { accessRevision, backgroundAllowed, readAutomaticAccess } from "../automatic-access.js";
+import { actionsEnabled } from "../automatic-work.js";
+import { MAIN_BOT_IDENTITY } from "../bot-mentions.js";
+import { isBotJob } from "../bot-tasks.js";
+import { intactJobs } from "../schedule.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { readLearningConfig, reserveTeamDialogue } from "./state.js";
@@ -16,13 +21,36 @@ export function teamLearningAllowed(policy = machinePolicy()) {
     decideApproval({ name, args: {} }, { readOnly: true, rules }).decision === "allow");
 }
 
+// Sharing a task and using saved roles are foreground choices. The two
+// optional requests after 90 seconds of quiet need separate permission.
+function idleParticipants(policy = machinePolicy()) {
+  const access = readAutomaticAccess();
+  const allowed = new Map();
+  if (!backgroundAllowed(access, policy) || access.automaticActions !== true) return allowed;
+  for (const bot of [MAIN_BOT_IDENTITY, ...(intactJobs() ?? []).filter(isBotJob)]) {
+    if (actionsEnabled(bot, access) && bot.last_status !== "running") {
+      allowed.set(bot.id, JSON.stringify([bot.created_at, accessRevision(bot, access)]));
+    }
+  }
+  return allowed;
+}
+
 async function exchange(job, signal, now) {
-  const eligible = () => !signal.aborted && job.current() && teamLearningAllowed(job.policy);
+  let claim;
+  const eligible = () => {
+    if (signal.aborted || !job.current() || !teamLearningAllowed(job.policy)) return false;
+    const current = idleParticipants(job.policy);
+    for (const [id, revision] of job.participants) {
+      if (current.get(id) !== revision) job.participants.delete(id);
+    }
+    const ids = claim?.pair.ids ?? job.ids;
+    return ids ? ids.filter(id => job.participants.has(id)).length >= 2 : job.participants.size >= 2;
+  };
   if (!await job.recorded || !eligible()) return "skipped";
   return job.withModel(signal, async call => {
     const { dailyLimit } = readLearningConfig();
     if (!eligible() || dailyLimit < 2) return "skipped";
-    const claim = await claimTeamChat(job.ids, now(), eligible);
+    claim = await claimTeamChat(job.ids, now(), eligible, job.participants);
     if (!claim || !eligible() || !await reserveTeamDialogue(dailyLimit)) return "skipped";
     const callModel = async (...args) => {
       if (!eligible() || !currentTeamChat(claim)) return null;
@@ -97,7 +125,9 @@ export function createTeamChats({ idleMs = 90_000, now = Date.now, changed = () 
     const mode = readLearningConfig().mode;
     const recorded = board ? recordTeamTask(board, () => job.current() && teamLearningAllowed(job.policy))
       .then(saved => { if (saved) changed(); return !!saved; }).catch(() => false) : true;
-    if (board || !pending?.ids) pending = { ...job, mode, ids: board?.ids, recorded };
+    const participants = idleParticipants(job.policy);
+    if (participants.size < 2 || (board && board.ids.filter(id => participants.has(id)).length < 2)) return;
+    if (board || !pending?.ids) pending = { ...job, mode, ids: board?.ids, recorded, participants };
     schedule();
   }
 

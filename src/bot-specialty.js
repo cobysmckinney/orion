@@ -178,7 +178,7 @@ function replyLabel(reply, mission) {
 
 // The profile save has already succeeded. An interrupted request, a bad
 // answer or a busy store must leave it usable. Never hold a lock over AI.
-export async function suggestSpecialty(bot, callModel, signal) {
+export async function suggestSpecialty(bot, callModel, signal, allowed = () => true) {
   if (!needsSpecialty(bot) || !callModel || signal?.aborted) return false;
   const timeout = AbortSignal.timeout(25_000);
   const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -189,7 +189,7 @@ export async function suggestSpecialty(bot, callModel, signal) {
     let changed = false;
     await updateJobsAsync(jobs => jobs.map(current => {
       if (stop.aborted || current.id !== bot.id || current.created_at !== bot.created_at ||
-          current.prompt !== bot.prompt || !needsSpecialty(current)) return current;
+          current.prompt !== bot.prompt || !needsSpecialty(current) || !allowed(current)) return current;
       changed = true;
       return { ...current, specialty_ai: { source: source(current.prompt), label } };
     }));

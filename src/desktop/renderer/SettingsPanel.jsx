@@ -14,6 +14,7 @@ import { CustomToolsSettings } from './CustomToolsSettings.jsx';
 import { ScopedPermissions } from './ScopedPermissions.jsx';
 import { DataTransferSettings } from './DataTransferSettings.jsx';
 import { LEARNING_MODE_LABELS } from './learning-view.js';
+import { AutomaticWorkSettings } from './AutomaticWork.jsx';
 import { TeamworkSettings } from './TeamworkSettings.jsx';
 import { SETTINGS_TABS, settingsTab, tabAfterKey, findSettings } from './settings-tabs.js';
 import { byteLabel } from './text-format.js';
@@ -120,28 +121,17 @@ function TextSetting({ value, onCommit, secret = false, ...input }) {
 }
 
 function BehaviorSettings({ values, commit, preferences, onPreferences }) {
-  const follows = !values.runsDisabled && values.schedulerEnabled && preferences?.automaticFollowUps !== false;
   return <>
     <SettingsGroup id="settings-scheduling" title="All bots">
-      {preferences && onPreferences && <Toggle id="automatic-follow-ups" label="Let bots message me first"
-        description={values.runsDisabled ? 'Paused by your administrator.' : !values.schedulerEnabled ? 'Paused while scheduled tasks are off.' :
-          'Bots can follow up on chats, assignments, notes, new files or unresolved tasks. Up to 16 model checks and four follow-ups a day across all bots. Mute a bot in Activity.'}
-        disabled={values.runsDisabled || !values.schedulerEnabled}
-        checked={follows}
-        onChange={automaticFollowUps => onPreferences({ automaticFollowUps })} />}
-      {preferences && onPreferences && <Toggle id="automatic-actions" label="Let bots take action on their own"
-        description={follows ? 'Bots can save drafts in Files. Specialists choose whether to work on new documents in their own folder using their saved instructions. Their file triggers take priority. Up to two actions a day across all bots. Work can use additional model requests.'
-          : 'Requires automatic follow-ups and scheduled tasks to be on.'}
-        disabled={!follows} checked={follows && preferences.automaticActions !== false}
-        onChange={automaticActions => onPreferences({ automaticActions })} />}
       <Toggle setting="SCHEDULER_ENABLED" label="Run scheduled tasks" disabled={values.runsDisabled}
         description={values.runsDisabled ? 'Paused by your administrator. Your schedule is saved.'
-          : 'You can still message your bots. Running tasks can finish. Resume from now skips missed runs and events by default. Review missed items to include them. Reply watches keep their deadlines. Automatic folder checks start fresh.'}
+          : 'Turn off to pause schedules, triggers and idle work. You can still message your bots. Running tasks can finish. Resume from now skips missed runs and events by default. Review missed items to include them. Reply watches keep their deadlines. Automatic folder checks start fresh.'}
         checked={!values.runsDisabled && values.schedulerEnabled} onChange={value => commit({ schedulerEnabled: value })} />
       {values.maxWorkingChats !== undefined && <SettingSelect setting="MAX_WORKING_CHATS" label="Concurrent tasks"
         description="How many requests your bots can work on at once."
         value={values.maxWorkingChats} onChange={count => commit({ maxWorkingChats: Number(count) })} choices={MAX_WORKING_CHOICES} />}
     </SettingsGroup>
+    {preferences && onPreferences && <AutomaticWorkSettings values={values} preferences={preferences} onPreferences={onPreferences} />}
     <SettingsGroup title="Replies">
       {preferences && onPreferences &&
         <Toggle id="show-usage" label="Show usage and cost" description="Show totals under replies and in the conversation menu."
@@ -149,7 +139,8 @@ function BehaviorSettings({ values, commit, preferences, onPreferences }) {
       }
     </SettingsGroup>
     <LearningSettings values={values} commit={commit} />
-    <TeamworkSettings api={api} learningMode={values.learningMode} />
+    <TeamworkSettings api={api} learningMode={values.learningMode}
+      privateWork={!values.runsDisabled && values.schedulerEnabled && preferences?.automaticFollowUps && preferences?.automaticActions} />
   </>;
 }
 
