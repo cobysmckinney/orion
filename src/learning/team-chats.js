@@ -4,7 +4,7 @@
 import { decideApproval, loadApprovalRules } from "../approvals.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { recordDiagnostic } from "../diagnostics.js";
-import { readLearningConfig, reserveTeamDialogue } from "./state.js";
+import { readLearningConfig, reserveTeamDialogue, learningGuard, learningMode } from "./state.js";
 import { teamDialogue } from "./team-dialogue.js";
 import { claimTeamChat, currentTeamChat, recordTeamTask, releaseTeamChat, saveTeamChat, teamState } from "./teamwork.js";
 
@@ -17,7 +17,8 @@ export function teamLearningAllowed(policy = machinePolicy()) {
 }
 
 async function exchange(job, signal, now) {
-  const eligible = () => !signal.aborted && job.current() && teamLearningAllowed(job.policy);
+  const mode = learningGuard({ initial: job.mode, eligible: () => !signal.aborted && job.current() && teamLearningAllowed(job.policy) });
+  const eligible = () => mode() !== "off";
   if (!await job.recorded || !eligible()) return "skipped";
   return job.withModel(signal, async call => {
     const { dailyLimit } = readLearningConfig();
@@ -39,8 +40,6 @@ async function exchange(job, signal, now) {
     };
     const result = await teamDialogue({ first: claim.first, second: claim.second, history: claim.history, callModel, signal });
     if (!result) return "unchanged";
-    // An exchange begun in Suggest can never promote its own proposal.
-    const mode = () => !eligible() ? "off" : job.mode === "suggest" ? "suggest" : readLearningConfig().mode;
     return await saveTeamChat(claim, result, now(), mode) ? "saved" : "skipped";
   });
 }
@@ -102,7 +101,8 @@ export function createTeamChats({ idleMs = 90_000, now = Date.now, changed = () 
     const { scope, generation } = teamState();
     if (scope === "off" || (!board && scope !== "all") || !teamLearningAllowed(job.policy)) return;
     if (board?.generation !== undefined && board.generation !== generation) return;
-    const mode = readLearningConfig().mode;
+    const mode = learningMode(job.initialMode ?? "auto", readLearningConfig().mode);
+    if (mode === "off") return;
     const canRecord = job.canRecord ?? job.current;
     const recorded = board ? recordTeamTask({ ...board, generation }, () => canRecord() && teamLearningAllowed(job.policy))
       .then(saved => { if (saved) changed(); return !!saved; }).catch(() => false) : true;

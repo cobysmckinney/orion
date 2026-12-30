@@ -10,7 +10,8 @@
 // final reply's warnings.
 import { randomUUID } from "node:crypto";
 import { isReadOnlyTool } from "../tool-definitions.js";
-import { noteDirection } from "../learning/corrections.js";
+import { noteDirection, userRequestedToolSave } from "../learning/corrections.js";
+import { learningGuard, readLearningConfig } from "../learning/state.js";
 import { startReply, observeRequest } from "./reply-record.js";
 import { CONFIG_PATH, MAX_SESSION_BYTES, MAX_SESSION_MESSAGES } from "../constants.js";
 import { CLIENT_NOTE_PREFIX } from "../context.js";
@@ -160,6 +161,7 @@ export function installRootFrame(ctx) {
       // and which tools ran, kept in memory for this request only. Subagent
       // calls are recorded here too: they are part of what the task did.
       userText: text,
+      learning: readLearningConfig(),
       toolLog: [],
       selectedSkills: new Set(),
     });
@@ -233,9 +235,27 @@ export function installRootFrame(ctx) {
     ctx.checkCurrent(turn.current);
   }
 
+  function proposalInference(turn, tool) {
+    if (tool.name === "save_skill" || turn.reviewedSaves?.has(tool)) return;
+    if (!ctx.isHeadless() && (turn.reviewedDirection?.requestedTool === tool.name ||
+        userRequestedToolSave(tool.name, turn.current.lastUpdate?.text ?? turn.userText))) return;
+    // The same proposal crosses preflight, asynchronous approval rules
+    // and dispatch. Keep every restriction observed along the way.
+    const guards = turn.inferences ??= new WeakMap();
+    if (!guards.has(tool)) guards.set(tool, learningGuard({ initial: turn.learning?.mode, tool: tool.name,
+      policy: ctx.dependencies.machinePolicy, eligible: () => !turn.signal.aborted && !ctx.closed && !ctx.dependencies.disableLearning &&
+        ctx.dependencies.learningEligible?.() !== false }));
+    return guards.get(tool);
+  }
+
   // The conversation's decision points: task updates, the bridge access
   // clarification, the verification follow-up and the final reply's warnings.
   const rootPolicy = {
+    // Host-only permission for a model-initiated change. A deliberate save
+    // and an approval of this exact draft retain the usual tool checks.
+    toolContext(turn, tool) {
+      if (knowledgeChange(turn, tool)) return { inference: proposalInference(turn, tool) };
+    },
     // Resolve host-provided input names before preflight, evidence and
     // approval checks, including for a call whose group is still unloaded.
     prepareCalls(_turn, tools) {
@@ -268,6 +288,7 @@ export function installRootFrame(ctx) {
     // user chooses to save it. This covers nested calls in the same task.
     admitProposal(turn, tool) {
       if (!knowledgeChange(turn, tool)) return null;
+      proposalInference(turn, tool)?.();
       const direction = turn.reviewedDirection;
       if (!direction && !ctx.knowledgeHolds.length) return null;
       // An explicit authoring command can request a new skill. It cannot

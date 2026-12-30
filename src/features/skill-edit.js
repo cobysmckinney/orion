@@ -91,7 +91,9 @@ function updateSkill(args = {}, context = {}) {
     if (context.headless?.() === true) return UNATTENDED;
     const options = editOptions(args, context);
     if (reviewed.has(args)) options.revision = reviewed.get(args);
-    const saved = editSkill({ ...options, requireNoSource: !reviewed.has(args) });
+    const saved = editSkill({ ...options, requireNoSource: !reviewed.has(args),
+      ...(context.inference && { inference: context.inference, sessionId: context.conversationId }) });
+    if (saved.action !== "updated") return saved;
     return { action: "skill_updated", name: saved.name, version: saved.version, previous_version: saved.previousVersion,
       note: "Saved as a new version. The user can undo it or compare versions on the Skills page." };
   } catch (error) { return { error: error.message }; }

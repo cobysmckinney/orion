@@ -86,6 +86,10 @@ The [local helpers](tools.md#optional-skill-tools) work on every platform. On Wi
 
 ## Learning skills from your work
 
+**Learn from my work** controls what Gizmo infers during chat, after a task and on scheduled runs. In **Auto**, Gizmo can save new lessons and you can undo them. Updates to handwritten skills and changes based on incomplete information wait for review. **Suggest** puts proposed memories, skills and notebook changes together on the selected bot’s **Skills** page. You can also review the same memory proposals on **Memory**. **Off** stops new inferences. Switching to Auto never approves a pending suggestion.
+
+To keep a procedure yourself, choose **Save workflow** on a completed reply. Review the steps and choose **Save skill**. This saves version 1 for the bot that handled the reply, even with learning off. Your administrator can disable skill saving. Gizmo still checks for unsafe text and duplicate names. Skills you save this way or with `/author-skill` are marked as yours so future automatic updates wait for your review.
+
 After a finished task with at least five tool calls, a correction from you, a skill whose steps failed and were then fixed, or “remember how to do this”, one background model call reviews a redacted record of the task. It uses the same provider and model with up to 2,000 output tokens and may create or update a personal skill or save a memory for that bot.
 
 Learned skills carry their origin, version and usage counts in front matter. Earlier versions stay in `.history` in that bot’s skills folder. Gizmo rejects skills containing secrets, approval bypasses or Gizmo settings and keeps built-in skills unchanged. Use `/skills undo <name>` to restore a previous version.

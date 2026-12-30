@@ -211,10 +211,11 @@ export function SuggestedMemory({ item, pending = false, onDecide }) {
     {scopeTags(item).length > 0 && <p className="subtext">{recallDescription(item)}</p>}
     <ValidThrough value={date} onChange={setDate} disabled={pending || item.stale} />
     <div className="row-actions">
-      <Button type="submit" variant="primary" small disabled={blocked}>
+      <Button type="submit" variant="primary" small disabled={blocked}
+        aria-label={item.replaces ? `Replace memory ${item.replaces}` : `Remember this · ${item.title || item.name}`}>
         {item.replaces ? 'Replace memory' : 'Remember this'}
       </Button>
-      <Button variant="text" small disabled={pending} onClick={() => onDecide(item.id, 'reject')}>Reject</Button>
+      <Button variant="text" small aria-label={`Reject suggested memory ${item.name}`} disabled={pending} onClick={() => onDecide(item.id, 'reject')}>Reject</Button>
     </div>
   </form>;
   if (item.replaces) return <article className="row memory-comparison" aria-label="Suggested memory update">
@@ -233,7 +234,7 @@ export function SuggestedMemory({ item, pending = false, onDecide }) {
     </RowBody>
   </article>;
   return <ExpandableRow meta={whenLabel(item.createdAt)}
-    title={<><span>{item.title || item.name}</span><span className="tag tag-brass">Suggested</span></>}
+    title={<><span>{item.title || item.name}</span><span className="tag tag-brass">Suggested memory</span></>}
     sub={<div className="row-sub row-preview">{item.preview}</div>}
     footer={actions}>
     <p className="row-text">{item.preview}</p>

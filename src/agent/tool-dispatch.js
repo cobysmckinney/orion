@@ -566,7 +566,8 @@ export function installToolDispatch(ctx) {
         const finished = toolStarted(tool.name);
         // Parameters a feature added (a batch_link) are its hooks', not the tool's.
         try {
-          const call = Promise.resolve(handler(ownToolArgs(tool.name, tool.args), context)).finally(finished);
+          const extras = root?.policy?.toolContext?.(root, tool);
+          const call = Promise.resolve(handler(ownToolArgs(tool.name, tool.args), extras ? { ...context, ...extras } : context)).finally(finished);
           // A stop or the deadline gives up on the call, not the tool: until
           // it returns, its change counts as running (src/task-evidence.js).
           const actionId = actionIds.get(tool);

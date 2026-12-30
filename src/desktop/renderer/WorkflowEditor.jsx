@@ -17,7 +17,7 @@ const destinations = [
 
 function WorkflowForm({ chatId, id, data, close }) {
   const actions = useChatActions();
-  const [destination, setDestination] = useState(data.canLearn ? 'skill' : 'schedule');
+  const [destination, setDestination] = useState(data.canSaveSkill ? 'skill' : 'schedule');
   const [result, setResult] = useState(null);
   const [preview, setPreview] = useState(null);
   const { values, input } = useFields(data.fields);
@@ -61,10 +61,10 @@ function WorkflowForm({ chatId, id, data, close }) {
       <p className="subtext">Review the steps from this task. Fill in the details and remove anything private.</p>
       <label className="field"><span>Save as</span>
         <Select ref={first} value={destination} onChange={event => setDestination(event.target.value)}>
-          {destinations.map(([value, label]) => <option key={value} value={value} disabled={value === 'skill' && !data.canLearn}>{label}</option>)}
+          {destinations.map(([value, label]) => <option key={value} value={value} disabled={value === 'skill' && !data.canSaveSkill}>{label}</option>)}
         </Select>
       </label>
-      {!data.canLearn && <p className="caption">Skill saving is unavailable while learning is off.</p>}
+      {!data.canSaveSkill && <p className="caption">Your administrator has disabled skill saving.</p>}
       {destination === 'schedule' && <p className="caption">Choose and confirm the actual schedule on the next screen. No task starts here.</p>}
       {destination === 'specialist' && <p className="caption">A new bot gets only these instructions. It starts with its own memory and no inherited approvals.</p>}
       {fields.map(([key, label, maxLength, rows]) => <label key={key} className="field">

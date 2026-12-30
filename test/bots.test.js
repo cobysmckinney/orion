@@ -1,5 +1,6 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
@@ -331,7 +332,7 @@ test("a bot run reads its notebook and saves what it learned", async () => {
   await suggestSpecialty(peer, async () => final('{"specific":true,"specialty":"Order tracking"}'));
   bots.writeNotebook(peer.id, "- Private customer details.");
   bots.writeNotebook(bot.id, "- Price is on the pricing page.");
-  // Said in the bot's chat and not in the notebook yet: the run is shown it.
+  // A pending exchange has not been approved or saved to the notebook.
   bots.recordChatExchange(bot.id, { user: "Report the price in dollars.", reply: "Will do." });
   let firstPrompt = "";
   let step = 0;
@@ -351,8 +352,8 @@ test("a bot run reads its notebook and saves what it learned", async () => {
   });
   assert.equal(result.outcome, "Finished");
   assert.match(firstPrompt, /BOT RUN: "Price watch"[\s\S]*Price is on the pricing page/);
-  assert.match(firstPrompt, /FROM YOUR CHAT WITH THE USER[\s\S]*USER: Report the price in dollars\./);
-  assert.deepEqual(bots.pendingChat(bot.id), [], "the run rewrote the notebook, so the chat is taken in");
+  assert.doesNotMatch(firstPrompt, /FROM YOUR CHAT WITH THE USER|Report the price in dollars/);
+  assert.deepEqual(bots.pendingChat(bot.id).map(entry => entry.user), ["Report the price in dollars."]);
   assert.equal(bots.readNotebook(bot.id), "- Price is on the pricing page.\n- Last seen: $4.");
   assert.equal(bots.getActiveBotRun(), null);
   const { listSessions } = await import("../src/sessions.js");
@@ -681,31 +682,34 @@ test("a bot's queued chat that cannot be read is set aside as it was, and a new 
   assert.deepEqual(readdirSync(BOTS_DIR).filter((name) => name.startsWith(`${bot.id}.`)), [], "deleting the bot takes its kept copies too");
 });
 
-test("an unattended run is shown what the chat said, and that is settled once the run rewrites the notebook", () => {
+test("an unattended run sees saved instructions only, across changes of learning mode (#1346)", () => {
   const bot = bots.createBot({ name: "Inbox triage", mission: "Sort my inbox." });
   assert.ok(!bots.botRunPrompt(bot).includes("FROM YOUR CHAT WITH THE USER"));
   bots.recordChatExchange(bot.id, { user: "Skip newsletters from Acme.", reply: "Understood." });
-  const prompt = bots.botRunPrompt(bot);
-  assert.match(prompt, /FROM YOUR CHAT WITH THE USER[\s\S]*USER: Skip newsletters from Acme\.\n  BOT: Understood\.\n\nHOW TO WORK/);
-  // A run that did not touch the notebook leaves the chat queued for the next run or review.
-  bots.handOffPendingChat(bot.id)();
+  for (const mode of ["auto", "suggest", "off", "auto"]) {
+    saveConfig({ LEARNING: mode });
+    const prompt = bots.botRunPrompt(bot);
+    assert.doesNotMatch(prompt, /FROM YOUR CHAT WITH THE USER|Acme|Understood/);
+    assert.match(prompt, /progress.*task_notes/);
+    if (mode === "off") assert.doesNotMatch(prompt, /bot_notebook/);
+  }
   assert.equal(bots.pendingChat(bot.id).length, 1);
-  const done = bots.handOffPendingChat(bot.id);
   bots.recordChatExchange(bot.id, { user: "Said while the run worked.", reply: "" }, Date.now() + 5_000);
   bots.writeNotebook(bot.id, "- Skip newsletters from Acme.");
-  done();
-  assert.deepEqual(bots.pendingChat(bot.id).map((entry) => entry.user), ["Said while the run worked."]);
+  assert.match(bots.botRunPrompt(bot), /Skip newsletters from Acme/);
+  assert.doesNotMatch(bots.botRunPrompt(bot), /Said while the run worked/);
+  assert.equal(bots.pendingChat(bot.id).length, 2);
 });
 
-test("a run clears only exchanges it saw, even when timestamps coincide or the clock goes back", () => {
+test("a review clears only exchanges it saw, even when timestamps coincide or the clock goes back", () => {
   const bot = bots.createBot({ name: "Inbox triage", mission: "Sort my inbox." });
   const now = Date.now();
   bots.recordChatExchange(bot.id, { user: "First" }, now);
-  const done = bots.handOffPendingChat(bot.id);
+  const through = bots.pendingChat(bot.id).at(-1);
   bots.recordChatExchange(bot.id, { user: "Second" }, now);
   bots.recordChatExchange(bot.id, { user: "Third" }, now - 1000);
   bots.writeNotebook(bot.id, "- First request.");
-  done();
+  bots.clearPendingChat(bot.id, through);
   assert.deepEqual(bots.pendingChat(bot.id).map(entry => entry.user), ["Second", "Third"]);
 });
 
@@ -713,9 +717,8 @@ test("finishing a run or review after bot deletion leaves its queue deleted", ()
   const bot = bots.createBot({ name: "Inbox triage", mission: "Sort my inbox." });
   bots.writeNotebook(bot.id, "- A note.");
   const [entry] = bots.recordChatExchange(bot.id, { user: "First" });
-  const done = bots.handOffPendingChat(bot.id);
   bots.deleteBot(bot.id);
-  done();
+  bots.clearPendingChat(bot.id, entry);
   bots.markChatReviewed(bot.id, entry.at);
   assert.deepEqual(readdirSync(BOTS_DIR).filter(name => name.startsWith(bot.id)), []);
 });
@@ -754,7 +757,7 @@ function boundChat(name = "Inbox triage") {
   return { bot, state };
 }
 
-test("an unattended run settles only the standing directions it received", () => {
+test("a finished chat queues only the directions it applied, for review and never for an unattended run", () => {
   const { bot, state } = boundChat();
   const finish = (userText, info = {}, outcome = "Finished") => {
     const { event } = chatTurn("NO CHANGE", { userText });
@@ -774,15 +777,12 @@ test("an unattended run settles only the standing directions it received", () =>
   finish("Skip calendars.", { toolLog, appliedUpdate: { text: "Skip bills.", afterTools: 0 } });
   state.reviewer.pause();
   const prompt = bots.botRunPrompt(bot);
-  assert.match(prompt, /Skip newsletters\./);
-  assert.doesNotMatch(prompt, /report say|blue cover|receipts|statements|calendars|bills|Understood/);
-  const done = bots.handOffPendingChat(bot.id);
+  assert.doesNotMatch(prompt, /newsletters|report say|blue cover|receipts|statements|calendars|bills|Understood|FROM YOUR CHAT/);
+  const queued = bots.pendingChat(bot.id);
+  assert.deepEqual(queued.map(entry => entry.user), ["What did the report say?", "Use a blue cover today.", "Skip newsletters."]);
+  assert.match(reviewPrompt(bot, "", queued), /What did the report say\?[\s\S]*blue cover today[\s\S]*Skip newsletters/);
   bots.writeNotebook(bot.id, "- Skip newsletters.");
-  done();
-  const remaining = bots.pendingChat(bot.id);
-  assert.deepEqual(remaining.map(entry => entry.user), ["What did the report say?", "Use a blue cover today."]);
-  assert.doesNotMatch(bots.botRunPrompt(bot), /FROM YOUR CHAT WITH THE USER/);
-  assert.match(reviewPrompt(bot, "", remaining), /What did the report say\?[\s\S]*blue cover today/);
+  assert.match(bots.botRunPrompt(bot), /Skip newsletters\./);
 });
 
 test("by default a quiet chat only proposes standing instructions for its own bot", async t => {
@@ -830,6 +830,71 @@ test("with automatic learning selected a quiet bot chat is reviewed into the not
 
 const skipNewsletters = "SUMMARY: Skip newsletters.\nNOTEBOOK:\n- Skip newsletters.";
 
+for (const [before, after, count] of [["suggest", "auto", 1], ["auto", "off", 0], ["off", "auto", 0]]) {
+  test(`a chat starting in ${before} cannot gain permission in ${after} during the notebook review (#1346)`, async t => {
+    const { bot, state } = boundChat();
+    t.after(() => state.reviewer.close());
+    saveConfig({ LEARNING: before });
+    const { event, seen } = chatTurn(() => {
+      saveConfig({ LEARNING: after });
+      return skipNewsletters;
+    });
+    event.initialMode = before;
+    if (before === "off") saveConfig({ LEARNING: after });
+    botsFeature.onRequestFinished(event, { state });
+    await state.reviewer.flush();
+    assert.equal(seen.prompts.length, before === "off" ? 0 : 1);
+    assert.equal(seen.notices.length, count);
+    assert.equal(bots.readNotebook(bot.id), "");
+    assert.equal(withBotKnowledge(bot.id, listSuggestions).length, count);
+    if (before === "off") assert.deepEqual(bots.pendingChat(bot.id), []);
+  });
+}
+
+test("a fresh process preserves Suggest for pending chat, and a mission never receives the raw exchange", t => {
+  const { bot, state } = boundChat();
+  t.after(() => state.reviewer.close());
+  saveConfig({ LEARNING: "suggest" });
+  botsFeature.onRequestFinished(chatTurn(skipNewsletters).event, { state });
+  state.reviewer.close();
+  assert.equal(bots.pendingChat(bot.id)[0].mode, "suggest");
+  saveConfig({ LEARNING: "auto" });
+  assert.doesNotMatch(bots.botRunPrompt(bot), /newsletters|Acme/);
+  const guard = new URL("./helpers/machine-guard.js", import.meta.url).href;
+  const reviewer = new URL("../src/bot-chat-review.js", import.meta.url).href;
+  const cold = spawnSync(process.execPath, ["--import=" + guard, "--input-type=module", "-e",
+    `import { reviewBotChat } from ${JSON.stringify(reviewer)};
+    const result = await reviewBotChat(${JSON.stringify(bot.id)}, { callModel: async () => ({ text: ${JSON.stringify(skipNewsletters)} }) });
+    console.log(result.status);`], { encoding: "utf8" });
+  assert.equal(cold.status, 0, cold.stderr);
+  assert.equal(cold.stdout.trim(), "queued");
+  assert.equal(bots.readNotebook(bot.id), "");
+  assert.equal(withBotKnowledge(bot.id, listSuggestions).length, 1);
+  assert.deepEqual(listSuggestions(), []);
+  assert.deepEqual(bots.pendingChat(bot.id), []);
+});
+
+test("a superseded mission or a withdrawn review cannot become a lesson after a provider wait", async t => {
+  for (const change of ["mission", "reverted", "eligibility"]) {
+    const { bot, state } = boundChat();
+    t.after(() => state.reviewer.close());
+    let eligible = true;
+    const { event } = chatTurn(() => {
+      if (change === "eligibility") eligible = false;
+      else {
+        bots.updateBot(bot.id, { mission: "Track invoices." });
+        if (change === "reverted") bots.updateBot(bot.id, { mission: bot.prompt });
+      }
+      return skipNewsletters;
+    });
+    event.canReviewChat = () => eligible;
+    botsFeature.onRequestFinished(event, { state });
+    await state.reviewer.flush();
+    assert.equal(bots.readNotebook(bot.id), "");
+    assert.deepEqual(withBotKnowledge(bot.id, listSuggestions), []);
+  }
+});
+
 test("notebook reviews use the app's shared daily allowance only for unreviewed exchanges", async t => {
   const { bot, state } = boundChat();
   t.after(() => state.reviewer.close());
@@ -851,7 +916,9 @@ test("notebook reviews use the app's shared daily allowance only for unreviewed 
   assert.deepEqual(bots.pendingChat(bot.id), pending);
 
   saveConfig({ LEARNING_DAILY_LIMIT: "2" });
-  assert.equal((await state.reviewer.flush()).status, "updated");
+  assert.equal((await state.reviewer.flush()).status, "queued", "the pending exchange came from Suggest mode");
+  assert.equal(bots.readNotebook(bot.id), "");
+  assert.equal(withBotKnowledge(bot.id, listSuggestions).length, 1);
   assert.equal(seen.prompts.length, 1);
   assert.equal(takeReflectionSlot(2), false, "the notebook used the second slot");
   saveConfig({ LEARNING_DAILY_LIMIT: "3" });
@@ -901,6 +968,7 @@ for (const [before, after] of [["suggest", "auto"], ["auto", "suggest"], ["sugge
     const [item] = suggestions;
     assert.equal(item.kind, "notebook");
     assert.equal(item.preview, "- Skip newsletters.");
+    assert.equal(item.diff, "+ - Skip newsletters.", "the empty notebook had no line to remove");
     assert.match(item.title, /notebook/i);
     assert.equal(seen.notices.length, 1);
     assert.deepEqual([seen.notices[0].status, seen.notices[0].name, seen.notices[0].suggestionId], ["queued", bot.id, item.id]);
@@ -950,7 +1018,7 @@ test("a review changes nothing when the chat held no lesson, the reply is unusab
   botsFeature.onRequestFinished(late.event, { state });
   assert.equal((await state.reviewer.flush()).status, "conflict");
   assert.equal(bots.readNotebook(bot.id), "- Written by a run.");
-  assert.equal(bots.pendingChat(bot.id).length, 2, "the chat stays queued for the next review or run");
+  assert.equal(bots.pendingChat(bot.id).length, 2, "the chat stays queued for the next review");
 
   // A notebook that would hold a secret is refused and not proposed again,
   // but the user's words stay queued for the next run.
@@ -962,7 +1030,7 @@ test("a review changes nothing when the chat held no lesson, the reply is unusab
   assert.ok(bots.pendingChat(bot.id).every((entry) => entry.reviewed));
   assert.match(leaky.seen.activity[0], /refused/);
   assert.equal((await reviewBotChat(bot.id, { callModel: async () => assert.fail("reviewed again") })).status, "none");
-  assert.match(bots.botRunPrompt(bots.findBot(bot.id)), /And skip receipts\./);
+  assert.doesNotMatch(bots.botRunPrompt(bots.findBot(bot.id)), /And skip receipts\./);
   state.reviewer.close();
 });
 
@@ -994,7 +1062,7 @@ test("the review stays out of the way: not during a turn, not when learning is o
   botsFeature.onRequestFinished(chatTurn("NO CHANGE").event, { state: botsFeature.createState() });
   assert.equal(bots.pendingChat(bot.id).length, 1);
 
-  // LEARNING=off: no background model call; the chat waits for the next run.
+  // LEARNING=off: no background model call. Queued chat stays untouched.
   const off = createChatReviewer({ readConfig: () => ({ mode: "off" }) });
   const quiet = chatTurn("SUMMARY: x\nNOTEBOOK:\n- x");
   off.schedule(bot.id, quiet.event);

@@ -325,20 +325,25 @@ test("MemoryDetails, MemoryEditor, MemoryNotice, MemoryFilters and SuggestedMemo
     item: { id: "s-1", name: "prefers-tea", title: "Prefers green tea", preview: "Green tea.", createdAt: "2026-09-20T09:00:00.000Z" },
     pending: true, onDecide: NOOP,
   });
-  assert.match(pendingSuggestion, /disabled="">Remember this<\/button>/);
-  assert.match(pendingSuggestion, /disabled="">Reject<\/button>/);
+  assert.match(pendingSuggestion, /<button[^>]* disabled=""[^>]*>Remember this<\/button>/);
+  assert.match(pendingSuggestion, /<button[^>]* disabled=""[^>]*>Reject<\/button>/);
+  assert.match(pendingSuggestion, /aria-label="Remember this · Prefers green tea"/);
+  assert.match(pendingSuggestion, /aria-label="Reject suggested memory prefers-tea"/);
 
   const replacement = { id: "s-2", name: "new-deadline", title: "New deadline", preview: "Wednesday",
+    project: "supply", application: "calendar",
     replaces: "reports", previous: { description: "Reporting rules", content: "Tuesday\nKeep receipts.\n<img src=x>" } };
   const comparison = markup(SuggestedMemory, { item: replacement, onDecide: NOOP });
   assert.match(comparison, /class="row-body"/);
   assert.doesNotMatch(comparison, /aria-expanded|hidden=""/);
+  assert.match(comparison, /project “supply” and app “calendar”/);
+  assert.match(comparison, /aria-label="Replace memory reports"/);
   assert.match(comparison, /Current memory[\s\S]*reports[\s\S]*Reporting rules[\s\S]*Tuesday\nKeep receipts\.\n&lt;img src=x&gt;/);
   assert.match(comparison, /Proposed replacement[\s\S]*new-deadline[\s\S]*Wednesday[\s\S]*Replace memory/);
   assert.doesNotMatch(comparison, /<img|disabled=""/);
   const stale = markup(SuggestedMemory, { item: { ...replacement, previous: undefined, stale: true }, onDecide: NOOP });
-  assert.match(stale, /out of date[\s\S]*disabled="">Replace memory<\/button>/);
-  assert.doesNotMatch(stale, /disabled="">Reject|Keep receipts/);
+  assert.match(stale, /out of date[\s\S]*<button[^>]* disabled=""[^>]*>Replace memory<\/button>/);
+  assert.doesNotMatch(stale, /<button[^>]* disabled=""[^>]*>Reject|Keep receipts/);
   assert.match(markup(MemoryDetails, { memory: { ...FIXTURES[0], undoVersion: 1 }, memories: FIXTURES, onUndo: NOOP }), /Undo memory update/);
   assert.doesNotMatch(markup(MemoryDetails, { memory: FIXTURES[0], memories: FIXTURES, onUndo: NOOP }), /Undo memory update/);
 

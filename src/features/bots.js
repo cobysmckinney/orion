@@ -13,11 +13,12 @@
 // queued and, once the chat goes quiet, reviewed into the bot's notebook.
 import {
   listBots, tasksOf, botRemovalCheck, findBot, createBot, updateBot, queueBotRun, deleteBot, readNotebook, writeNotebook, writeRunNotebook,
-  notebookVersion, validateNotebook, writeNotebookAsync,
+  notebookInfo, notebookVersion, validateNotebook, writeNotebookAsync, inferNotebook,
   recentRuns, getActiveBotRun, botChatBrief, recordChatExchange, pendingChat, MAX_NOTEBOOK_CHARS, isBotId,
 } from "../bots.js";
 import { createChatReviewer } from "../bot-chat-review.js";
 import { notebookExchange } from "../learning/corrections.js";
+import { learningGuard, readNotebookLearning } from "../learning/state.js";
 import { isSuccess } from "../outcomes.js";
 import { botRosterHandles, MAIN_BOT_IDENTITY } from "../bot-mentions.js";
 import { botKnowledge } from "../bot-knowledge.js";
@@ -81,7 +82,7 @@ const definitions = [
   definition("bot_run", "Run a bot’s mission unattended now. Its report goes to the bot and sends a notification.", ID, ["id"]),
   definition("bot_notebook",
     "Replace a specialist's standing instructions in Memory. Keep applicable preferences, exclusions and earlier notes. " +
-    "Send the complete new text. Keep scoped facts in memory_save, reusable procedures in skills and run progress in task history. " +
+    "Send the complete new text. Keep scoped facts in memory_save, reusable procedures in skills and job progress in task_notes. " +
     `At most ${MAX_NOTEBOOK_CHARS} characters, never secrets. The previous version is kept for undo.`,
     { ...ID, notebook: param.string("The complete notebook, as short Markdown headings and bullets.") },
     // The notebook is Gizmo's own validated record of the bot's lessons, not a
@@ -240,14 +241,26 @@ const handlers = {
     return { action: "bot_queued", id: bot.id, name: bot.name,
       note: "Starts within a minute while Gizmo is open, or while it is closed when \"Run when Gizmo is closed\" is on. You’ll get a notification and a report from this bot." };
   }),
-  bot_notebook: guarded((args) => {
+  bot_notebook: guarded((args, context) => {
     const bot = requireBot(args.id);
     const reviewed = notebookReviews.get(args);
     notebookReviews.delete(args);
-    const saved = result => result.conflict !== undefined ? notebookConflict(args.id, result.conflict)
-      : { action: result.changed ? "notebook_saved" : "notebook_unchanged", id: args.id, chars: result.chars };
+    const saved = result => {
+      if (result.conflict !== undefined) return notebookConflict(args.id, result.conflict);
+      if (result.full) return { error: "The learning review list is full. No notebook change was saved.", not_executed: true };
+      if (result.progress) return { action: "notebook_unchanged", id: args.id, note: "Put progress for this job in task_notes. The notebook is unchanged." };
+      if (result.skipped) return { action: "notebook_unchanged", id: args.id, note: "Learning is off. Leave the notebook unchanged." };
+      if (result.suggestionId) return { action: "notebook_suggested", id: args.id,
+        note: "Queued for review in this bot’s Skills. The notebook is unchanged." };
+      return { action: result.changed ? "notebook_saved" : "notebook_unchanged", id: args.id, chars: result.chars };
+    };
     // A bot run writes its own notebook as that run; anything else is a chat turn.
-    if (getActiveBotRun() === args.id) return saved(writeRunNotebook(args.id, args.notebook));
+    if (getActiveBotRun() === args.id) return saved(writeRunNotebook(args.id, args.notebook, context.inference));
+    if (context.inference) {
+      if (context.state?.botId && context.state.botId !== args.id) return { error: "Only suggest lessons for the current bot.", not_executed: true };
+      const revision = context.state?.botId ? context.state.notebookRevision : notebookVersion(args.id);
+      return saved(inferNotebook(args.id, args.notebook, revision, context.inference, { by: "chat" }));
+    }
     if (!reviewed) return saved(writeNotebook(args.id, args.notebook, { by: "chat" }));
     if (bot.id !== reviewed.id || bot.name !== reviewed.name) throw new Error("This bot changed. Review its notebook again.");
     return writeNotebookAsync(args.id, args.notebook, { by: "chat" }, reviewed.revision)
@@ -313,6 +326,7 @@ function chatBot(state) {
 // Binds this chat to a bot, or unbinds it (null). Returns the bound id.
 function bindBotChat(state, id) {
   if (id !== null && !isBotId(id)) throw new Error("Invalid bot id.");
+  if (state.botId !== id) state.reviewer.pause();
   state.botId = id;
   return state.botId;
 }
@@ -322,7 +336,11 @@ function bindBotChat(state, id) {
 function botChatNotes(state) {
   state?.reviewer?.pause();
   const bot = chatBot(state);
-  if (bot) return { "Bot chat": botChatBrief(bot) };
+  if (bot) {
+    const { text, revision } = notebookInfo(bot.id);
+    state.notebookRevision = revision;
+    return { "Bot chat": botChatBrief(bot, text) };
+  }
   // A scheduled specialist has a knowledge owner but no interactive
   // binding. Its run already carries its own notebook, never Gizmo's.
   if (state?.botId || botKnowledge().id) return {};
@@ -340,11 +358,16 @@ function chatTurnFinished(event, state) {
   if (event.kind !== "turn" || event.headless || !isSuccess(event.outcome)) return;
   const bot = chatBot(state);
   const info = event.info ?? {};
-  if (!bot || info.reviewCorrection) return;
+  if (!bot || info.reviewCorrection || info.feedback) return;
   try {
+    const eligible = () => state.botId === bot.id && event.canReviewChat?.() !== false;
+    const mode = learningGuard({ initial: event.initialMode, readConfig: readNotebookLearning, policy: event.policy, tool: "bot_notebook", eligible })();
+    if (mode === "off") return;
     const exchange = notebookExchange(info);
-    if (exchange && !savedNotebook(info, bot.id)) recordChatExchange(bot.id, exchange);
-    if (pendingChat(bot.id).length) state.reviewer.schedule(bot.id, { callModel: event.callModel, notify: event.notify, activity: event.activity });
+    if (exchange && !savedNotebook(info, bot.id)) recordChatExchange(bot.id, { ...exchange, mode });
+    if (pendingChat(bot.id).some(entry => !entry.reviewed)) state.reviewer.schedule(bot.id, {
+      callModel: event.callModel, notify: event.notify, activity: event.activity, eligible, policy: event.policy,
+    });
   } catch { /* the review is a convenience; the turn already ended */ }
 }
 
@@ -386,5 +409,5 @@ export default {
       : name === "schedule_task" || name === "update_scheduled_task" ? assessTaskTiming(args, name === "update_scheduled_task") : null)])),
   context: botsContext,
   guidance: "For scheduled results use list_scheduled_tasks and read_scheduled_result. For this bot use schedule_task for times, watch_event for new files, mail, Linear status changes or task results. Confirm what to do. " +
-    "Use bot_create when the user wants a separate specialist. Save standing instructions with bot_notebook (bot_get first, then send the full updated notebook).",
+    "Use bot_create for a separate specialist. For requested standing instructions use bot_get, then bot_notebook with the full updated notebook.",
 };

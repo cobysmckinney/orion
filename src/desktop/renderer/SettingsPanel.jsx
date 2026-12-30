@@ -168,9 +168,9 @@ function WindowSettings({ values, commit }) {
 
 // Advanced, Behavior: whether Gizmo learns from finished work.
 function LearningSettings({ values, commit }) {
-  return <SettingsGroup id="settings-learning" title="Learning" description="Right-click a bot to review its skills and memory.">
+  return <SettingsGroup id="settings-learning" title="Learning" description="Right-click a bot and choose Skills to review all its suggestions.">
     {values.learningMode && <SettingSelect setting="LEARNING" label="Learn from my work"
-      description="Choose how bots remember facts and procedures. Standing instructions from chats await review in Memory unless you explicitly select automatic learning."
+      description="Control what bots infer from your work. Standing instructions from chats await review unless you explicitly select automatic learning. You can still save a workflow yourself with learning off."
       value={values.learningMode} onChange={learningMode => commit({ learningMode })} choices={Object.entries(LEARNING_MODE_LABELS)} />}
   </SettingsGroup>;
 }

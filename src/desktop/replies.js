@@ -7,7 +7,7 @@ import { draftWorkflow, prepareWorkflow } from "../learning/workflow.js";
 import { readBundledSkills } from "../extensions.js";
 import { availableMemoryUndos } from "../learning/memory-undo.js";
 import { readSkillFile, skillMatches, saveSkillTextAsync } from "../learning/skill-store.js";
-import { readLearningConfig } from "../learning/state.js";
+import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { correctionActions, correctionView } from "./corrections.js";
 import { savedAttachmentPath } from "../attachment-path.js";
 import { requireArtifactFile } from "./artifact-files.js";
@@ -100,15 +100,17 @@ function details(current) {
   return { id: reply.id, owner, sources, actions, more: !!reply.more, ...(review && { learningPaused: true }) };
 }
 
-export function installReplyHandlers({ handle, chats, reveal }) {
-  const corrections = correctionActions((chatId, id) => activeReply(chats, chatId, id));
+export function installReplyHandlers({ handle, chats, reveal, readPolicy = machinePolicy }) {
+  // This is a deliberate save of the exact draft the user reviewed.
+  const canSaveSkill = () => !toolDisabled("save_skill", readPolicy());
+  const corrections = correctionActions((chatId, id) => activeReply(chats, chatId, id), readPolicy);
   handle('chats:correction', (chatId, id) => correctionView(activeReply(chats, chatId, id)));
   handle('chats:decide-correction', corrections.decide);
   handle('chats:undo-learning', corrections.undo);
   handle('chats:workflow', (chatId, id) => {
     const current = activeReply(chats, chatId, id);
     return forBot(() => ({ fields: draftWorkflow(current, listMemories(), currentSkillPreference), owner: current.owner,
-      canLearn: readLearningConfig().mode !== "off" }))(current.owner);
+      canSaveSkill: canSaveSkill() }))(current.owner);
   });
   handle('chats:prepare-workflow', async (chatId, id, destination, fields) => {
     const current = activeReply(chats, chatId, id);
@@ -120,13 +122,13 @@ export function installReplyHandlers({ handle, chats, reveal }) {
       const latest = activeReply(chats, chatId, id);
       if (latest.agent !== agent || agent.conversationId !== conversationId || latest.owner !== owner ||
           latest.reply.feedback || latest.reply.outcome !== current.reply.outcome) throw new Error("This conversation changed. Reopen the workflow.");
-      if (creating && readLearningConfig().mode === "off") throw new Error("Learning is off. The skill was not saved.");
+      if (creating && !canSaveSkill()) throw new Error("Your administrator has disabled skill saving.");
     };
     draftWorkflow(current); // Recheck the selected reply even on a direct IPC call.
     check();
     if (!creating) return { ...draft, owner, saved: false };
     const saved = await forBot(() => saveSkillTextAsync({ name: draft.slug, description: draft.description,
-      body: draft.instructions, sessionId: conversationId, mode: "create" }, check))(owner);
+      body: draft.instructions, sessionId: conversationId, mode: "create", authored: true }, check))(owner);
     const recorded = agent.conversationId === conversationId && agent.changeReply(id, {
       learned: { ...saved, status: "applied", kind: "skill" },
     });

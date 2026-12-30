@@ -8,7 +8,7 @@ import { renderSkillBody } from '../learning/skill-file.js';
 import { boundedDiff } from '../core/line-diff.js';
 import { skillSource, editSkill, suggestionProposal, approveEditedSuggestion } from '../learning/skill-edit.js';
 import { recordDiagnostic } from '../diagnostics.js';
-import { findBot } from '../bots.js';
+import { findBot, notebookInfo } from '../bots.js';
 import { botKnowledge } from '../bot-knowledge.js';
 import { listMemories, memoryRevision } from '../memory.js';
 
@@ -45,8 +45,9 @@ const memoryScope = memory => ({
 
 // Keep the tail of long procedures visible. Show both versions in full if
 // finding an exact match for every line would require too large a table.
-function curationDiff(before, after) {
-  return boundedDiff(before.split(/\r?\n/), after.split(/\r?\n/), 600 * 600, { showReplacement: true })
+function comparisonDiff(before, after) {
+  const lines = text => text ? text.split(/\r?\n/) : [];
+  return boundedDiff(lines(before), lines(after), 600 * 600, { showReplacement: true })
     .map(step => step.join(' ')).join('\n');
 }
 
@@ -61,18 +62,25 @@ function curationView(item, base) {
   const preview = merge ? renderSkillBody({ ...item.skill, name }) : files[0].body;
   const inputs = files.map(({ name, body, meta }, index) => ({
     name, uses: meta.uses, lastUsed: meta.last_used, updated: meta.updated || meta.created,
-    ...(merge && index > 0 && { diff: curationDiff(body, preview) }),
+    ...(merge && index > 0 && { diff: comparisonDiff(body, preview) }),
   }));
   return { ...proposal, inputs, preview, ...(merge && {
-    editable: true, revision: item.expected[name].revision, diff: curationDiff(files[0].body, preview),
+    editable: true, revision: item.expected[name].revision, diff: comparisonDiff(files[0].body, preview),
   }) };
 }
 
 function suggestionView(item, memories) {
   const base = { id: item.id, kind: item.kind, createdAt: item.createdAt, reason: String(item.reason ?? '').slice(0, 300) };
-  if (item.kind === 'notebook') return { ...base, name: findBot(item.botId)?.name ?? 'Notebook',
-    title: 'Replace this bot’s notebook with the proposed standing instructions.', preview: item.notebook,
-    notebookRevision: item.expectedNotebookRevision };
+  if (item.kind === 'notebook') {
+    const bot = item.botId && item.botId === botKnowledge().id && findBot(item.botId);
+    const proposal = { ...base, name: bot?.name ?? 'Notebook', title: 'Replace this bot’s notebook with the proposed standing instructions.',
+      preview: item.notebook, notebookRevision: item.expectedNotebookRevision };
+    const original = bot && notebookInfo(bot.id);
+    if (!original || original.revision !== item.expectedNotebookRevision || typeof item.notebook !== 'string') {
+      return { ...proposal, stale: true };
+    }
+    return { ...proposal, diff: comparisonDiff(original.text, item.notebook) };
+  }
   if (item.kind === 'memory') {
     const { name = '', description: title = '', content: preview = '', replaces, valid_through: validThrough } = item.memory ?? {};
     const proposal = { ...base, name, title, preview, ...memoryScope(item.memory), ...(validThrough !== undefined && { validThrough }) };
@@ -89,7 +97,10 @@ function suggestionView(item, memories) {
       previous: { description: original.description, content: original.content, ...prior } };
   }
   if (item.kind === 'archive' || item.kind === 'merge') return curationView(item, base);
-  return { ...base, mode: item.mode, name: item.skill?.name ?? '', title: item.skill?.description ?? '', preview: item.skill ? renderSkillBody(item.skill) : '', ...proposalFields(item) };
+  const fields = proposalFields(item);
+  const stale = item.expectedSkillRevision !== undefined && fields.revision !== item.expectedSkillRevision;
+  return { ...base, mode: item.mode, name: item.skill?.name ?? '', title: item.skill?.description ?? '',
+    ...fields, ...(stale && { stale: true }) };
 }
 
 // The queue as the Learning pages show it. A damaged queue was set aside by
@@ -101,16 +112,15 @@ function viewedSuggestions() {
 
 export function learningView() {
   const config = readLearningConfig();
-  const queued = viewedSuggestions();
-  const proposals = queued.filter(item => item.kind === 'memory');
-  const memories = proposals.some(item => item.memory?.replaces) ? new Map(listMemories().map(item => [item.name, item])) : null;
+  // Another bot’s notebook never belongs in this queue. Leave it out.
+  const queued = viewedSuggestions().filter(item => item.kind !== 'notebook' || (item.botId && item.botId === botKnowledge().id));
+  const memories = queued.some(item => item.kind === 'memory' && item.memory?.replaces)
+    ? new Map(listMemories().map(item => [item.name, item])) : null;
+  const suggestions = queued.map(item => suggestionView(item, memories));
   return {
     mode: config.mode, dailyLimit: config.dailyLimit,
-    // Older renderers know notebook suggestions in this list. Only the
-    // owner's Memory view can compare them with the current instructions.
-    suggestions: queued.filter(item => item.kind !== 'memory' &&
-      (item.kind !== 'notebook' || (item.botId && item.botId === botKnowledge().id))).map(suggestionView),
-    memorySuggestions: proposals.map(item => suggestionView(item, memories)),
+    // One queue per owner. Memory keeps its filtered view of the same decisions.
+    suggestions, memorySuggestions: suggestions.filter(item => item.kind === 'memory'),
     // One row per archived copy. name is the copy's id ("<skill>" or "<skill>.<number>"): what unarchive takes.
     archived: listArchivedSkills().map(({ id, description }) => ({ name: id, description })),
     // Files in the skills folder that did not load: { file, reason }, never their text.

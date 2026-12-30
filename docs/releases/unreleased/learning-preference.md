@@ -1,0 +1,1 @@
+Suggest now puts proposed memories, skills and notebook changes together on each bot’s Skills page. Off stops automatic learning and still lets you save a workflow yourself. Scheduled jobs keep their own progress and no longer treat pending chats as instructions.

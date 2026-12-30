@@ -6,7 +6,7 @@
 import { setImmediate as yieldToHost } from "node:timers/promises";
 import { recordDiagnostic } from "../diagnostics.js";
 import { botKnowledge } from "../bot-knowledge.js";
-import { readLearningConfig, takeReflectionSlot, lastCurated } from "./state.js";
+import { readLearningConfig, takeReflectionSlot, lastCurated, learningGuard, learningMode } from "./state.js";
 import { qualifyTurn, buildDigest, resolvedFailures, workCalls, MAX_REVIEW_MEMORIES } from "./digest.js";
 import { reflectionPrompt, parseReflection, reviewChars, configuredReviewBudget } from "./reflect.js";
 import { applyProposal } from "./apply.js";
@@ -14,6 +14,7 @@ import { recordSkillUse } from "./skill-store.js";
 import { runCurator } from "./curator.js";
 import { memoryView, prepareMemorySearch } from "../memory.js";
 import { isCompleted, isFailure } from "../outcomes.js";
+import { addsTaskProgress } from "../task-notes.js";
 
 export const REFLECTION_MAX_TOKENS = 2_000;
 const WEEK_MS = 7 * 86_400_000;
@@ -120,14 +121,16 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       controller.signal.throwIfAborted();
       if (event.canLearn?.() === false) return { status: "skipped", reasons: ["user_review"] };
       const proposal = parseReflection(reply?.text);
+      if (info.headless && addsTaskProgress(proposal.memory?.content)) return { status: "skipped", reasons: ["task_progress"] };
       // Like curation, a review may lose permission while it runs, never gain it.
-      const latest = readConfig().mode;
-      if (latest === "off") return { status: "skipped", reasons: ["off"] };
       const replaces = proposal.memory?.replaces;
       // The digest shows the index, never the complete memory. Even an
       // update under a new name would retire facts the reviewer could not see.
-      const mode = replaces || proposal.memory?.valid_through || initialMode === "suggest" ? "suggest" : latest;
-      const result = applyProposal(proposal, { mode, sessionId: event.conversationId ?? "", skills: event.skills ?? [],
+      const readMode = learningGuard({ initial: replaces || proposal.memory?.valid_through ? "suggest" : initialMode, readConfig, scheduled: info.headless,
+        eligible: () => !state.closed && !controller.signal.aborted && event.canLearn?.() !== false });
+      const mode = readMode();
+      if (mode === "off") return { status: "skipped", reasons: ["off"] };
+      const result = applyProposal(proposal, { mode, readMode, policy: event.policy, sessionId: event.conversationId ?? "", skills: event.skills ?? [],
         priorMemoryNames, reviewedMemories, seenSkills });
       recordDiagnostic("learning_reflection", { kind: reason, action: proposal.action, outcome: result.status, mode,
         tool_calls: workCalls(info.toolLog).length, duration_ms: Date.now() - started });
@@ -163,7 +166,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
         onPartial: event.notify ? result => reportPartialCuration(event, result) : undefined,
         readMode: () => {
           const latest = readConfig();
-          return (!weekly || latest.curateWeekly) && event.canLearn?.() !== false ? latest.mode : "off";
+          return (!weekly || latest.curateWeekly) && (!event.headless || latest.scheduled) && event.canLearn?.() !== false ? latest.mode : "off";
         },
         callModel: (prompt, signal) => event.callModel(prompt, signal, { maxTokens: REFLECTION_MAX_TOKENS * 2 }) });
       if (!result) {
@@ -177,7 +180,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
   }
 
   async function maybeCurate(event, config) {
-    if (!config.curateWeekly || config.mode === "off" || Date.now() - lastCurated() < WEEK_MS) return null;
+    if (!config.curateWeekly || config.mode === "off" || (event.headless && !config.scheduled) || Date.now() - lastCurated() < WEEK_MS) return null;
     const controller = new AbortController();
     state.controller = controller;
     try {
@@ -203,7 +206,9 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     if ((info.toolLog ?? []).some((call) => call.name === "memory_save" && !call.failed)) { state.turnsSinceMemory = 0; state.nudged = false; }
     else state.turnsSinceMemory++;
     const config = readConfig();
-    if (config.mode === "off") return { started: false, reason: "off" };
+    const initial = learningMode(event.initialMode ?? "auto", config.mode);
+    if (initial === "off") return { started: false, reason: "off" };
+    if (info.headless && event.scheduledAtStart === false) return { started: false, reason: "scheduled" };
     if (info.feedback) {
       try { recordSkillUse(info.feedback.name, false, { correct: info.feedback.replyId }); }
       catch (error) { recordDiagnostic("learning_stats_failed", { error }); }
@@ -219,7 +224,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     const unwatch = event.watchReview?.();
     const run = (async () => {
       try {
-        const result = await reflect(event, info, reason, config.mode);
+        const result = await reflect(event, info, reason, initial);
         if (result.status !== "cancelled" && !state.closed && event.canLearn?.() !== false) await maybeCurate(event, readConfig());
       } finally {
         state.running = null;
@@ -234,7 +239,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
   // memory_save. Costs no model call.
   function turnNotes() {
     const { nudgeEvery, mode } = readConfig();
-    if (mode === "off" || !nudgeEvery || state.turnsSinceMemory < nudgeEvery || state.nudged) return {};
+    if (mode !== "auto" || !nudgeEvery || state.turnsSinceMemory < nudgeEvery || state.nudged) return {};
     state.nudged = true;
     return { "Memory note": "If this conversation has revealed durable facts about the user, their systems or their preferences " +
       "that are not yet saved, save them with memory_save (never secrets). Otherwise ignore this note." };

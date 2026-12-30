@@ -157,6 +157,12 @@ export function canCurateSkill(file) {
   return file?.meta?.origin === "learned" && !file.meta.source && !SKILL_METADATA_MARKER.test(file.body);
 }
 
+// Authored workflows use the same versioned format as learned skills.
+// Curation may propose a change, but no inference may silently write one.
+export function canAutoUpdateSkill(file) {
+  return canCurateSkill(file) && !file.meta.authored;
+}
+
 // A title, provenance or future field can be edited without bumping the
 // version. Preserve the ordinary revision for existing readers and editors.
 function curationHeader(file) {
@@ -181,8 +187,8 @@ const now = () => new Date().toISOString();
 // the app, update_skill) instead of as the learner's fields; skill then only
 // needs name and description.
 // Returns { action: "created"|"updated", name, version, previousVersion }.
-export function saveLearnedSkill({ skill, sessionId = "", mode = "create", text = null, expected = null }) {
-  return saveSkillText({ name: skill.name, description: skill.description, body: text ?? renderSkillBody(skill), sessionId, mode, expected });
+export function saveLearnedSkill({ skill, sessionId = "", mode = "create", text = null, expected = null, checkBeforeSave, authored }) {
+  return saveSkillText({ name: skill.name, description: skill.description, body: text ?? renderSkillBody(skill), sessionId, mode, expected, checkBeforeSave, authored });
 }
 
 // A hand edit can leave the version number alone. Usage counters may
@@ -210,7 +216,10 @@ export function saveSkillText(options) {
   const name = checkName(options.name);
   // Refused before anything is written, history included.
   if (holdsControlCharacters(options.body)) throw new Error("the skill holds control characters (such as terminal color codes); remove them and save again.");
-  return changeSkill(name, (existing) => nextSkill(existing, options));
+  return changeSkill(name, existing => {
+    options.checkBeforeSave?.(existing);
+    return nextSkill(existing, options);
+  });
 }
 
 // Wait for another writer off the desktop thread. The caller's last
@@ -224,7 +233,7 @@ export async function saveSkillTextAsync(options, check) {
   }, { asyncWrite: true });
 }
 
-function nextSkill(existing, { name, description, body, source = "", sessionId = "", mode = "create", expected = null }) {
+function nextSkill(existing, { name, description, body, source = "", sessionId = "", mode = "create", expected = null, authored = false }) {
   name = existing?.name ?? name;
   if (expected && !skillMatches(existing, expected)) {
     throw Object.assign(new Error(`${name} changed since it was read. Read it again and repeat the correction.`), { code: "ESTALESKILL" });
@@ -236,14 +245,14 @@ function nextSkill(existing, { name, description, body, source = "", sessionId =
   if (existing) {
     const previousVersion = keepInHistory(name, existing.meta?.version ?? 1, existing.raw);
     meta = { ...(existing.meta ?? { origin: "personal", created: timestamp, uses: 0, successes: 0, failures: 0, last_used: "" }),
-      description, updated: timestamp, version: nextVersion(name), previous: previousVersion,
+      description, updated: timestamp, version: nextVersion(name), previous: previousVersion, ...(authored && { authored: true }),
       learned_from: sessionId || existing.meta?.learned_from || "", ...(source ? { source } : {}) };
     return { action: "updated", name, version: meta.version, previousVersion,
       text: formatLearnedSkill(meta, body, existing.meta && existing.raw) };
   }
   // A name that was used before (a skill undone back to nothing) continues its
   // numbering, so the earlier skill's history is not taken over.
-  meta = { origin: "learned", description, learned_from: sessionId, created: timestamp, updated: timestamp,
+  meta = { origin: "learned", description, learned_from: sessionId, created: timestamp, updated: timestamp, ...(authored && { authored: true }),
     version: nextVersion(name), previous: 0, uses: 0, successes: 0, failures: 0, last_used: "", ...(source ? { source } : {}) };
   return { action: "created", name, version: meta.version, previousVersion: null, text: formatLearnedSkill(meta, body) };
 }

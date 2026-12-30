@@ -129,7 +129,7 @@ test("a run does not overwrite a correction saved while it was working", async (
   assert.match(seen[0].current_notebook, /NEVER email the vendor/);
   assert.equal(bots.readNotebook(bot.id), "- Vendor list is in the shared sheet.\n- NEVER email the vendor.\n- Checked through today.");
   assert.equal(bots.notebookHistory(bot.id)[0].by, "run");
-  assert.deepEqual(bots.pendingChat(bot.id), [], "the merged save takes in what the chat said");
+  assert.deepEqual(bots.pendingChat(bot.id).map(entry => entry.user), ["Weekly is enough."], "only a review settles the chat");
 });
 
 test("a refused run save that is not made again keeps the chat queued", async () => {
@@ -228,15 +228,18 @@ test("instruction history checks the preview across edits, restores and undoes o
   const task = schedule.addJob({ name: "Other task", prompt: "Keep this task", schedule: "every 1d", botId: id });
   bots.queueBotRun(id);
   const unchanged = () => {
-    const { prompt, mission_updated_at, ...rest } = JSON.parse(JSON.stringify(bots.findBot(id)));
+    // Changed instructions start a new history, so old progress can't apply.
+    const { prompt, mission_updated_at, history_generation, ...rest } = JSON.parse(JSON.stringify(bots.findBot(id)));
     return withBotKnowledge(id, () => ({ rest, notebook: bots.notebookInfo(id), task: schedule.findJob(task.id),
       memory: readMemory("meeting").content, skill: readSkillFile("briefing").raw }));
   };
   const original = unchanged();
   assert.ok(original.rest.run_now_at);
   assert.equal(original.rest.schedule, "0 8 * * *");
+  const generation = bots.findBot(id).history_generation;
   const restored = await restore(1, preview);
   assert.deepEqual(unchanged(), original);
+  assert.notEqual(bots.findBot(id).history_generation, generation);
   assert.deepEqual(restored, review());
   const { version, text, by, from } = restored.versions[0];
   assert.deepEqual([version, text, by, from], [5, "Three bullets", "restore", 1]);

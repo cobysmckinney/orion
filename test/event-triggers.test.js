@@ -16,7 +16,7 @@ const { armEventTask, checkEventTask, eventDefinition, eventReady, resumeEventTa
 const { checkEventOptions } = await import("../src/event-task.js");
 const { addJob, updateJobs, findJob, queueJobRun, setJobEnabled, setJobEnabledAsync, updateJob, removeJob,
   readJobs, listScheduledTasksTool, jobRunMode } = await import("../src/schedule.js");
-const { createBot, deleteBot, recordChatExchange, pendingChat } = await import("../src/bots.js");
+const { createBot, deleteBot, recordChatExchange, pendingChat, writeNotebook } = await import("../src/bots.js");
 const { startScheduler, runJobHere } = await import("../src/scheduler.js");
 const { writeRunRecord, listRuns, lastRun } = await import("../src/run-records.js");
 const { addApprovalRule } = await import("../src/approvals.js");
@@ -553,8 +553,8 @@ test("an event runs in the right bot with untrusted metadata, never on old files
   assert.equal(received.length, 1);
 });
 
-test("scheduled and triggered runs see the final applied preference, never stopped or single-use instructions, even with learning off", async t => {
-  saveConfig({ LEARNING: "off" });
+test("only the final applied preference waits for review. Scheduled and triggered runs get it from the notebook, even with learning off", async t => {
+  saveConfig({ LEARNING: "suggest" });
   const owner = bot("Deliveries");
   const existing = recordChatExchange(owner.id, { user: "Sort delivery dates newest first." });
   const scheduled = addJob({ botId: owner.id, name: "Daily list", prompt: "List deliveries.", schedule: "every 1d", workspace });
@@ -592,6 +592,12 @@ test("scheduled and triggered runs see the final applied preference, never stopp
   await chat.submit("Only this time, use a yellow cover.");
   assert.deepEqual(outcomes, ["Finished", "Stopped", "Finished", "Finished"]);
 
+  const queued = pendingChat(owner.id);
+  assert.doesNotMatch(JSON.stringify(queued), /orange cover|purple cover|yellow cover/i);
+  saveConfig({ LEARNING: "off" });
+  await chat.submit("Always use a silver cover.");
+  assert.deepEqual(pendingChat(owner.id), queued, "nothing is recorded while learning is off");
+
   const provider = recordingProvider(final("Reviewed."));
   const options = { createAgent: (ui, deps) => createAgent(ui, { ...deps, processHooks: false,
     executeLlmCall: provider.api, loadCustomTools: async () => [] }), notify: () => {} };
@@ -599,13 +605,21 @@ test("scheduled and triggered runs see the final applied preference, never stopp
   write("new-delivery.pdf");
   assert.equal((await runJobHere(watch.id, options)).quiet, true);
   assert.equal((await runJobHere(watch.id, options)).outcome, "Finished");
-  assert.equal(provider.sent.length, 2);
-  for (const request of provider.sent) {
-    const prompt = JSON.stringify(request.messages);
-    assert.match(prompt, /Sort delivery dates newest first/);
-    assert.match(prompt, /Always use a green cover/);
-    assert.doesNotMatch(prompt, /orange cover|purple cover|yellow cover|copy to the warehouse/i);
+  // An accepted review puts the lasting rules in the notebook.
+  writeNotebook(owner.id, corrected.map(entry => entry.user).join("\n"));
+  assert.equal((await runJobHere(scheduled.id, options)).outcome, "Finished");
+  const later = await trigger({ action: "run", prompt: "Prepare the delivery log." }, { botId: owner.id });
+  write("later-delivery.pdf");
+  assert.equal((await runJobHere(later.id, options)).quiet, true);
+  assert.equal((await runJobHere(later.id, options)).outcome, "Finished");
+  const prompts = provider.sent.map(request => JSON.stringify(request.messages));
+  assert.equal(prompts.length, 4);
+  for (const [index, prompt] of prompts.entries()) {
+    assert.equal(prompt.includes("Sort delivery dates newest first"), index > 1);
+    assert.equal(prompt.includes("Always use a green cover"), index > 1);
+    assert.doesNotMatch(prompt, /orange cover|purple cover|yellow cover|silver cover|copy to the warehouse/i);
   }
+  assert.deepEqual(pendingChat(owner.id), queued, "a run leaves the queue to the review");
 });
 
 test("actions wait for a stable file across checks, even after a restart or a rename during a copy", async () => {

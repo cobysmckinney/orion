@@ -1,30 +1,21 @@
-// How a specialist learns from its chat. Eligible exchanges without an explicit
-// notebook save are queued (src/bots.js: recordChatExchange) and, once the
-// chat has been quiet for a while, ONE background model call reads the queue
-// against the notebook and returns either "NO CHANGE" or the complete updated
-// notebook. Suggest mode puts the validated change in the bot's review
-// queue. Automatic changes keep the version they replaced for undo.
+// A completed chat can leave a short, redacted queue for an idle review
+// (src/bots.js: recordChatExchange). Once the chat has been quiet for a
+// while, ONE background model call reads the queue against the notebook and
+// returns either "NO CHANGE" or the complete updated notebook. The reviewer
+// can propose lasting instructions. The queue is never a source of standing
+// instructions for unattended work. A more permissive setting can only
+// authorize a future exchange, even across a restart.
 //
 // A review never overlaps a turn of its chat (it is paused when one starts),
 // never overwrites a notebook that changed while it ran, and is skipped when
-// learning is off (LEARNING=off). Unattended runs still see queued standing
-// preferences (botRunPrompt).
-import { findBot, notebookInfo, notebookVersion, validateNotebook, writeNotebook, pendingChat, clearPendingChat, markChatReviewed, chatExchangeLines, MAX_NOTEBOOK_CHARS } from "./bots.js";
-import { withBotKnowledge } from "./bot-knowledge.js";
-import { readSavedConfig } from "./config.js";
-import { readLearningConfig, takeReflectionSlot, queueSuggestion } from "./learning/state.js";
+// learning is off. Automatic changes keep the version they replaced for undo.
+import { isDeepStrictEqual } from "node:util";
+import { findBot, notebookInfo, notebookVersion, validateNotebook, inferNotebook, pendingChat, clearPendingChat, markChatReviewed, chatExchangeLines, MAX_NOTEBOOK_CHARS } from "./bots.js";
+import { readNotebookLearning, takeReflectionSlot, learningGuard, learningMode } from "./learning/state.js";
 import { recordDiagnostic } from "./diagnostics.js";
 
 export const REVIEW_IDLE_MS = 90_000;
 
-// A conversation alone is not a standing instruction. Keep an explicit
-// choice of automatic learning, but otherwise require a decision in Memory.
-function reviewConfig() {
-  const settings = readSavedConfig();
-  const learning = readLearningConfig(settings);
-  return learning.mode === "auto" && String(settings.LEARNING).trim().toLowerCase() !== "auto"
-    ? { ...learning, mode: "suggest" } : learning;
-}
 // A full notebook is about 2,000 tokens; the summary line needs a few more.
 export const REVIEW_MAX_TOKENS = 3_000;
 const SUMMARY_CHARS = 200;
@@ -92,49 +83,49 @@ export function parseReview(text) {
 //               notebookVersion it now has }); queue cleared
 //   unreadable  the reply was not in the asked form; the queue stays
 //   conflict    the notebook changed while the model worked; the queue stays
-//   rejected    the proposed notebook is not valid ({ reason }); the queue
-//               stays for the next run, marked reviewed so it is not
-//               proposed again until something new is said
-export async function reviewBotChat(id, { callModel, signal, readConfig = reviewConfig }) {
+//   rejected    the proposed notebook is invalid ({ reason }), so mark the
+//               exchanges reviewed without turning them into instructions
+export async function reviewBotChat(id, { callModel, signal, readConfig = readNotebookLearning, policy, eligible }) {
   const bot = findBot(id);
-  const exchanges = bot ? pendingChat(id) : [];
-  if (!exchanges.some((entry) => !entry.reviewed)) return { status: "none" };
-  const { mode, dailyLimit } = readConfig();
-  if (mode === "off") return { status: "off" };
+  const exchanges = bot ? pendingChat(id).filter(entry => !entry.reviewed) : [];
+  if (!exchanges.length) return { status: "none" };
+  // Older queues did not record permission. At most, offer their lesson
+  // for review. A mixed queue inherits the strictest setting in the batch.
+  const start = readConfig();
+  const mode = learningGuard({ readConfig, policy, tool: "bot_notebook", eligible,
+    initial: learningMode(start.mode, ...exchanges.map(entry => entry.mode ?? "suggest")) });
+  if (mode() === "off") return { status: "off" };
   const through = exchanges.at(-1);
   const { text: notebook, revision } = notebookInfo(id);
   signal?.throwIfAborted();
-  if (!takeReflectionSlot(dailyLimit)) return { status: "daily_limit" };
+  if (!takeReflectionSlot(start.dailyLimit)) return { status: "daily_limit" };
   const reply = await callModel(reviewPrompt(bot, notebook, exchanges), signal, { maxTokens: REVIEW_MAX_TOKENS });
   signal?.throwIfAborted();
-  // A review can lose permission while waiting, never gain it. Even
-  // NO CHANGE would discard the exchanges the reviewer saw.
-  const latest = readConfig().mode;
-  if (latest === "off") return { status: "off" };
+  // Even NO CHANGE would discard the exchanges the reviewer saw. A
+  // different chat might already have settled them, or the mission changed.
+  if (mode() === "off") return { status: "off" };
+  function stillCurrent() {
+    const current = findBot(id);
+    return current && current.created_at === bot.created_at && current.prompt === bot.prompt &&
+      current.history_generation === bot.history_generation && current.workspace === bot.workspace &&
+      isDeepStrictEqual(exchanges, pendingChat(id).filter(entry => !entry.reviewed).slice(0, exchanges.length));
+  }
+  if (!stillCurrent() || notebookVersion(id) !== revision) return { status: "conflict" };
   const proposal = parseReview(reply?.text);
   if (!proposal) return { status: "unreadable" };
-  // "No change" can mean the notebook already contained the lesson.
-  // An edit while the review ran may have removed it.
-  if (notebookVersion(id) !== revision) return { status: "conflict" };
   if (!proposal.change || proposal.notebook === notebook) {
-    clearPendingChat(id, through);
+    clearPendingChat(id, through, () => mode() !== "off" && stillCurrent() && notebookVersion(id) === revision);
     return { status: "unchanged" };
   }
   let text;
   try { text = validateNotebook(proposal.notebook); }
   catch (error) { markChatReviewed(id, through); return { status: "rejected", reason: error.message }; }
-  if (mode === "suggest" || latest === "suggest") {
-    const queued = withBotKnowledge(id, () => queueSuggestion({ kind: "notebook", botId: id, notebook: text,
-      expectedNotebookRevision: revision }, { ifRoom: true }));
-    if (!queued) return { status: "queue_full" };
-    // The suggestion now holds the lesson. Do not also send the exchange
-    // to a run that could save it before the user makes a decision.
-    clearPendingChat(id, through);
-    return { status: "queued", name: bot.name, suggestionId: queued.id };
-  }
-  const written = writeNotebook(id, text, { by: "review" }, revision);
+  const written = inferNotebook(id, text, revision, () => stillCurrent() ? mode() : "off");
+  if (written.skipped) return { status: mode() === "off" ? "off" : "conflict" };
+  if (written.full) return { status: "queue_full" };
   if (written.conflict !== undefined) return { status: "conflict" };
   clearPendingChat(id, through);
+  if (written.suggestionId) return { status: "queued", name: bot.name, suggestionId: written.suggestionId };
   return written.changed ? { status: "updated", summary: proposal.summary, name: bot.name, version: written.noticeVersion } : { status: "unchanged" };
 }
 
@@ -150,7 +141,7 @@ export function botChatReviewsIdle() { return Promise.allSettled([...inflight]).
 //   pause()                 a turn is starting: no review alongside it
 //   flush()                 review now (resolves the result, or null)
 //   close()                 the chat is closing
-export function createChatReviewer({ idleMs = REVIEW_IDLE_MS, readConfig = reviewConfig } = {}) {
+export function createChatReviewer({ idleMs = REVIEW_IDLE_MS, readConfig = readNotebookLearning } = {}) {
   const state = { timer: null, controller: null, running: null, botId: null, hooks: null, closed: false };
 
   function report(result, hooks, botId) {
@@ -164,7 +155,7 @@ export function createChatReviewer({ idleMs = REVIEW_IDLE_MS, readConfig = revie
       hooks.notify?.({ kind: "notebook", status: "queued", action: "update", name: botId, suggestionId: result.suggestionId,
         text: `${result.name} suggested a change to its standing instructions. Review it in Memory.` });
     } else if (result.status === "queue_full") {
-      hooks.activity?.("This bot’s suggestion queue is full. Review pending suggestions in Skills or Memory.", "warning");
+      hooks.activity?.("This bot’s suggestion queue is full. Review pending suggestions in Skills.", "warning");
     } else if (result.status === "rejected") {
       hooks.activity?.(`Bot notebook review: the proposed notebook was refused (${result.reason}); nothing was changed.`, "warning");
     }
@@ -176,14 +167,15 @@ export function createChatReviewer({ idleMs = REVIEW_IDLE_MS, readConfig = revie
     const controller = new AbortController();
     state.controller = controller;
     try {
-      const result = await reviewBotChat(botId, { callModel: hooks.callModel, signal: controller.signal, readConfig });
+      const result = await reviewBotChat(botId, { callModel: hooks.callModel, signal: controller.signal, readConfig,
+        eligible: hooks.eligible, policy: hooks.policy });
       if (result.status === "off") return null;
       report(result, hooks, botId);
       return result;
     } catch (error) {
       if (!controller.signal.aborted) {
         recordDiagnostic("bot_chat_review_failed", { error });
-        hooks.activity?.("Bot notebook review failed; nothing was changed. The chat is kept for the bot's next run.", "warning");
+        hooks.activity?.("Bot notebook review failed; nothing was changed. The chat is kept for a later review.", "warning");
       }
       return null;
     } finally {

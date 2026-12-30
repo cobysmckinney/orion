@@ -322,10 +322,10 @@ You can ask Gizmo, “Make a bot that checks the supplier portal every weekday a
 
 ### Mission and notebook
 
-Keep a specialist’s job in **Profile**, reusable procedures in **Skills** and progress in the task’s history. Right-click any bot and choose **Memory** to review what it remembers.
+Keep a specialist’s job in **Profile**, reusable procedures in **Skills** and progress in the task’s history. Each recurring task and scheduled mission keeps its own progress, including processed items and open work. Right-click any bot and choose **Memory** to review what it remembers.
 
 - **Standing instructions** shows the bot’s notebook. Add a lasting preference or exclusion, such as “For North Star Ledger, skip canceled rows.” A specialist can use these notes in its chats and scheduled work. An automatic mission reads the same rules as the decision that started it. Editing the rules invalidates a pending decision. Gizmo’s own chats and scheduled tasks use its separate instructions, which you edit here.
-- **Pending changes** lets you review proposed instructions and facts before they take effect. Compare the full replacement with the saved text. A proposal based on an older version cannot replace your edits.
+- **Pending changes** lets you review proposed instructions and facts before they take effect. The bot’s **Skills** page lists the same proposals with its suggested skills. Compare the full replacement with the saved text. A proposal based on an older version cannot replace your edits.
 - **Relevant facts** lets you add a fact and optionally give it a project, an app and a last day for recall. The bot can recall a few details that match the topic. For example, a fact about an invoice prefix for project North Star and app Ledger needs all three in the request or assignment. Words in standing instructions cannot supply missing names. Expired facts remain available for review and renewal.
 
 **Undo last change** restores the preceding notebook. **Versions** shows what changed and lets you restore an older version. Gizmo keeps the latest 30 versions in `~/.orion/bots/<id>.history`. The notebook holds up to 8,000 characters. Gizmo refuses text that looks like a password, token or key.
@@ -352,14 +352,16 @@ Gizmo and each specialist can still recall their own conversations and scheduled
 
 ### Learning from messages
 
-After a successful exchange, a specialist queues the conversation for review in `~/.orion/bots/<id>.chat.json` unless it already saved the notebook in that turn. The queue holds up to 12 exchanges with 1,500 characters per side. Gizmo redacts text that looks like a credential. If you correct a request while the bot works, only the final applied direction is eligible. A stopped, paused or failed task leaves the queue unchanged. After 90 seconds of quiet, a background review looks for lasting preferences or corrections and ignores one-off requests.
+In **Auto** and **Suggest**, a specialist can review completed exchanges after 90 seconds of quiet. Gizmo keeps up to 12 pending exchanges in `~/.orion/bots/<id>.chat.json`, with each side limited to 1,500 characters and likely credentials redacted. If you correct a request while the bot works, only the final applied direction is eligible. The reviewer looks for lasting preferences and corrections. It skips one-time requests and turns that already saved or suggested a change. A stopped, paused or failed task leaves the queue unchanged.
 
-By default, review proposed standing instructions under **Memory → Pending changes**. Explicitly choosing automatic learning lets the specialist save them with **View** and **Undo** in chat. Undo works while that change is current. Older versions stay available under **Memory → Standing instructions → Versions**.
+By default, review proposed standing instructions under **Memory → Pending changes** or on the bot’s **Skills** page, alongside its skill and memory suggestions. Explicitly choosing **Auto** lets the specialist save them with **View** and **Undo** in chat. Undo works while that change is current. Older versions stay available under **Memory → Standing instructions → Versions**.
 
-Each review uses one request from the shared [daily learning limit](configuration.md#learning_daily_limit). Turning learning off stops reviews and leaves messages queued, even when a reply is on its way. Scheduled and event-triggered tasks can use standing preferences such as “Skip newsletters” while they’re still queued, even with learning off. Questions and one-time requests stay out of those tasks. Automatic missions leave the queue alone.
+Each review uses one request from the shared [daily learning limit](configuration.md#learning_daily_limit). A later edit takes precedence over a proposal. **Off** stops new reviews and leaves messages out of the queue. An exchange recorded while proposals needed review still needs it if you later switch to Auto or restart Gizmo.
+
+Unattended runs never receive pending exchanges as instructions. They use the same learning preference for any new lesson. To give a specialist standing instructions yourself, edit them in **Memory** or ask it to save the change.
 
 ### How scheduled work is stored
 
-When a specialist runs its own instructions on a schedule, it uses the same process isolation, approvals and notifications as other tasks. Gizmo keeps the five newest sessions for those instructions and stores reports in `~/.orion/schedule-runs/<id>`. Unattended tasks cannot create, change, run or delete bots. A specialist can update its own notebook. Subagents cannot manage bots.
+When a specialist runs its own instructions on a schedule, it uses the same process isolation, approvals and notifications as other tasks. Gizmo keeps the five newest sessions for those instructions and stores reports in `~/.orion/schedule-runs/<id>`. Unattended tasks cannot create, change, run or delete bots. A specialist can propose or save lessons in its own notebook according to your learning preference. Subagents cannot manage bots.
 
 For compatibility, each specialist has a profile in `~/.orion/schedule.json` with kind `bot`. Its additional tasks are stored under the profile. Earlier releases can still use the original profile and skip those additional tasks.

@@ -114,9 +114,22 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   };
   const has = (selector, text) => until('document.querySelector(' + quoted(selector) + ')?.textContent.includes(' + quoted(text) + ')');
   const openWorkflow = async () => {
-    await js('[...document.querySelectorAll(\'[aria-label="Reply actions"]\')].at(-1).click()');
+    await js(`(() => {
+      const button = [...document.querySelectorAll('button[aria-label="Reply actions"]')].at(-1);
+      button.scrollIntoView({ block: 'nearest' });
+      button.click();
+    })()`);
+    // A scripted click alone can reach a menu behind the reply's paint
+    // boundary. A pointer must also be able to reach Save workflow.
+    await until(`(() => {
+      const button = ${find('.reply-menu button', 'Save workflow')};
+      if (!button) return false;
+      const { x, y, width, height } = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    })()`);
     await click('.reply-menu button', 'Save workflow');
     await until('!!document.querySelector(".workflow-form")');
+    assert.equal(await js('document.querySelector(".workflow-form select").value'), 'skill');
   };
   const noOverflow = () => js('document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll("dialog[open], #composer")].every(el => el.scrollWidth <= el.clientWidth + 1)');
   const capture = async label => {

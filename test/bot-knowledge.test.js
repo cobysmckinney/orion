@@ -14,12 +14,13 @@ const { addJob, removeJob } = await import("../src/schedule.js");
 const { runJobHere } = await import("../src/scheduler.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
-const { saveMemory, readMemory, listMemories, deleteMemoryAsync, memoryRevision } = await import("../src/memory.js");
+const { saveMemory, readMemory, listMemories, deleteMemoryAsync, memoryRevision, memorySaveTool } = await import("../src/memory.js");
+const { saveConfig } = await import("../src/config.js");
 const { saveSession, saveRecovery, listSessions, loadSession, makeSessionId } = await import("../src/sessions.js");
 const { searchSessions, readSessionExcerpt } = await import("../src/learning/session-index.js");
 const { readUserSkills, readBuiltInSkills } = await import("../src/extensions.js");
 const { recordSkillUse, saveSkillText, readSkillFile } = await import("../src/learning/skill-store.js");
-const { queueSuggestion, takeReflectionSlot, markCurated, lastCurated } = await import("../src/learning/state.js");
+const { queueSuggestion, listSuggestions, takeReflectionSlot, markCurated, lastCurated } = await import("../src/learning/state.js");
 const { createLearner } = await import("../src/learning/learner.js");
 const { learnedNotice } = await import("../src/desktop/ui.js");
 const { forBot, memoriesView, relatedMemories, skillsView, desktopFolder, saveMemoryFromDesktop, undoLearnedMemoryFromDesktop } =
@@ -244,6 +245,82 @@ test("recall ranks and opens only this bot's sessions, scheduled tasks and recov
   assert.equal(listSessions().find(entry => entry.id === scheduled.id).scheduledBot, a.id);
   assert.equal(listSessions().find(entry => entry.id === main.id).scheduledBot, null);
   assert.throws(() => saveSession(transcript("Invalid"), { scheduledJob: job.id, scheduledBot: "../" }), /scheduled bot/);
+});
+
+for (const [before, after, expected] of [
+  ["suggest", "auto", "memory_suggested"], ["auto", "suggest", "memory_suggested"],
+  ["auto", "off", "memory_unchanged"], ["off", "auto", "memory_unchanged"], ["auto", "auto", "memory_created"],
+]) {
+  test(`a chat memory follows ${before} to ${after} even when the model calls its guess explicit (#1346)`, async () => {
+    saveConfig({ LEARNING: before });
+    const profile = bot("Dispatch");
+    const preference = { ...memory("List completed deliveries last."), type: "preference", project: "deliveries", provenance: "user-explicit" };
+    const results = [];
+    const agent = fixture.quitAfter(createAgent(approvingUi(), { processHooks: false, loadCustomTools: async () => [],
+      executeLlmCall: async messages => {
+        const result = messages.findLast(message => message.role === "tool");
+        if (result) { results.push(JSON.parse(result.content)); return done(); }
+        saveConfig({ LEARNING: after });
+        return call("memory_save", preference);
+      } }));
+    await agent.start();
+    agent.featureAction("bindBotChat", profile.id);
+    await agent.submit("Check the delivery report.");
+    await agent.quit();
+    assert.equal(results[0]?.action, expected, JSON.stringify(results));
+    assert.equal(readMemory("digest"), null);
+    assert.deepEqual(listSuggestions(), []);
+    const view = forBot(learning.learningView)(profile.id);
+    assert.equal(view.suggestions.length, expected === "memory_suggested" ? 1 : 0);
+    assert.deepEqual(view.memorySuggestions, view.suggestions);
+    if (expected === "memory_suggested") {
+      const [suggestion] = view.suggestions;
+      assert.equal(forBot(readMemory)(profile.id, "digest"), null);
+      assert.equal(suggestion.project, "deliveries");
+      assert.equal(suggestion.preview, preference.content);
+      assert.deepEqual(bots.pendingChat(profile.id), []);
+      saveConfig({ LEARNING: "off" });
+      forBot(learning.suggestionFromDesktop)(profile.id, suggestion.id, "approve");
+    }
+    const saved = forBot(readMemory)(profile.id, "digest");
+    if (expected === "memory_unchanged") return assert.equal(saved, null);
+    assert.equal(saved.provenance, "inferred");
+    assert.equal(saved.project, "deliveries");
+    assert.equal(saved.content, preference.content);
+  });
+}
+
+test("one review list has only this specialist's lessons and preserves application and project limits", () => {
+  const profile = bot("Dispatch"), other = bot("Sales");
+  const original = { ...memory("List deliveries by time."), project: "delivery", application: "calendar" };
+  withBotKnowledge(profile.id, () => {
+    saveMemory(original);
+    const proposed = { ...memory("List deliveries by route.", "new-order"), replaces: original.name };
+    const context = { inference: () => "suggest" };
+    assert.ok(memorySaveTool({ ...proposed, project: "invoices" }, context).error);
+    assert.deepEqual(listSuggestions(), []);
+    assert.equal(memorySaveTool(proposed, context).action, "memory_suggested");
+    bots.inferNotebook(profile.id, "Use the order form.", 0, context.inference);
+    queueSuggestion({ kind: "skill", mode: "create", skill: { name: "schedule-digest", description: "Check deliveries.", steps: "Open the calendar." } });
+    const { suggestions, memorySuggestions } = learning.learningView();
+    assert.deepEqual(suggestions.map(item => item.kind), ["memory", "notebook", "skill"]);
+    const [item] = memorySuggestions;
+    assert.deepEqual(item, suggestions[0]);
+    assert.deepEqual([item.project, item.application], ["delivery", "calendar"]);
+    assert.equal(item.previous.content, original.content);
+    learning.suggestionFromDesktop(item.id, "approve", null, item.revision);
+    const replacement = readMemory(proposed.name);
+    assert.equal(replacement.project, original.project);
+    assert.equal(replacement.application, original.application);
+    assert.equal(replacement.replaces, original.name);
+    assert.equal(learning.learningView().suggestions.length, 2);
+    saveMemory({ ...memory("Always ask.", "manual"), provenance: "user-explicit" });
+    assert.match(memorySaveTool({ ...memory("Never ask.", "manual"), provenance: "user-explicit" }, context).error, /explicit/);
+    assert.equal(readMemory("manual").content, "Always ask.");
+    assert.equal(listSuggestions().length, 2);
+  });
+  assert.deepEqual(forBot(learning.learningView)(other.id).suggestions, []);
+  assert.deepEqual(learning.learningView().suggestions, []);
 });
 
 test("concurrent chats refresh skills after binding and dispatch memory tools under their own owner", async () => {

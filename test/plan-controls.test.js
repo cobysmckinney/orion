@@ -50,8 +50,8 @@ function bindWithPreference(agent) {
   return () => {
     assert.deepEqual(pendingChat(bot.id), queue);
     const prompt = botRunPrompt(bot);
-    assert.match(prompt, /Keep totals in dollars/);
-    assert.doesNotMatch(prompt, /Work through the plan|pause before step|Run the checks|Preserve this instruction/);
+    // Only a review of the queue can change what runs are given (#1346).
+    assert.doesNotMatch(prompt, /Keep totals in dollars|Work through the plan|pause before step|Run the checks|Preserve this instruction/);
   };
 }
 

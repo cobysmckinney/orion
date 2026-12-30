@@ -140,6 +140,21 @@ test("issued roles survive count updates but not a new agreement with the same w
   assert.equal(refresh()(b), "");
 });
 
+test("the team cannot gain learning permission during the task or between speakers (#1346)", async t => {
+  const f = fixture(t);
+  f.offer({ initialMode: "off" });
+  assert.equal(await f.flush(), undefined);
+  assert.deepEqual(teamworkView().pairs, []);
+  f.offer({}, index => {
+    saveConfig({ LEARNING: index ? "auto" : "suggest" });
+    return replies[index];
+  });
+  assert.equal(await f.flush(), "saved");
+  const [pending] = teamworkView().pairs;
+  assert.ok(pending.suggested);
+  assert.equal(pending.agreed, null);
+});
+
 test("Suggest requires an explicit choice, preserves the old roles and refuses stale actions", async t => {
   saveConfig({ LEARNING: "suggest" });
   const f = fixture(t);

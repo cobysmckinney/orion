@@ -181,7 +181,7 @@ test("a follow-up is an editable local draft until saved. Its read-only scope su
     createAgent: (ui, options) => createAgent(ui, { ...options, executeLlmCall: provider.api }),
   });
   assert.equal(result.outcome, "Partial");
-  assert.match(JSON.stringify(provider.sent[0].messages), /Leave the notebook unchanged/);
+  assert.match(JSON.stringify(provider.sent[0].messages), /Leave the notebook and memory unchanged/);
   assert.match(JSON.stringify(provider.sent.at(-1).messages), /read-only/);
   assert.equal(readFileSync(file, "utf8"), "preserved");
   assert.doesNotMatch(result.reply, /Mail unconfigured|Calendar unconfigured/);

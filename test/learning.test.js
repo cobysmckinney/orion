@@ -274,16 +274,51 @@ test("auto mode creates a learned skill with front matter, updates it with versi
   assert.equal(existsSync(join(HISTORY_DIR, "map-network-drive", "1.md")), true);
 });
 
-test("update_skill patches a hand-written personal skill and keeps the original in history", () => {
+test("a hand-written personal skill needs review even in Auto, with the original kept for Undo", () => {
   writeFileSync(join(SKILLS_DIR, "vpn-reset.md"), "# VPN reset\n\nReset the VPN client.\n\n1. Restart the service.\n");
-  const result = applyProposal({ action: "update_skill", skill: skill({ name: "vpn-reset", description: "Reset the VPN client and its adapter.", steps: "1. Restart the service.\n2. Reset the adapter." }), patch_reason: "adapter step was missing" },
-    { mode: "auto", skills: readUserSkills() });
+  const pending = applyProposal({ action: "update_skill", skill: skill({ name: "vpn-reset", description: "Reset the VPN client and its adapter.", steps: "1. Restart the service.\n2. Reset the adapter." }), patch_reason: "adapter step was missing" },
+    { mode: "auto", skills: readUserSkills(), seenSkills: ["vpn-reset"] });
+  assert.equal(pending.status, "queued");
+  assert.equal(readSkillFile("vpn-reset").meta, null);
+  const result = approveSuggestion(pending.suggestionId);
   assert.equal(result.action, "updated");
   assert.equal(result.version, 2);
   assert.equal(readSkillFile("vpn-reset").meta.origin, "personal");
   assert.equal(readFileSync(join(HISTORY_DIR, "vpn-reset", "1.md"), "utf8"), "# VPN reset\n\nReset the VPN client.\n\n1. Restart the service.\n");
   assert.equal(undoSkillChange("vpn-reset").version, 1);
   assert.equal(readFileSync(join(SKILLS_DIR, "vpn-reset.md"), "utf8"), "# VPN reset\n\nReset the VPN client.\n\n1. Restart the service.\n");
+});
+
+test("an authored workflow stays review-only even when a reflection read the whole skill (#1346)", async () => {
+  const { saveSkillTool } = await import("../src/tools.js");
+  const name = "check-invoice";
+  const content = "# Invoice\n\nCheck the invoice.\n\n1. Review the totals.\n";
+  const result = saveSkillTool({ name, content }, { authorizedSkillName: name, conversationId: "conv-1" });
+  assert.equal(result.action, "skill_saved");
+  const update = () => applyProposal({ action: "update_skill", skill: skill({ name, description: "Check the invoice.", steps: "Compare totals with the purchase order." }) },
+    { mode: "auto", skills: readUserSkills(), seenSkills: [name], sessionId: "conv-2" });
+  const pending = update();
+  assert.equal(pending.status, "queued");
+  assert.equal(readSkillFile(name).body, content);
+  assert.equal(readSkillFile(name).meta.learned_from, "conv-1");
+  assert.equal(approveSuggestion(pending.suggestionId).version, 2);
+  assert.equal(readSkillFile(name).meta.authored, true);
+  assert.equal(undoSkillChange(name, 2).version, 1);
+  assert.equal(readSkillFile(name).body, content);
+  assert.equal(readSkillFile(name).meta.authored, true);
+  assert.equal(readSkillFile(name).meta.learned_from, "conv-1");
+  // Removing a protection after the reviewer started does not grant
+  // permission retroactively, even if body, version and description match.
+  const skills = readUserSkills();
+  const old = readSkillFile(name);
+  writeFileSync(old.path, old.raw.replace(/^authored: true\r?\n/m, ""));
+  assert.equal(readSkillFile(name).meta.authored, undefined);
+  const delayed = applyProposal({ action: "update_skill", skill: skill({ name }) },
+    { mode: "auto", skills, seenSkills: [name] });
+  assert.equal(delayed.status, "queued");
+  assert.equal(readSkillFile(name).meta.version, 1);
+  writeFileSync(old.path, old.raw);
+  assert.equal(update().status, "queued");
 });
 
 test("a reflection that never read a skill cannot rewrite it: the update is queued for review", () => {
@@ -830,6 +865,46 @@ test("a review started in suggest mode cannot promote itself to an automatic sav
   assert.deepEqual(listSuggestions().map(item => item.memory.name), [meetingDay.name]);
 });
 
+test("a scheduled reflection rechecks the switch and cannot retain a job marker or bypass an administrator (#1346)", async () => {
+  const { parseMachinePolicy } = await import("../src/machine-policy.js");
+  for (const scenario of ["disabled", "off", "progress", "blocked", "review"]) {
+    const config = { minToolCalls: 1, mode: "auto", dailyLimit: 10, scheduled: true, curateWeekly: false };
+    const learner = createLearner({ readConfig: () => config });
+    const policy = parseMachinePolicy({ version: 1, ...(scenario === "blocked" && { disabledTools: ["memory_save"] }),
+      ...(scenario === "review" && { requireApproval: ["memory_save"] }) });
+    const result = learner.onRequestFinished({ kind: "turn", outcome: "Finished", headless: true, policy,
+      scheduledAtStart: true, info: { toolLog: [call("read_file")] }, callModel: async () => {
+        if (scenario === "disabled") config.scheduled = false;
+        if (scenario === "off") config.mode = "off";
+        const memory = scenario === "progress" ? { ...meetingDay, content: "- Marker: job-three" } : meetingDay;
+        return { text: JSON.stringify({ action: "save_memory", memory }) };
+      } });
+    assert.equal(result.started, true, scenario);
+    await learner.idle();
+    assert.equal(readMemory(meetingDay.name), null, scenario);
+    assert.equal(listSuggestions().length, scenario === "review" ? 1 : 0, scenario);
+  }
+});
+
+test("an inferred update preserves both scope limits and refuses an explicit record (#1346)", () => {
+  const original = { ...meetingDay, project: "orders", application: "calendar" };
+  saveMemory(original);
+  const proposal = reschedule("new-day");
+  const denied = applyProposal({ ...proposal, memory: { ...proposal.memory, project: "sales" } }, { mode: "suggest" });
+  assert.deepEqual(denied.reasons, ["memory_scope"]);
+  assert.deepEqual(applyProposal(proposal, { mode: "off" }).reasons, ["off"]);
+  assert.equal(listSuggestions().length, 0);
+  const queued = applyProposal(proposal, { mode: "suggest" });
+  assert.equal(approveSuggestion(queued.suggestionId).status, "applied");
+  const replacement = readMemory("new-day");
+  assert.equal(replacement.project, original.project);
+  assert.equal(replacement.application, original.application);
+  saveMemory({ ...original, name: "chosen", provenance: "user-explicit" });
+  const refused = applyProposal({ ...proposal, memory: { ...proposal.memory, name: "other", replaces: "chosen" } }, { mode: "suggest" });
+  assert.deepEqual(refused.reasons, ["memory_refused"]);
+  assert.deepEqual(listSuggestions(), []);
+});
+
 test("Undo keeps a learned memory edited by hand without a new timestamp", async () => {
   const { rememberLearnedMemory, undoLearnedMemory, undoLearnedMemoryAsync } = await import("../src/learning/memory-undo.js");
   const saved = saveMemory({ name: "office-floor", description: "Office floor", content: "Floor 3" });
@@ -923,11 +998,11 @@ test("the Memory page's data shows provenance, scope, replacements and the conve
   await assert.rejects(() => undoLearnedMemoryFromDesktop("lives-in-lyon", Date.parse(view["lives-in-lyon"].updated)), /changed after Gizmo saved it/);
   assert.equal((await undoLearnedMemoryFromDesktop("finance-rules", learned.version)).name, "finance-rules");
 
-  // Suggest mode: a proposed memory is listed for the Memory page, not among the skill suggestions.
+  // Memory is a filtered view of the same review list on Skills.
   const queued = applyProposal({ action: "save_memory", memory: { name: "prefers-tea", description: "Prefers tea", type: "preference", content: "Green tea, no sugar." } }, { mode: "suggest", sessionId: conversationId });
   assert.match(queued.text, /^Gizmo suggests remembering: Prefers tea\. Review it on the Memory page\.$/);
   applyProposal({ action: "create_skill", skill: skill() }, { mode: "suggest", skills: [] });
-  assert.deepEqual(learningView().suggestions.map((item) => item.kind), ["skill"]);
+  assert.deepEqual(learningView().suggestions.map((item) => item.kind), ["memory", "skill"]);
   assert.deepEqual(learningView().memorySuggestions.map((item) => [item.id, item.name, item.title, item.preview]), [[queued.suggestionId, "prefers-tea", "Prefers tea", "Green tea, no sugar."]]);
   assert.deepEqual(suggestionFromDesktop(queued.suggestionId, "approve").memorySuggestions, []);
   const approved = memoriesView().find((memory) => memory.name === "prefers-tea");
@@ -2740,15 +2815,15 @@ test("personal skills matching the message are hinted in the turn notes with the
   await agent.quit();
 });
 
-test("the memory nudge appears in the turn context only after N turns without memory_save", async () => {
-  config("LEARNING_NUDGE_EVERY=2\nLEARNING=suggest\n");
+for (const mode of ["auto", "suggest", "off"]) test(`the memory nudge after N turns without memory_save respects ${mode}`, async () => {
+  config(`LEARNING_NUDGE_EVERY=2\nLEARNING=${mode}\n`);
   const contexts = [];
   const api = async (messages) => { contexts.push(JSON.stringify(messages)); return final("ok"); };
   const agent = createAgent(mockUi(), { executeLlmCall: api, loadCustomTools: async () => [] });
   await agent.start();
   for (const text of ["one", "two", "three", "four"]) await agent.submit(text);
   const nudged = contexts.map((text) => text.includes("save them with memory_save"));
-  assert.deepEqual(nudged, [false, false, true, false]);
+  assert.deepEqual(nudged, [false, false, mode === "auto", false]);
   await agent.quit();
 });
 

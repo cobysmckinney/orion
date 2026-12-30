@@ -27,7 +27,7 @@ function settings(mode = "auto", tools = "native") {
 const direction = "Actually, always exclude cancelled orders from these reports.";
 const skill = (name, source = "") => saveSkillText({ name, source, description: "Report totals", body: "# Report\n\nCheck all totals.\n" });
 
-async function fixture({ mode, tools, api, deps, setPlan, confirmTool = async () => true } = {}) {
+async function fixture({ mode, tools, api, deps, readPolicy, setPlan, confirmTool = async () => true } = {}) {
   settings(mode, tools);
   const changed = [];
   const ui = recordingUi({ reviewCorrections: true, replyChanged: receipt => changed.push(receipt), confirmTool, ...(setPlan && { setPlan }) });
@@ -35,11 +35,20 @@ async function fixture({ mode, tools, api, deps, setPlan, confirmTool = async ()
   await agent.start();
   const chats = { activeChatId: "chat", get: () => ({ agent }) };
   const handlers = {};
-  installReplyHandlers({ handle: (channel, fn) => { handlers[channel] = fn; }, chats });
+  installReplyHandlers({ handle: (channel, fn) => { handlers[channel] = fn; }, chats, readPolicy });
   const last = () => agent.sessionSnapshot().replyRecords.at(-1);
   const call = (method, ...args) => handlers["chats:" + method]("chat", last().id, ...args);
   return { agent, last, changed, chats, call, send: async text => { await agent.submit(text); await learningIdle(); return last(); } };
 }
+
+test("a deliberate correction cannot override a machine restriction on saving preferences (#1346)", async () => {
+  const { send, call } = await fixture({ mode: "suggest", readPolicy: () => ({ disabledTools: ["memory_save"] }) });
+  await send("Summarize deliveries.");
+  await send(direction);
+  const text = call("correction").text;
+  await assert.rejects(call("decide-correction", "memory", { text }), /administrator/);
+  assert.deepEqual(listMemories(), []);
+});
 
 test("after a tool-free answer the proposal is editable, with explicit provenance, no duplicate execution and guarded undo", async () => {
   const { agent, send, last, call, changed } = await fixture({ mode: "suggest" });

@@ -18,6 +18,9 @@ import { encodeMemory, queryWords, semanticCandidates, semanticMatches } from ".
 import { oneLine, holdsControlCharacters } from "./plain-text.js";
 import { toolDefinition, param } from "./features/tool-definition.js";
 import { containsSecret, redactText, REDACTED } from "./learning/redact.js";
+import { queueSuggestion } from "./learning/state.js";
+import { addsTaskProgress } from "./task-notes.js";
+import { checkMemorySafety, safetyReasonText } from "./learning/safety.js";
 
 export const MEMORY_TYPES = ["user", "preference", "project", "reference", "fact"];
 const NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -290,6 +293,10 @@ export async function saveMemoryAsync(fields, options) {
 const SAVE_FAILED = 'Memory storage failed; no replacement committed.';
 const DELETE_FAILED = 'Memory storage failed; nothing was deleted.';
 
+function checkProvenance(provenance) {
+  if (provenance !== undefined && !['user-explicit', 'inferred'].includes(provenance)) throw new Error('Invalid memory provenance; verified observation cannot be declared by a model.');
+}
+
 // The proposed memory and the check to run under the file lock.
 function memoryToSave({ name, description, type = "fact", content, provenance, project, application, observed_at, valid_through, replaces, ...unsupported },
     { learnedFrom, expectedRevision, reviewedRevision, checkBeforeSave, keepPrevious = false, clearValidThrough = false } = {}) {
@@ -308,7 +315,7 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
   if (existing && (holdsSecret(existing.content) || holdsSecret(existing.description)) &&
       (keepPrevious || content.includes(REDACTED) || description.includes(REDACTED)))
     throw new Error(`${name} holds text that looks like a credential, which Gizmo hides from the model. The user can edit or forget it on the Memory page.`);
-  if (provenance !== undefined && !['user-explicit', 'inferred'].includes(provenance)) throw new Error('Invalid memory provenance; verified observation cannot be declared by a model.');
+  checkProvenance(provenance);
   scope(project); scope(application); observedDate(observed_at);
   if (valid_through !== undefined && !validMemoryDate(valid_through)) throw new Error("Choose a real date for Valid through (YYYY-MM-DD).");
   if (learnedFrom !== undefined && (typeof learnedFrom !== 'string' || !CONVERSATION_PATTERN.test(learnedFrom))) throw new Error('Invalid conversation id.');
@@ -638,9 +645,8 @@ export function memoryIndexText(memories = listMemories(), context = {}) {
 
 function indexText(memories, scopes) {
   const scoped = scopeSummaryLines(scopes);
-  if (!memories.length && !scoped.length) {
-    return "No saved memories yet. Save durable facts about the user with memory_save when you learn them.";
-  }
+  // The cached index can outlive a change of learning mode.
+  if (!memories.length && !scoped.length) return "No saved memories yet.";
   const lines = [];
   let used = 0, omitted = 0;
   for (const memory of [...memories].sort((a, b) => b.updated.localeCompare(a.updated))) {
@@ -752,16 +758,64 @@ function memoryApprovalDetail(args) {
   } };
 }
 
-export function memorySaveTool(args = {}) {
+// Inferences from a normal tool call must not bypass the review list or
+// declare themselves explicit. Validate the exact same fields before a
+// proposal as before a save, including scope, provenance and replacement.
+function inferredMemory(args, mode, sessionId) {
+  const skipped = () => ({ action: "memory_unchanged", note: "Learning is off. Nothing was saved." });
+  if (mode() === "off") return skipped();
+  const safety = checkMemorySafety(args);
+  if (!safety.ok) throw new Error(`Cannot remember this because ${safetyReasonText(safety.reasons)}.`);
+  checkProvenance(args.provenance);
+  const memory = { ...args, provenance: "inferred" };
+  const original = readMemory(args.replaces ?? args.name);
+  if (original) {
+    for (const field of ["project", "application"]) {
+      if (memory[field] !== undefined && memory[field] !== original[field]) throw staleMemory();
+      if (original[field]) memory[field] = original[field];
+    }
+  }
+  const reviewedRevision = original ? memoryRevision(original) : null;
+  const options = { reviewedRevision, learnedFrom: sessionId || undefined, keepPrevious: true };
+  memoryToSave(memory, options);
+  // Do not hand out a deletion receipt for a replacement. Review the
+  // complete pair first and let the ordinary approval keep a restore copy.
+  if (!original && mode() === "auto") {
+    try {
+      const saved = saveMemory(memory, { ...options, checkBeforeSave() {
+        if (mode() !== "auto") throw staleMemory();
+      } });
+      return memoryResult(saved);
+    } catch (error) { if (mode() === "auto") throw error; }
+  }
+  if (mode() === "off") return skipped();
+  const proposed = { ...memory };
+  delete proposed.provenance;
+  if (original) proposed.replaces = original.name;
+  const { status } = queueSuggestion({ kind: "memory", memory: proposed, sessionId, expectedMemoryRevision: reviewedRevision ?? undefined },
+    { when: () => mode() !== "off" });
+  if (status === "outdated") return skipped();
+  if (status === "deferred") throw new Error("The learning review list is full. No memory was saved.");
+  return { action: "memory_suggested", name: memory.name, note: "Queued for review in Skills. The memory has not been saved." };
+}
+
+function memoryResult(saved) {
+  const result = { action: saved.created ? "memory_created" : "memory_updated", name: saved.name,
+    ...(saved.valid_through && { valid_through: saved.valid_through }) };
+  if (saved.created) creations.set(result, saved);
+  return result;
+}
+
+export function memorySaveTool(args = {}, { inference, conversationId, scheduled } = {}) {
   try {
     const reviewed = memoryReviews.get(args);
     memoryReviews.delete(args);
     if (reviewed && reviewed.owner !== botKnowledge().id) throw staleMemory();
-    const saved = saveMemory(args, reviewed?.check);
-    const result = { action: saved.created ? "memory_created" : "memory_updated", name: saved.name,
-      ...(saved.valid_through && { valid_through: saved.valid_through }) };
-    if (saved.created) creations.set(result, saved);
-    return result;
+    if (scheduled && addsTaskProgress(args.content)) {
+      return { action: "memory_unchanged", note: "Put progress for this job in task_notes. No memory was saved." };
+    }
+    if (inference) return inferredMemory(args, inference, conversationId);
+    return memoryResult(saveMemory(args, reviewed?.check));
   } catch (error) { return { error: error.message }; }
 }
 

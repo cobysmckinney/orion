@@ -1,6 +1,7 @@
 import React, { memo, useContext, useState } from 'react';
 import { MAIN_BOT } from './bot-appearance.js';
 import { Markdown } from './Markdown.jsx';
+import { SuggestedMemory } from './MemoryPage.jsx';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
 import { DirectoryPicker } from './DirectoryPicker.jsx';
@@ -112,7 +113,8 @@ function Suggestion({ item, onDecide, onError }) {
   // the user is correcting the suggested procedure.
   const [editing, setEditing] = useState(null);
   const changes = item.inputs ? null : suggestionChanges(item);
-  const { run: decide, saving } = useSubmission(decision => onDecide(item, decision), onError);
+  const { run: decide, saving } = useSubmission((decision, validThrough) => onDecide(item, decision, null, validThrough), onError);
+  if (item.kind === 'memory') return <SuggestedMemory item={item} pending={saving} onDecide={(_, decision, _revision, validThrough) => decide(decision, validThrough)} />;
   return <ExpandableRow
     title={<><span>{item.name}</span><span className="tag tag-brass">{item.kind === 'skill' ? (item.mode === 'update' ? 'Update' : 'New skill') : item.kind}</span></>}
     sub={<>
@@ -124,7 +126,10 @@ function Suggestion({ item, onDecide, onError }) {
         note="Your text is saved instead of the suggested one."
         onSave={text => onDecide(editing, 'approve', text)} onCancel={() => setEditing(null)} />
       : <>
-        {item.stale && <p className="form-error">This suggestion is out of date. Reject it and run /skills curate again to compare the current skills.</p>}
+        {item.stale && <p className="form-error">{item.kind === 'notebook'
+          ? 'This notebook has changed. Reject this suggestion to keep the latest notes.'
+          : item.kind === 'skill' ? 'This skill has changed. Reject the suggestion to keep the latest version.'
+          : 'This suggestion is out of date. Reject it and run /skills curate again to compare the current skills.'}</p>}
         <div className="row-actions">
           {!item.stale && <Button variant="primary" small disabled={saving} aria-label={`Approve ${item.title}`} onClick={() => decide('approve')}>Approve</Button>}
           {item.editable && !item.stale && <Button small disabled={saving} onClick={() => setEditing(item)}>Edit, then approve</Button>}
@@ -134,7 +139,7 @@ function Suggestion({ item, onDecide, onError }) {
     {!editing && item.inputs && <CurationDetails item={item} />}
     {!editing && changes?.text && (changes.isDiff
       ? <>
-        <p className="page-note">Against the current skill: {changes.added} added, {changes.removed} removed.</p>
+        <p className="page-note">Compared with the current {item.kind === 'notebook' ? 'notebook' : 'skill'} · {changes.added} added, {changes.removed} removed.</p>
         <LineDiff diff={changes.text} label={`Changes suggested for ${item.name}`} />
       </>
       : <pre className="skill-diff">{changes.text}</pre>)}
@@ -152,17 +157,16 @@ function LearningMode({ mode }) {
 // Learning's suggestions waiting for a decision, and the archived skills.
 function Learning({ botId, view, onChanged, onError }) {
   // Resolves when the decision was applied; the caller shows a refusal.
-  const decide = async (item, decision, text = null) => {
-    const result = await api.learning.decide(botId, item.id, decision, text, item.revision);
+  const decide = async (item, decision, text = null, validThrough) => {
+    const result = await api.learning.decide(botId, item.id, decision, text, item.revision, validThrough);
     onChanged();
     if (result.warning) onError(new Error(result.warning));
   };
   const unarchive = name => api.learning.unarchive(botId, name).then(onChanged).catch(onError);
-  const suggestions = view.suggestions.filter(item => item.kind !== 'notebook');
-  if (!suggestions.length && !view.archived.length) return null;
+  if (!view.suggestions.length && !view.archived.length) return null;
   return <>
-    <h2 className="section-title">Learning</h2>
-    {suggestions.length > 0 && <div className="rows">{suggestions.map(item => <Suggestion key={item.id} item={item} onDecide={decide} onError={onError} />)}</div>}
+    <h2 className="section-title">Learning{view.suggestions.length ? ` · ${view.suggestions.length} to review` : ''}</h2>
+    {view.suggestions.length > 0 && <div className="rows">{view.suggestions.map(item => <Suggestion key={item.id} item={item} onDecide={decide} onError={onError} />)}</div>}
     {view.archived.length > 0 && <details className="archived-skills subtext">
       <summary>Archived skills ({view.archived.length})</summary>
       <div className="rows">{view.archived.map(item => <div className="rule-row hstack" key={item.name}>

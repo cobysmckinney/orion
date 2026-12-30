@@ -5,9 +5,9 @@
 // any other change. Built-in skills are never changed.
 import { readBundledSkills } from "../extensions.js";
 import { checkSkillText, safetyReasonText } from "./safety.js";
-import { readSkillFile, skillRevision, saveLearnedSkill, SKILL_FILE_NAME } from "./skill-store.js";
+import { readSkillFile, skillRevision, saveLearnedSkill, SKILL_FILE_NAME, canAutoUpdateSkill } from "./skill-store.js";
 import { bodyDescription, lineDiff, renderSkillBody } from "./skill-file.js";
-import { listSuggestions } from "./state.js";
+import { listSuggestions, queueSuggestion, checkSuggestionPolicy } from "./state.js";
 import { applyMerge, reviewedTarget, removeApplied } from "./apply.js";
 
 // An edit that may not be saved. reasons are short codes (safety.js, or
@@ -56,14 +56,32 @@ export function planSkillEdit({ name, text, version = null, revision }) {
 
 // Saves a correction as the skill's next version.
 // Returns { action: "updated", name, version, previousVersion }.
-export function editSkill({ name, text, version = null, revision, sessionId = "", requireNoSource = false }) {
+export function editSkill({ name, text, version = null, revision, sessionId = "", requireNoSource = false, inference }) {
+  const skipped = { action: "skill_unchanged", name, note: "Learning is off. Nothing was saved." };
+  if (inference?.() === "off") return skipped;
   const plan = planSkillEdit({ name, text, version, revision });
+  // A model-initiated edit is allowed to update only a complete learned
+  // procedure it actually read. Preserve the exact Markdown for review.
+  const automatic = file => !inference || (inference() === "auto" && revision === plan.revision && canAutoUpdateSkill(file));
+  function suggest() {
+    const { status } = queueSuggestion({ kind: "skill", mode: "update", markdown: true, expectedSkillRevision: plan.revision,
+      skill: { name, description: plan.description, steps: plan.text }, sessionId },
+    { when: () => inference() !== "off" });
+    if (status === "outdated") return skipped;
+    if (status === "deferred") throw new SkillEditError("The learning review list is full. Nothing was saved.", ["queue_full"]);
+    return { action: "skill_suggested", name, note: "Queued for review in Skills. The skill is unchanged." };
+  }
+  if (inference && !automatic(readSkillFile(name))) return suggest();
   try {
-    return saveLearnedSkill({ skill: { name, description: plan.description }, text: plan.text, sessionId, mode: "update",
+    return saveLearnedSkill({ skill: { name, description: plan.description }, text: plan.text, sessionId, mode: "update", authored: !inference,
+      checkBeforeSave(file) {
+        if (!automatic(file)) throw Object.assign(new Error("Learning permission changed."), { code: "EREVIEW" });
+      },
       // A skill can acquire a source after the initial permission check.
       // A silent tool update must still find an unprotected skill under lock.
       expected: { version: plan.version, revision: plan.revision, ...(requireNoSource && { source: "" }) } });
   } catch (error) {
+    if (error.code === "EREVIEW") return suggest();
     if (error.code === "ESTALESKILL") throw new SkillEditError(error.message, ["stale"]);
     throw error;
   }
@@ -76,7 +94,7 @@ export function suggestionProposal(suggestion) {
   const merge = suggestion?.kind === "merge";
   const name = merge ? suggestion.into : suggestion?.kind === "skill" ? suggestion.skill?.name : null;
   if (typeof name !== "string" || !SKILL_FILE_NAME.test(name) || !suggestion.skill) return null;
-  const text = renderSkillBody({ ...suggestion.skill, name });
+  const text = !merge && suggestion.markdown ? suggestion.skill.steps : renderSkillBody({ ...suggestion.skill, name });
   const current = readSkillFile(name);
   return { name, text, current: current ? unixLines(current.body) : null, revision: current ? skillRevision(current) : undefined,
     diff: current ? lineDiff(unixLines(current.body), text) : "" };
@@ -86,9 +104,10 @@ export function suggestionProposal(suggestion) {
 // the text as the user edited it. It leaves the queue only once it is applied,
 // like a plain approval: a refused edit can be corrected and approved again,
 // and a save that fails can be tried again.
-export function approveEditedSuggestion(id, text, revision) {
+export function approveEditedSuggestion(id, text, revision, policy) {
   const suggestion = listSuggestions().find((item) => item.id === id);
   if (!suggestion) throw new Error("That suggestion is no longer pending.");
+  checkSuggestionPolicy(suggestion, policy);
   const proposal = suggestionProposal(suggestion);
   if (!proposal) throw new SkillEditError("Only a suggested skill can be edited before it is approved.", ["not_editable"]);
   const { name } = proposal;
@@ -109,7 +128,7 @@ export function approveEditedSuggestion(id, text, revision) {
     removeApplied(id);
     return result;
   }
-  const saved = saveLearnedSkill({ skill, text: body, sessionId: suggestion.sessionId ?? "", mode: target.mode, expected: target.expected });
+  const saved = saveLearnedSkill({ skill, text: body, sessionId: suggestion.sessionId ?? "", mode: target.mode, expected: target.expected, authored: true });
   removeApplied(id);
   return { status: "applied", kind: suggestion.kind, ...saved };
 }

@@ -46,6 +46,24 @@ function beforeNextSave(t, change) {
   t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
 }
 
+for (const change of ["off", "suggest"]) {
+  test(`an inferred skill edit checks ${change} under lock before writing history (#1346)`, async t => {
+    const { applyProposal } = await import("../src/learning/apply.js");
+    const { readUserSkills } = await import("../src/extensions.js");
+    create("1. original");
+    let mode = "auto";
+    beforeNextSave(t, () => { mode = change; });
+    const result = applyProposal({ action: "update_skill", skill: skill("1. new procedure") }, {
+      mode, readMode: () => mode, skills: readUserSkills(), seenSkills: ["demo"],
+    });
+    assert.equal(result.status, change === "off" ? "skipped" : "queued");
+    assert.equal(readSkillFile("demo").meta.version, 1);
+    assert.match(readSkillFile("demo").body, /original/);
+    assert.deepEqual(historyVersions("demo"), []);
+    assert.equal(learningView().suggestions.length, change === "off" ? 0 : 1);
+  });
+}
+
 test("two overlapping skill saves keep both texts and allocate distinct versions", (t) => {
   create("1. original");
   beforeNextSave(t, () => update("1. from the other window"));

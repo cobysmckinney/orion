@@ -16,6 +16,11 @@ const { fingerprint, observeTask } = await import("../src/task-observations.js")
 const { figma, monday } = await import("../src/apps/services-projects.js");
 const { listRuns } = await import("../src/run-records.js");
 const { createAgent } = await import("../src/agent.js");
+const { createBot, updateBot, readNotebook, writeNotebook, botRunPrompt } = await import("../src/bots.js");
+const { withBotKnowledge } = await import("../src/bot-knowledge.js");
+const { listSuggestions } = await import("../src/learning/state.js");
+const { listMemories } = await import("../src/memory.js");
+const { saveConfig } = await import("../src/config.js");
 const { finishReply } = await import("../src/api.js");
 const { final, recordingProvider } = await import("./helpers/model-replies.js");
 const data = await import("../src/desktop/data.js");
@@ -60,6 +65,87 @@ function simulate(job, { steps = [file()], reply = "Checked deliveries.", outcom
     notify: notifications && (async value => { notifications.push(value); }),
   });
 }
+
+for (const [before, after, expected] of [
+  ["suggest", "auto", "notebook_suggested"], ["auto", "suggest", "notebook_suggested"],
+  ["auto", "off", "notebook_unchanged"], ["off", "auto", "notebook_unchanged"], ["auto", "auto", "notebook_saved"],
+]) {
+  test(`a scheduled preference follows ${before} to ${after} without moving progress into a notebook (#1346)`, async () => {
+    saveConfig({ LEARNING: before });
+    const bot = createBot({ name: "Dispatch", mission: "Review deliveries.", schedule: "every 4h" });
+    const job = create({ botId: bot.id });
+    writeFileSync(join(workspace, "deliveries.txt"), "Verified once.");
+    const lesson = "List completed deliveries last.";
+    const marker = "Marker: delivery-34";
+    const run = recordingProvider(read(), note(marker), step("bot_notebook", { id: bot.id, notebook: "- " + marker }),
+      step("bot_notebook", { id: bot.id, notebook: lesson }), final("Checked the delivery list."));
+    const result = await realRun(job, async (...args) => {
+      if (!run.sent.length) saveConfig({ LEARNING: after });
+      return run.api(...args);
+    });
+    assert.equal(result.outcome, "Finished", JSON.stringify(result));
+    const replies = run.sent.at(-1).messages.filter(item => item.role === "tool").map(item => JSON.parse(item.content));
+    assert.match(replies.at(-2).note, /task_notes/);
+    assert.equal(replies.at(-1).action, expected);
+    assert.deepEqual(taskHistory(job.id).markers, ["delivery-34"]);
+    assert.equal(readNotebook(bot.id), expected === "notebook_saved" ? lesson : "");
+    assert.deepEqual(listSuggestions(), []);
+    assert.deepEqual(withBotKnowledge(bot.id, listMemories), []);
+    const queue = withBotKnowledge(bot.id, listSuggestions);
+    assert.deepEqual(queue.map(item => item.notebook), expected === "notebook_suggested" ? [lesson] : []);
+  });
+}
+
+for (const mode of ["auto", "suggest"]) {
+  test(`an edited job cannot teach its bot from a late ${mode} response (#1346)`, async () => {
+    saveConfig({ LEARNING: mode });
+    const bot = createBot({ name: "Dispatch", mission: "Review deliveries.", schedule: "every 4h" });
+    const job = create({ botId: bot.id });
+    const run = recordingProvider(
+      step("bot_notebook", { id: bot.id, notebook: "Always list completed deliveries last." }),
+      step("memory_save", { name: "sorting", description: "Delivery order", type: "preference", content: "Completed deliveries last." }),
+      final("No current delivery list."));
+    await realRun(job, async (...args) => {
+      if (!run.sent.length) updateJob(job.id, { prompt: "Review returns instead." });
+      return run.api(...args);
+    });
+    assert.equal(findJob(job.id).prompt, "Review returns instead.");
+    const replies = run.sent.at(-1).messages.filter(item => item.role === "tool").map(item => JSON.parse(item.content));
+    assert.deepEqual(replies.map(item => item.action), ["notebook_unchanged", "memory_unchanged"]);
+    assert.equal(readNotebook(bot.id), "");
+    assert.deepEqual(withBotKnowledge(bot.id, listMemories), []);
+    assert.deepEqual(withBotKnowledge(bot.id, listSuggestions), []);
+  });
+}
+
+test("each task and its specialist's mission keep separate progress with learning off (#1346)", async () => {
+  saveConfig({ LEARNING: "off" });
+  const bot = createBot({ name: "Dispatch", mission: "Review deliveries.", schedule: "every 4h" });
+  writeNotebook(bot.id, "Check the loading bay.");
+  const one = create({ botId: bot.id }), two = create({ botId: bot.id, name: "Second task" });
+  assert.equal(findJob(one.id).ownerBotId, bot.id);
+  assert.equal(findJob(two.id).ownerBotId, bot.id);
+  writeFileSync(join(workspace, "deliveries.txt"), "Checked at the warehouse");
+  for (const [job, tag] of [[one, "dock-one"], [bot, "dock-main"], [two, "dock-two"]]) {
+    const run = recordingProvider(read(), note("Marker: " + tag), final("Found " + tag));
+    const result = await realRun(job, run.api);
+    assert.equal(result.outcome, "Finished", JSON.stringify(result));
+    assert.doesNotMatch(JSON.stringify(run.sent[0].messages), /dock-(?:one|two|main)/);
+    assert.deepEqual(taskHistory(job.id).markers, [tag]);
+    assert.equal(readNotebook(bot.id), "Check the loading bay.");
+    assert.deepEqual(withBotKnowledge(bot.id, listSuggestions), []);
+  }
+  const next = recordingProvider(read(), final("Verified again."));
+  await realRun(bot, next.api);
+  const prompt = JSON.stringify(next.sent[0].messages);
+  assert.match(prompt, /dock-main/);
+  assert.doesNotMatch(prompt, /dock-one|dock-two/);
+  assert.doesNotMatch(botRunPrompt(findJob(bot.id)), /dock-one|dock-two/);
+  updateBot(bot.id, { mission: "Review returns." });
+  updateBot(bot.id, { mission: bot.prompt });
+  assert.equal(taskHistory(bot.id).revision, null);
+  assert.deepEqual(taskHistory(one.id).markers, ["dock-one"]);
+});
 
 test("the actual engine records bounded notes, sees them in a fresh process and compares reads independently of the report", async () => {
   const job = create({ notificationMode: "changes" });
@@ -457,7 +543,8 @@ test("the task owner, workspace and task id scope notes. The desktop inspects an
   assert.deepEqual(channels.get("task-history")(task.id), view);
   await channels.get("task-history-reset")(task.id, view.revision);
   assert.equal(taskHistory(task.id).revision, null);
-  assert.throws(() => taskHistory(bot.id), /recurring/);
+  assert.equal(taskHistory(bot.id).revision, null, "the mission has its own history");
+  assert.throws(() => taskHistory(createBot({ name: "On demand", mission: "Verify deliveries." }).id), /recurring/);
   assert.throws(() => taskHistory(create({ schedule: "at 2099-01-01 10:00" }).id), /recurring/);
 });
 
