@@ -217,6 +217,7 @@ for (const end of ["timeout", "failure", "hand-back", "window"]) {
 async function stalledRestore(t, name, restoreTimeoutMs = 1_500) {
   const browser = createBrowserManager({ profilePath: join(fixture, name), maxLoadedTabs: 1, restoreTimeoutMs });
   t.after(() => browser.dispose());
+  browser.attachWindow(new StandInWindow());
   const url = "https://sleeping.example/", chat = "first";
   browser.showChat(chat);
   const tab = browser.user.open(url);
@@ -225,7 +226,11 @@ async function stalledRestore(t, name, restoreTimeoutMs = 1_500) {
   browser.user.open("");
   const loading = holdNextLoad(url);
   browser.showChat(chat);
-  const load = await loading;
+  assert.equal(browser.view().tabs[0].unloaded, true, "switching with the panel closed leaves the page unloaded");
+  browser.user.setBounds({ x: 0, y: 0, width: 800, height: 600 });
+  const started = await within(loading, 1_000);
+  assert.notEqual(started, "pending", "displaying the selected page starts the restore");
+  const load = started.value;
   const showing = browser.run("show", { tab }, { chat });
   const download = browser.run("wait_for", { tab, download: true, timeout_ms: 20 }, { chat });
   await settle();
@@ -419,6 +424,7 @@ test("Stop in the panel releases operations queued behind a stalled restore", { 
     browser.user.open("");
     const loading = holdNextLoad(url);
     browser.showChat("first");
+    browser.user.activate(tab);
     await loading;
     const showing = browser.run("show", { tab }, { chat: "first" });
     browser.user.stop(tab);
