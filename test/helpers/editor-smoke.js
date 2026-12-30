@@ -15,13 +15,17 @@ function installFixture() {
       host[name] = method;
     }
   };
-  const state = { decisions: [], edits: [], steps: 0, tasks: [], refuse: '', suggestions: [], revision: 1, cells: ['Cable', 'Open'] };
+  const state = { decisions: [], edits: [], attempts: 0, held: null, steps: 0, tasks: [], refuse: '', suggestions: [], revision: 1, cells: ['Cable', 'Open'] };
   const refusal = () => { if (state.refuse) throw new Error(state.refuse); };
   // Long enough for the browser to take focus off a control it disabled.
-  const slowly = async () => { await new Promise(done => setTimeout(done, 60)); refusal(); };
+  const slowly = async () => { await new Promise(done => setTimeout(done, 60)); await state.held; refusal(); };
+  state.hold = () => { const { promise, resolve } = Promise.withResolvers(); state.held = promise; state.release = () => { state.held = null; resolve(); }; };
   const suggestion = id => ({ id, kind: 'skill', mode: 'update', name: 'steps-' + id, title: 'Steps ' + id, reason: '',
     preview: 'Suggested steps', diff: '+ Suggested steps', revision: 'a', editable: true });
   state.suggest = ids => { state.suggestions = ids.map(suggestion); };
+  // A memory update whose original is gone: its date and Replace are off.
+  state.suggestMemory = () => state.suggestions.push({ id: 'memory', kind: 'memory', name: 'new-address', title: 'New address', preview: 'Use the new address',
+    replaces: 'old-address', previous: null, stale: true, revision: 'a', validThrough: '' });
   const orion = window.orion;
   const skills = orion.skills;
   stub(orion, {
@@ -32,7 +36,7 @@ function installFixture() {
   stub(orion.learning, {
     view: async () => ({ mode: 'review', suggestions: state.suggestions.map(item => ({ ...item })), memorySuggestions: [], archived: [], skillWarnings: [] }),
     source: async () => ({ text: 'Saved steps', version: 1, revision: 'r1' }),
-    edit: async (...args) => { await slowly(); state.edits.push(args); },
+    edit: async (...args) => { state.attempts++; await slowly(); state.edits.push(args); },
     decide: async (bot, id, decision, text, revision) => {
       await slowly();
       state.decisions.push([id, decision, text, revision]);
@@ -103,6 +107,15 @@ export async function checkEditors({ window, js, until: wait, press, click, next
     await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyDown', text: '\r', ...event });
     await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
   };
+  // Enter held down: one press, then what the keyboard repeats.
+  const holdEnter = async repeats => {
+    const event = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+    for (let count = 0; count <= repeats; count++) {
+      await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyDown', text: '\r', autoRepeat: count > 0, ...event });
+      await nextPaint();
+    }
+    await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+  };
   const rewrite = async (selector, value) => {
     await until(`!!document.querySelector(${quote(selector)})`, selector);
     await js(`document.querySelector(${quote(selector)}).focus(); document.querySelector(${quote(selector)}).select(); true`);
@@ -136,7 +149,7 @@ export async function checkEditors({ window, js, until: wait, press, click, next
     await js(`${state}.suggest(${quote(ids)}); true`);
     await botAction('main', 'Skills');
     await reload();
-    await until(`!!document.querySelector('${skillRow}') && document.querySelectorAll('[aria-label^="Reject Steps"]').length === ${ids.length}`, 'the skills load');
+    await until(`!!document.querySelector('${skillRow}') && document.querySelectorAll('[aria-label^="Reject Steps"], [aria-label^="Edit the suggestion for steps-"]').length === ${ids.length}`, 'the skills load');
   };
   const editSuggestion = async (id, value) => {
     await js(`[...document.querySelectorAll('.row')].find(row => row.textContent.includes('steps-${id}')).querySelectorAll('.row-actions button')[1].click()`);
@@ -181,6 +194,32 @@ export async function checkEditors({ window, js, until: wait, press, click, next
         await until(`!${button('Reject Steps ' + id, learning)}`, 'the suggestion leaves');
         await focused(next, `focus after rejecting ${id}`);
       }
+    });
+    await scenario('suggestions: rejecting goes to an out-of-date memory update', async () => {
+      await openSkills(['1']);
+      await js(`${state}.suggestMemory(); true`);
+      await reload();
+      await until("!!document.querySelector('.memory-comparison input:disabled')", 'the memory update is out of date');
+      await use('Reject Steps 1', learning);
+      await until(`!${button('Reject Steps 1', learning)}`, 'the suggestion leaves');
+      await focused("document.activeElement.matches('.memory-comparison')", 'focus goes to the row, not to its Reject');
+      await holdEnter(2);
+      assert.equal(await js(`${state}.suggestions.length`), 1, 'a held Enter rejects nothing more');
+    });
+    await scenario('suggestion decided elsewhere: focus follows the text', async () => {
+      await openSkills(['1', '4', '5']);
+      await editSuggestion('1', 'Text to keep');
+      await js(`${state}.suggestions.shift(); true`);
+      await reload();
+      await focused("document.activeElement.getAttribute('aria-label') === 'Unsaved text for steps-1'", 'focus goes to the text to copy');
+      await use('Discard text', learning);
+      await until("!document.querySelector('textarea[aria-label^=\"Unsaved text\"]')", 'the text is discarded');
+      await focused("document.activeElement.matches('.row-head, .row')", 'focus goes to the next row');
+      await editSuggestion('4', 'Suggested steps');
+      await js(`${state}.suggestions.shift(); true`);
+      await reload();
+      await until(`!document.querySelector(${quote(suggested('4'))})`, 'an unchanged editor leaves with its suggestion');
+      await focused("document.activeElement.matches('.row-head') && document.activeElement.textContent.includes('steps-5')", 'focus goes to the row in its place');
     });
     await scenario('suggestion decided elsewhere', async () => {
       await openSkills(['1', '2']);
@@ -228,7 +267,51 @@ export async function checkEditors({ window, js, until: wait, press, click, next
       await until("document.querySelector('textarea[aria-label=\"Unsaved text for weekly-report\"]')?.value === 'Left behind'", 'a skill that left the library keeps its unsaved text');
       await js(`${state}.noSkill = false; true`);
       await reload();
-      await until(`!!document.querySelector('${skillRow}')`, 'the skill returns');
+      await until(`!!${button('Cancel', skillRow)}`, 'the skill returns with its edit');
+      await use('Cancel', skillRow);
+      await focused(`document.activeElement === document.querySelector('${skillRow} .row-head')`, 'Cancel goes to the row');
+    });
+    await scenario('skill draft: collapsing during a save', async () => {
+      await openSkills([]);
+      const toggle = () => js(`document.querySelector('${skillRow} .row-head').click()`);
+      if (!await js(`!!${button('Edit', skillRow)}`)) await toggle();
+      await use('Edit', skillRow);
+      await rewrite(skillText, 'Saved once');
+      await js(`${state}.attempts = 0; ${state}.refuse = 'Sample refusal'; ${state}.hold(); true`);
+      try {
+        await use('Save as new version', skillRow);
+        await toggle();
+        await until(`!document.querySelector(${quote(skillText)})`, 'the row closes during the save');
+        await toggle();
+        await until(`!!document.querySelector(${quote(skillText)})`, 'the row opens again');
+        assert.equal(await js(`document.querySelector(${quote(skillText)}).disabled && ${button('Save as new version', skillRow)}.disabled`), true, 'no second save can start');
+        assert.equal(await js(`${state}.attempts`), 1);
+        await toggle();
+      } finally { await js(`${state}.release(); true`); }
+      await new Promise(done => setTimeout(done, 150));
+      await toggle();
+      await until(`document.querySelector('${skillRow} [role=alert]')?.textContent === 'Sample refusal'`, 'the refusal is shown when the row opens');
+      assert.equal(await value(skillText), 'Saved once');
+      await js(`${state}.refuse = ''; true`);
+      await use('Save as new version', skillRow);
+      await until(`!document.querySelector(${quote(skillText)})`, 'the save goes through');
+      await focused(`document.activeElement === document.querySelector('${skillRow} .row-head')`, 'a finished save goes to the row');
+    });
+    await scenario('drafts: another page and back', async () => {
+      await openSkills(['1']);
+      await editSuggestion('1', 'Half a correction');
+      await click('#place-back');
+      await until("!!document.getElementById('input')", 'the chat');
+      await openSkills(['1']);
+      await until(`document.querySelector(${quote(suggested('1'))})?.value === 'Half a correction'`, 'the edit is there on return');
+      assert.equal(await js("document.activeElement.matches('.skill-editor textarea')"), false, 'returning takes no focus');
+      await use('Cancel', learning);
+      await js(`${button('Edit, then approve', learning)}.click()`);
+      await until(`!!document.querySelector(${quote(suggested('1'))})`, 'an editor opens');
+      await click('#place-back');
+      await until("!!document.getElementById('input')", 'the chat again');
+      await openSkills(['1']);
+      assert.equal(await value(suggested('1')), null, 'an editor without changes is not kept');
     });
     await scenario('skill draft: another bot', async () => {
       await js(`${state}.suggest([]); document.getElementById('nav-apps').click()`);
@@ -326,6 +409,29 @@ export async function checkEditors({ window, js, until: wait, press, click, next
       } finally { await onTime(); }
       await closeDialogs();
     });
+    await scenario('inbox check: a suggested time that passes moves once', async () => {
+      await selectBotTab('Tasks');
+      const dialog = '.task-dialog';
+      const field = () => value(dialog + ' input[type=datetime-local]');
+      const heading = () => js(`document.querySelector('${dialog} [aria-live] time').textContent`);
+      // Another key in the form draws it again, as the minute clock does.
+      const wait = async minutes => { await js(`Date.now = () => ${state}.realNow() + ${minutes * 60_000}; true`); await focus(dialog + ' textarea'); await text('x'); await nextPaint(); };
+      const matches = async () => assert.equal(await js(`(() => { const shown = document.querySelector('${dialog} [aria-live] time');
+        return new Date(shown.dateTime).getTime() === new Date(document.querySelector('${dialog} input[type=datetime-local]').value).getTime(); })()`), true, 'the date field and the preview agree');
+      await js(`${state}.realNow = Date.now; true`);
+      try {
+        await use('Check my inbox', '.bots-page');
+        const first = await field();
+        await wait(6);
+        const [moved, said] = [await field(), await heading()];
+        assert.notEqual(moved, first, 'the date field moves on');
+        await matches();
+        for (const minutes of [7, 8, 9]) { await wait(minutes); assert.deepEqual([await field(), await heading()], [moved, said], `nothing new to announce after ${minutes} minutes`); }
+        await wait(12);
+        assert.notEqual(await field(), moved, 'it moves again once the new time passes');
+        await matches();
+      } finally { await js(`Date.now = ${state}.realNow; true`); await closeDialogs(); }
+    });
     await scenario('mail watch: one short announcement', async () => {
       await use('Watch mail', '.bots-page');
       await js("[...document.querySelectorAll('.mail-watch-chooser .bot-destination')][1].click()");
@@ -364,6 +470,18 @@ export async function checkEditors({ window, js, until: wait, press, click, next
       await click('#plan .plan-items li:last-child button');
       await until(`!!document.querySelector('${dialog}') && !${area}`, 'closing cleared it');
       await use('Close', dialog);
+    });
+    await scenario('plan step: a run that ends under an empty field', async () => {
+      await deliver({ type: 'run-start', pauseId: '00000003-0000-4000-8000-000000000000' });
+      await deliver({ type: 'state', busy: true, phase: 'Working' });
+      await deliver({ type: 'plan', plan: [{ text: 'Read files', status: 'in_progress' }, { text: 'Write summary', status: 'pending' }], control: { revision: 'two', requests: [] } });
+      await click('#plan .plan-items li:last-child button');
+      await until("!!document.querySelector('.plan-step-dialog textarea')", 'the step');
+      await focus('.plan-step-dialog textarea');
+      await deliver({ type: 'finished', outcome: 'Finished' });
+      await deliver({ type: 'state', busy: false, phase: 'Ready' });
+      await focused("document.activeElement.textContent.includes('no running task')", 'focus goes to the reason');
+      await closeDialogs();
     });
     await scenario('group workflow: switching the destination keeps the duty', async () => {
       await deliver({ type: 'run-start' });
@@ -411,6 +529,11 @@ export async function checkEditors({ window, js, until: wait, press, click, next
       const order = `[...document.querySelectorAll('${dialog} li input')].map(input => input.value).join()`;
       await use('Stop and review', '.browser-teaching');
       await until(`${order} === 'One,Two,Three'`, 'the review');
+      await js(`${button('Move step 1 down', dialog)}.focus(); true`);
+      await holdEnter(3);
+      assert.equal(await js(order), 'Two,One,Three', 'a held Enter moves a step once');
+      await use('Move step 2 up', dialog);
+      await until(`${order} === 'One,Two,Three'`, 'the step is back');
       await use('Move step 2 up', dialog);
       await until(`${order} === 'Two,One,Three'`, 'the step moved');
       await focused("document.activeElement.getAttribute('aria-label') === 'Move step 1 down'", 'focus stays with the moved step');
