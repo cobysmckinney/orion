@@ -98,7 +98,9 @@ export async function folderSnapshot(event, policy, { limit, describe } = {}) {
     const stamp = messageStamp(name);
     if (prior && !prior.has(stamp)) {
       const revision = messageStamp([stamp, info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":"));
-      if (!event.pendingFiles?.includes(revision)) {
+      // A placeholder can sit unchanged for many checks. Keep it pending
+      // without forgetting a seen name during a truncate and refill.
+      if (info.size === 0n || !event.pendingFiles?.includes(revision)) {
         pendingFiles.push(revision);
         continue;
       }

@@ -37,17 +37,22 @@ test("the source archive contains one application bundle, its launcher, worker e
   const paths = shipped.map(({ path }) => path);
   assert.deepEqual(paths.filter((path) => path === APPLICATION), [APPLICATION]);
   assert.equal(new Set(paths).size, paths.length);
-  for (const path of ["src/main.js", "src/update/boot-guard.js", "src/update/versions.js", "src/desktop/launch.js",
+  const required = [APPLICATION, "src/main.js", "src/update/boot-guard.js", "src/update/versions.js", "src/desktop/launch.js",
+    "src/cli.js", "src/data-dir.js", "src/data-folder-move.js", "src/debug.js", "src/diagnostics.js", "src/entry-point.js",
+    "src/incidents.js", "src/desktop/main.js", "src/update/install-release.js", "src/desktop/transfer-worker.js",
+    "src/documents/xlsx-worker.js", "src/search-worker.js",
     "src/desktop/dist/index.html", "src/desktop/dist/assets/index.js", "src/desktop/dist/assets/pcm-capture-worklet.js",
     "src/desktop/preload.cjs", "src/desktop/crashed.html", "src/desktop/icons/orion.ico", "src/desktop/electron-runtime.json",
     "src/apps/key-worker.js", "src/desktop/history-worker.js", "src/desktop/run-summary-worker.js",
     "src/list-files-worker.js", "src/document-worker.js",
     "src/script-check-worker.ps1", "src/skills/ask_bot.md", "src/dictation/parakeet-model.json", "src/dictation/worker.js",
-    "src/desktop/pdf-print-main.js", "src/pdf-worker.js", "src/artifacts/preview-worker.js", "src/session-writer.js", "scripts/install-orion.ps1", "README.md"]) {
-    assert.ok(paths.includes(path), path);
-  }
+    "src/desktop/pdf-print-main.js", "src/pdf-worker.js", "src/artifacts/preview-worker.js", "src/session-writer.js", "scripts/install-orion.ps1", "README.md"];
+  for (const path of required) assert.ok(paths.includes(path), path);
   assert.ok(!paths.some((path) => /^(?:site\/|eval\/|src\/desktop\/renderer\/|src\/agent\/|node_modules\/)/.test(path)));
-  assert.ok(paths.filter((path) => /\.[mc]?js$/.test(path)).length < 30);
+  // New workers need their own entry. Check the exact set, so an extra
+  // unbundled source file cannot hide below a numerical size limit.
+  const scripts = files => files.filter(path => /\.[mc]?js$/.test(path)).sort();
+  assert.deepEqual(scripts(paths), scripts(required));
   for (const file of ["embeddings.bin", "README.md", "LICENSE-bert", "LICENSE-bge", "LICENSE-model2vec"]) {
     const asset = "vendor/potion-base-8m/" + file;
     assert.deepEqual(readFileSync(join(copy, asset)), readFileSync(new URL("../" + asset, import.meta.url)));

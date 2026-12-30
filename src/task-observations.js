@@ -17,8 +17,7 @@ const sources = {
 };
 
 function incomplete(result, paged) {
-  return isToolFailure(result) || result?.denied || result?.not_executed || result?.outcome_unknown ||
-    unavailableSource(result) || partialSource(result, paged);
+  return isToolFailure(result) || unavailableSource(result) || partialSource(result, paged);
 }
 
 function stale(result, start) {

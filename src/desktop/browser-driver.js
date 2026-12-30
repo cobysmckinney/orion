@@ -127,9 +127,10 @@ function evaluationError(details) {
 // system window: { kind: "print" }, { kind: "color_chooser" }, or { kind: "file_chooser", multiple,
 // setFiles(paths) } for a file field (setFiles gives the field its files);
 // saveTable(csv) stores a table read with save and returns its path;
-// connectTimeoutMs bounds setting up the tab's connection.
+// connectTimeoutMs bounds setting up the tab's connection, loadTimeoutMs
+// the wait for a navigation and dialogTimeoutMs the wait for an answer receipt.
 export function createPageDriver(webContents, { isDisplayed = () => true, saveImage, saveTable, onDialogChange = () => {}, waitingForUser = () => false, onPageRequest = () => {},
-  connectTimeoutMs = CONNECT_TIMEOUT_MS, refSequence = { next: 1 } } = {}) {
+  connectTimeoutMs = CONNECT_TIMEOUT_MS, loadTimeoutMs = LOAD_TIMEOUT_MS, dialogTimeoutMs = COMMAND_TIMEOUT_MS, refSequence = { next: 1 } } = {}) {
   const debug = webContents.debugger;
   const dialogToken = randomBytes(12).toString("hex");
   // The page's own document: its frame id (once asked) and its isolated world.
@@ -144,11 +145,16 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
   const refSpans = createRefSpans();
   // The page's own requests for data (fetch, XHR) in flight: when each started.
   const requests = new Map();
+  // A whole request can start and finish between two wait_for polls.
+  let lastDataEnd = 0;
   // When the operation in hand started: what it set going is waited for.
   let operationStarted = 0;
   // Whether the operation in hand has started sending the page its input
   // (one operation runs at a time in a tab).
   let dispatched = false;
+  // Only the navigation being dispatched in this tab receives its events.
+  let pendingNavigation = null;
+  function navigationEvent(kind, detail) { pendingNavigation?.(kind, detail); }
   // The tab is gone for good: the DevTools connection ends with "target
   // closed" as the page goes, which can be a moment before isDestroyed().
   const lifetime = new AbortController();
@@ -221,6 +227,8 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     page.world = null;
     frames.clear();
     refSpans.clear();
+    requests.clear();
+    lastDataEnd = 0;
   }
 
   debug.on("message", (_event, method, params, sessionId) => {
@@ -239,7 +247,10 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       if (TRACKED_REQUESTS.has(params.type) && requests.size < MAX_TRACKED_REQUESTS) requests.set(params.requestId, Date.now());
       return;
     }
-    if (method === "Network.loadingFinished" || method === "Network.loadingFailed") { requests.delete(params.requestId); return; }
+    if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
+      if (requests.delete(params.requestId)) lastDataEnd = Date.now();
+      return;
+    }
     if (method === "Fetch.requestPaused") {
       const asked = parseDialogRequest(params.request?.url, dialogToken);
       // Anything else matching the pattern is the site's own request.
@@ -259,6 +270,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       dialogsChanged();
     } else if (method === "Page.frameNavigated" && !params.frame?.parentId) {
       pageReplaced();
+      if (!params.frame?.unreachableUrl) navigationEvent("committed", params.frame?.url);
       // The page that asked is gone, and its dialogs with it.
       if (heldDialogs.length) { heldDialogs = []; dialogsChanged(); }
     }
@@ -303,18 +315,38 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     await debug.sendCommand("Page.setInterceptFileChooserDialog", { enabled: true });
     await debug.sendCommand("Target.setAutoAttach", FRAME_CONNECTIONS);
     // Which requests are in flight, for settling; no response is kept.
-    requests.clear();
     await debug.sendCommand("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }).catch(() => {});
   }
 
-  // Match and remove the question before yielding, so a second click cannot
-  // answer the next one even if it has the same wording.
-  async function answerDialog(id, accept, text) {
-    if (!heldDialogs.length || heldDialogs[0].id !== id) return false;
-    const held = heldDialogs.shift();
-    dialogsChanged();
+  // A debugger error can include details of the page or the answer.
+  async function deliverAnswer(held, accept, text) {
     try { await debug.sendCommand("Fetch.fulfillRequest", { requestId: held.requestId, ...dialogResponse(accept, text) }); }
-    catch { /* the page that asked went away */ }
+    catch { throw new Error("The browser could not confirm delivery of the dialog answer."); }
+  }
+
+  // Ignore a second click while waiting for delivery. A failed delivery
+  // leaves the question available if its document is still there.
+  async function answerDialog(id, accept, text, signal) {
+    const held = heldDialogs[0];
+    if (!held || held.id !== id || held.answering) return false;
+    const waiting = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+    waiting.throwIfAborted();
+    held.answering = true;
+    function confirmed() {
+      if (heldDialogs[0] !== held) return;
+      heldDialogs.shift();
+      dialogsChanged();
+    }
+    const delivery = deliverAnswer(held, accept, text);
+    try {
+      await withTimeout(delivery, dialogTimeoutMs, "The browser timed out sending the dialog answer.", waiting);
+    } catch (error) {
+      // A late acknowledgment after Stop or a timeout still clears its
+      // own question, never a following one or a new document's.
+      delivery.then(confirmed, () => {});
+      throw error;
+    } finally { held.answering = false; }
+    confirmed();
     return true;
   }
 
@@ -526,6 +558,13 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
 
   // Whether a request for data the operation in hand set going is still in flight.
   const awaitingData = () => [...requests.values()].some((started) => started >= operationStarted);
+
+  // An explicit settled wait includes data requests from earlier operations.
+  // Both the page and its requests must have been quiet for the full interval.
+  function quietForWait(state, stableSince) {
+    if (requests.size || !Number.isFinite(state.age)) return 0;
+    return Math.min(state.age, Date.now() - Math.max(stableSince, lastDataEnd));
+  }
 
   // Waits (bounded) until the page has not changed for a moment and has no
   // answer to wait for: what an action set going (a list filling in from
@@ -980,19 +1019,22 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       const limit = AbortSignal.timeout(timeoutMs);
       const waiting = signal ? AbortSignal.any([signal, limit]) : limit;
       const interval = Math.min(POLL_MS, Math.ceil(timeoutMs / 4));
-      let previous = null;
+      let previous = null, stableSince = started;
       try {
         for (;;) {
           await waitOrAbort(nudge(), waiting);
           const state = await waitOrAbort(evaluate("waitState", { text: text ?? textGone, settled: settled === true }, { signal: waiting }), waiting);
           waiting.throwIfAborted();
+          const current = settled && state.ready === "complete" && !webContents.isLoadingMainFrame() ? `${state.url} ${state.size}` : null;
+          if (current !== previous) stableSince = Date.now();
+          const quietMs = current ? quietForWait(state, stableSince) : 0;
           const satisfied = text !== undefined ? state.found === true
             : textGone !== undefined ? state.found === false
             : urlContains !== undefined ? state.url.includes(urlContains)
-            : state.ready === "complete" && !webContents.isLoadingMainFrame() && previous === `${state.url} ${state.size}`;
+            : quietMs >= QUIET_MS;
           if (satisfied) return { ok: true, satisfied: true, elapsed_ms: Date.now() - started, ...location() };
-          previous = settled ? `${state.url} ${state.size}` : null;
-          await sleep(interval, waiting);
+          previous = current;
+          await sleep(Math.min(interval, QUIET_MS - quietMs), waiting);
         }
       } catch (error) {
         signal?.throwIfAborted();
@@ -1008,45 +1050,107 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       const answered = { ...dialog };
       const before = location();
       dispatched = true;
-      await answerDialog(dialogId, accept, text);
+      if (!await answerDialog(dialogId, accept, text, signal)) throw new PageRefusal("The dialog is already being answered. No further answer was sent.");
       return afterAction(before, signal, { answered: { type: answered.type, accepted: accept } });
     },
   };
 
-  // Loads a URL and reports where the tab ended up. A slow page returns
-  // while still loading instead of holding the turn.
-  async function navigate(url, signal) {
-    dispatched = true;
-    const loaded = webContents.loadURL(url).then(() => ({ status: "loaded" }), (error) => ({ status: "failed", code: error.code ?? "", message: error.message }));
-    // A dialog or certificate choice can hold the load until it is answered.
-    // Both timers end with the race, so neither outlives the call.
+  // Wait for a main-frame result, unless the load needs a dialog or
+  // certificate answer. An abort can precede a download or a redirect.
+  async function waitForNavigation(done, abortedAt, signal) {
     const raceOver = new AbortController();
     const waiting = signal ? AbortSignal.any([signal, raceOver.signal]) : raceOver.signal;
-    const held = (async () => { while (!holding()) await sleep(100, waiting); return { status: "loading" }; })();
-    const limit = sleep(LOAD_TIMEOUT_MS, waiting).then(() => ({ status: "loading" }));
-    const outcome = await Promise.race([loaded, held, limit]).finally(() => raceOver.abort());
-    signal?.throwIfAborted();
-    if (tabClosed()) return { ok: true, ...closedTab() };
-    // ERR_ABORTED: the page redirected itself or the address was a download.
-    if (outcome.status === "failed" && outcome.code !== "ERR_ABORTED") {
-      return { error: `The page could not be loaded: ${outcome.code || outcome.message}.`, ...location() };
+    async function limit() {
+      const deadline = Date.now() + loadTimeoutMs;
+      while (!holding()) {
+        const now = Date.now(), aborted = abortedAt();
+        if (now >= deadline || (aborted !== null && now - aborted >= SETTLE_MS && !webContents.isLoadingMainFrame())) return;
+        await sleep(Math.min(100, deadline - now), waiting);
+      }
     }
-    const loading = await settle(signal);
-    if (tabClosed()) return { ok: true, ...closedTab() };
-    return { ok: true, ...location(),
-      ...(loading || outcome.status === "loading" ? { loading: true, note: "The page is still loading; use wait_for before reading it." } : {}),
-      ...reportDialog() };
+    await Promise.race([done, limit()]).finally(() => raceOver.abort());
+    signal?.throwIfAborted();
+  }
+
+  // A commit can precede Stop or a load error. Neither should have to
+  // wait out a busy page's settling checks.
+  async function settleNavigation(signal, interrupted) {
+    const waiting = signal ? AbortSignal.any([signal, interrupted]) : interrupted;
+    try { return await waitOrAbort(settle(waiting), waiting); }
+    catch (error) {
+      signal?.throwIfAborted();
+      if (!interrupted.aborted) throw error;
+      return false;
+    }
+  }
+
+  // loadURL has a promise. Reload and history traversal have only the
+  // main-frame events. In either case the address alone proves nothing:
+  // a reload can commit at the old URL, and a failed load can leave it there.
+  async function navigate(start, signal, view, direction) {
+    const before = direction ? location() : null;
+    const done = Promise.withResolvers(), interrupted = new AbortController();
+    let committed = false, downloaded = false, stopped = false, failed = "", abortedAt = null;
+    function observe(kind, detail) {
+      if (pendingNavigation !== observe) return;
+      // A stopped load can deliver a late notification for an address
+      // that no longer belongs to this tab's current document.
+      if (kind === "committed" && detail && (tabClosed() || webContents.getURL() !== detail)) return;
+      // Back and Forward can traverse history within one document. A page
+      // updating its own history while another address loads cannot confirm
+      // that load or a reload. An explicit fragment load has its own promise.
+      if (kind === "in-page" && direction !== "back" && direction !== "forward") return;
+      if (kind === "failed" && detail === "ERR_ABORTED") {
+        abortedAt ??= Date.now();
+        return;
+      }
+      if (kind === "failed") failed = detail;
+      if (kind === "stopped") stopped = true;
+      if (kind === "committed" || kind === "in-page") committed = true;
+      if (kind === "download") downloaded = true;
+      if (failed || stopped) interrupted.abort();
+      done.resolve();
+    }
+    const rejected = error => observe("failed", error?.code || error?.message || "load failed");
+    pendingNavigation = observe;
+    dispatched = true;
+    try {
+      try {
+        const load = start();
+        // Late promise settlements belong to this attempt, never its successor.
+        load?.then?.(() => { if (!before && !downloaded && abortedAt === null) observe("committed"); }, rejected);
+      } catch (error) { rejected(error); }
+      await waitForNavigation(done.promise, () => abortedAt, signal);
+      let loading = holding();
+      if (committed && !loading && !failed && !stopped) loading = await settleNavigation(signal, interrupted.signal);
+      if (tabClosed()) return (committed || downloaded) && !failed && !stopped ? { ok: true, ...closedTab() }
+        : outcomeUnknown("The tab closed before the navigation could be confirmed.", { tab_closed: true });
+      const now = location();
+      if (stopped) return { error: "The user stopped loading the page. Check the tab before continuing.", ...now };
+      if (failed) return { error: `The page could not be loaded: ${failed}.`, ...now };
+      if (!committed && downloaded) return { ok: true, ...now, note: "A download started instead of a new page." };
+      if (!committed && abortedAt !== null) return outcomeUnknown("Navigation was interrupted (ERR_ABORTED). No new page or download was confirmed.", { ...now, ...reportDialog() });
+      if (!committed && !loading) {
+        return outcomeUnknown("Navigation timed out before a new page was confirmed. Check the tab before continuing.",
+          { ...now, timed_out: true, ...(webContents.isLoadingMainFrame() ? { loading: true } : {}) });
+      }
+      return withOutline({ ok: true, ...now,
+        ...(before && now.url !== before.url ? { navigated: true } : {}),
+        ...(loading ? { loading: true, note: "The page is still loading; use wait_for before reading it." } : {}),
+        ...reportDialog() }, view);
+    } finally { if (pendingNavigation === observe) pendingNavigation = null; }
   }
 
   // back, forward or reload, then the same report as navigate.
-  async function travel(direction, signal) {
+  async function travel(direction, signal, view) {
     const history = webContents.navigationHistory;
     if (direction === "back" && !canGoBack(history)) throw new PageRefusal("There is no earlier page in this tab.");
     if (direction === "forward" && !history.canGoForward()) throw new PageRefusal("There is no later page in this tab.");
-    const before = location();
-    dispatched = true;
-    if (direction === "back") history.goBack(); else if (direction === "forward") history.goForward(); else webContents.reload();
-    return afterAction(before, signal);
+    return navigate(() => {
+      if (direction === "back") return history.goBack();
+      if (direction === "forward") return history.goForward();
+      return webContents.reload();
+    }, signal, view, direction);
   }
 
   // A ref's control in words, for an approval prompt; null when it is gone.
@@ -1120,8 +1224,9 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       return carryOut(async () => withOutline(await operations[name](rest, signal), view), signal);
     },
     // view: { snapshot, query, links }, for the outline of where it ends up.
-    navigate: (url, signal, view) => carryOut(async () => withOutline(await navigate(url, signal), view), signal),
-    travel: (direction, signal, view) => carryOut(async () => withOutline(await travel(direction, signal), view), signal),
+    navigationEvent,
+    navigate: (url, signal, view) => carryOut(() => navigate(() => webContents.loadURL(url), signal, view), signal),
+    travel: (direction, signal, view) => carryOut(() => travel(direction, signal, view), signal),
     location,
     // The dialog to answer next, with its id (for the panel; not the model's).
     pendingDialog: () => (dialog ? { ...dialog, id: heldDialogs[0].id } : null),

@@ -2,7 +2,7 @@ import { canonicalEntryPath, canonicalPath, currentCanonicalPath, resolveAbsPath
 import { artifactDestination } from './artifacts/create.js';
 import { createHash } from 'node:crypto';
 import { isAbsolute, normalize } from 'node:path';
-import { toolOperationKey } from './tool-results.js';
+import { toolOperationKey, toolResultState } from './tool-results.js';
 import { MAX_TASK_TEXT_CHARS as MAX_OBJECTIVE_CHARS } from './message-input.js';
 
 const FILE_OBSERVATIONS = new Set(['read_file', 'file_info']);
@@ -698,7 +698,10 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
     // verify the task's change, and the other way round.
     observe(name, args = {}, result = {}, observedAt = stamp(), inspected = null) {
       {
-        if (FILE_OBSERVATIONS.has(name) && result.complete !== false && (!result.error || confirmsAbsence(result))) {
+        const state = toolResultState(result, { name, args });
+        const observed = state === 'submitted' && result.complete !== false;
+        const absent = state === 'failed' && result.complete !== false && confirmsAbsence(result);
+        if (FILE_OBSERVATIONS.has(name) && (observed || absent)) {
           const path = args.filename ?? args.path ?? args.file_path;
           const target = fileTarget(path);
           let entry;
@@ -708,10 +711,10 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
         }
         // A feature can identify the resource a call acted on. A read of
         // something unrelated then leaves the retry block in place.
-        if (!result.error && result.ok !== false && result.complete !== false && !BOOKKEEPING_TOOLS.has(name)) {
+        if (observed && !BOOKKEEPING_TOOLS.has(name)) {
           noteInspection(item => item.target === null && (!item.inspectionHash || item.inspectionHash === inspected), observedAt);
         }
-        if (FILE_OBSERVATIONS.has(name) && !result.error && result.complete !== false) {
+        if (FILE_OBSERVATIONS.has(name) && observed) {
           const target = fileTarget(args.filename ?? args.path ?? args.file_path);
           const observedRevision = revision(result.revision);
           const observation = { target, revision: observedRevision, observedAt };
@@ -741,9 +744,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
         for (const record of familyRecords()) record.observe(name, args, result, observedAt, inspected);
         return null;
       }
-      const state = result.not_executed || result.denied ? 'not_executed'
-        : result.outcome_unknown || result.cancelled || result.timeout || result.timed_out ? 'outcome_unknown'
-        : result.error || result.ok === false || (typeof result.exit_code === 'number' && result.exit_code !== 0) ? 'failed' : 'submitted';
+      const state = toolResultState(result);
       const existing = actionId ? actions.find(item => item.id === actionId && item.name === name) : null;
       if (!existing) reserve();
       const action = existing ?? { id: `${taskId}:${++serial}` };

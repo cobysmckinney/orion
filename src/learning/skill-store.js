@@ -118,13 +118,13 @@ function changeSkill(name, change, asyncWrite = false) {
       throw Object.assign(new Error(`${name} changed since it was read. Read it again.`), { code: "ESTALESKILL" });
     }
     const current = file && readEntry(file, file.path === path ? raw : undefined);
-    const { text, ...summary } = change(current);
+    const { text, original = current, ...summary } = change(current);
     result = summary;
-    if (text !== undefined && current && current.path !== path) converted = current;
+    if (text !== undefined && original && original.path !== path) converted = original;
     return text;
   };
   function afterWrite() {
-    // Only retire a .txt original once the replacement is safely on disk.
+    // Only retire a .txt or archived original once the replacement is safely on disk.
     if (converted && readSkillText(converted.path) === converted.raw) removeSkillFile(converted.path);
   }
   if (asyncWrite) return skillFile(path).updateAsync(apply, { afterWrite }).then(() => result);
@@ -224,12 +224,12 @@ function nextSkill(existing, { name, description, body, source = "", sessionId =
   return { action: "created", name, version: meta.version, previousVersion: null, text: formatLearnedSkill(meta, body) };
 }
 
-// Undo can change the numbering and usage counters. Compare everything
-// else, including edits to fields only a newer release understands.
+// Undo can change the numbering and usage counters, and restoring from the
+// archive refreshes activity. Neither is a new version of the procedure.
 function historyContent(raw) {
   const { meta, body } = parseLearnedSkill(raw);
   if (!meta) return raw;
-  return formatFrontMatter({ version: undefined, previous: undefined, uses: undefined,
+  return formatFrontMatter({ version: undefined, previous: undefined, updated: undefined, uses: undefined,
     successes: undefined, failures: undefined, last_used: undefined }, raw) + body;
 }
 
@@ -418,7 +418,14 @@ export function restoreArchivedSkill(id) {
     if (!existsSync(archivePath(id))) throw new Error(`${id} is not archived.`);
     if (current) throw new Error(`A skill named ${name} is active; rename or archive it first.`);
     const path = archivePath(id);
-    readKeptSkill(path);
+    // Match the store's handling of a byte-order mark on the active file.
+    const raw = readKeptSkill(path).replace(/^\uFEFF/, "");
+    const { meta, body } = parseLearnedSkill(raw);
+    if (meta?.origin === "learned") {
+      // Restoring starts a fresh inactivity period without inventing a use
+      // or changing the version, source, procedure or unknown header fields.
+      return { action: "unarchived", name, original: { path, raw }, text: formatFrontMatter({ updated: now() }, raw) + body };
+    }
     renameSync(path, skillPath(name));
     return { action: "unarchived", name };
   });
