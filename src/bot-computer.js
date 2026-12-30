@@ -46,13 +46,14 @@ function computerRoot(computer) {
   return root;
 }
 
-export function checkBotFolder(folder) {
+function folderParts(folder) {
+  if (!isManagedFolder(folder)) return [folder];
   const parent = dirname(folder);
-  if (isManagedFolder(folder)) {
-    regularFolder(dirname(parent));
-    regularFolder(parent);
-  }
-  regularFolder(folder);
+  return [dirname(parent), parent, folder];
+}
+
+export function checkBotFolder(folder) {
+  for (const part of folderParts(folder)) regularFolder(part);
   return folder;
 }
 
@@ -100,13 +101,21 @@ export function botComputer(bot) {
   return { profile, folder };
 }
 
-// Pausing a mission doesn't prevent a bot from taking messages. A missing
-// managed folder does. Check again when accepting an actual invitation.
-export function botFolderUnavailable(bot) {
+function regularFolderExists(folder) {
+  try { regularFolder(folder); return true; } catch { return false; }
+}
+
+// Share positive and negative checks only within one roster display.
+// Admission, downloads and scheduled work always call checkBotFolder afresh.
+export function botFolderUnavailable(bot, checked = new Map()) {
   if (!bot.computer) return false;
   try {
     const { folder } = botComputer(bot);
-    if (folder) checkBotFolder(folder);
+    if (!folder) return false;
+    for (const part of folderParts(folder)) {
+      if (!checked.has(part)) checked.set(part, regularFolderExists(part));
+      if (!checked.get(part)) return true;
+    }
     return false;
   } catch { return true; }
 }

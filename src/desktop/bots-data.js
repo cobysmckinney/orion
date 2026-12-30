@@ -187,7 +187,7 @@ export function recentBotReports(id, jobs = readJobs(), history) {
   return recentRuns(id, RECENT_REPORTS, jobs, undefined, history);
 }
 
-function botView(bot, jobs, history) {
+function botView(bot, jobs, history, folders) {
   const notebook = notebookInfo(bot.id);
   const mission = missionResults(bot, history);
   const unreadReports = jobs.reduce((n, job) => n + (job.ownerBotId === bot.id ? history.get(job.id).newResults : 0), mission.newResults);
@@ -197,7 +197,7 @@ function botView(bot, jobs, history) {
     id: bot.id, name: bot.name, mission: bot.prompt, schedule: bot.schedule ?? null, workspace: bot.workspace,
     ...(specialty && { specialty }),
     ...(suggestion !== undefined && { inferredSpecialty: suggestion }),
-    ...jobTimingView(bot), computer: computerSettings(bot), ...(botFolderUnavailable(bot) && { folderUnavailable: true }),
+    ...jobTimingView(bot), computer: computerSettings(bot), ...(botFolderUnavailable(bot, folders) && { folderUnavailable: true }),
     lastStatus: bot.last_status, lastError: typeof bot.last_error === 'string' ? bot.last_error : null,
     lastSession: history.get(bot.id).lastSession, runs: bot.runs ?? 0, createdAt: bot.created_at ?? null, ...jobModeView(bot),
     ...(hasBotProfile(bot.computer?.key) ? { hasPrivateBrowser: true } : {}),
@@ -215,7 +215,8 @@ export function botsView(prepared) {
   try {
     const jobs = readJobs();
     const history = reportHistory(jobs.filter(ownerOf), prepared);
-    bots = { bots: listBots(jobs).map(bot => botView(bot, jobs, history)) };
+    const folders = new Map();
+    bots = { bots: listBots(jobs).map(bot => botView(bot, jobs, history, folders)) };
   }
   catch (error) { bots = { bots: [], error: error.message }; }
   return { scheduler: schedulerView(), ...bots, limits, workspace: process.cwd() };
