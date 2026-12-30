@@ -12,10 +12,11 @@
 // keeps a release a running Gizmo uses. An option a newer release added is
 // skipped with a warning. Exit codes: 0 updated, 3 already up to date, 1 failed.
 //
-// node src/main.js update-task on --runtime-dir <folder> | off | status
+// node src/main.js update-task on --runtime-dir <folder> [--keep-disabled] | off | status
 //
 // Turns the update task on (with its inbox, src/update/update-inbox.js) or
-// off, as an administrator, or says how it stands.
+// off, as an administrator, or says how it stands. Routine setup leaves a
+// disabled task alone, even when the runtime changed.
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -145,12 +146,15 @@ export async function enableUpdateTask({ root, runtimeDirectory, platform = proc
   return { task, inbox };
 }
 
+// install.ps1 also reads this line after machine setup.
+const TASK_DISABLED_MESSAGE = "Automatic updates stay off: an administrator turned the Gizmo Update task off.";
+
 // After an update run as an administrator: the task, so the next one needs
 // none. Never fails the update; says how it went in one line.
 async function turnOnAfterUpdate(context) {
   try {
     const { task } = await enableUpdateTask(context);
-    return task === "disabled" ? "Automatic updates stay off: an administrator turned the Gizmo Update task off." :
+    return task === "disabled" ? TASK_DISABLED_MESSAGE :
       "Automatic updates are on: Windows installs new releases without asking an administrator.";
   } catch (error) { return `Automatic updates are not on: ${error.message}`; }
 }
@@ -249,10 +253,11 @@ export function runUpdateCli(args) {
 }
 
 export const UPDATE_TASK_USAGE = [
-  "Usage: gizmo update-task on --runtime-dir <folder> | off | status",
+  "Usage: gizmo update-task on --runtime-dir <folder> [--keep-disabled] | off | status",
   "",
   "  on      as an administrator: Windows installs new releases of this copy (under",
   "          Program Files) by itself, as SYSTEM, with no administrator prompt",
+  "          --keep-disabled respects an administrator's choice to disable the task",
   "  off     as an administrator: remove that task (Settings, Updates then asks again)",
   "  status  the task, its last run and its inbox",
 ].join("\n");
@@ -267,11 +272,16 @@ export async function runUpdateTask(args, { root = installRoot(PACKAGE_ROOT), wr
     return 0;
   }
   if (action === "off" && !rest.length) {
+    if (platform !== "win32") { write("The update task is only for Windows."); return 1; }
     const removed = removeUpdateTask(common);
-    write(removed ? "Automatic updates are off: the Gizmo Update task was removed." : "Windows did not remove the Gizmo Update task. Run this as an administrator.");
+    write(removed ? "Automatic updates are off. There is no Gizmo Update task." :
+      "Gizmo could not confirm removal of the update task. Check Windows Task Scheduler and try again as an administrator.");
     return removed ? 0 : 1;
   }
   if (action !== "on") { write(UPDATE_TASK_USAGE); return 2; }
+  // The website can install an older release. It too understands 'on'
+  // and its update parser skips options it does not know.
+  const force = !rest.includes("--keep-disabled");
   const { runtimeDirectory } = parseUpdateArguments(rest);
   if (!runtimeDirectory) { write(`--runtime-dir is needed.\n\n${UPDATE_TASK_USAGE}`); return 2; }
   if (platform !== "win32" || !machineInstall(root, runtimeDirectory, folders)) {
@@ -283,7 +293,8 @@ export async function runUpdateTask(args, { root = installRoot(PACKAGE_ROOT), wr
     // A copy an older release installed: its running-copy records move out
     // of Program Files (#953), also when the task cannot be registered.
     protectRunningRecords(root, { platform, run, folders, write });
-    const { task, inbox } = await enableUpdateTask({ root, runtimeDirectory, platform, run, execPath, force: true, folders });
+    const { task, inbox } = await enableUpdateTask({ root, runtimeDirectory, platform, run, execPath, force, folders });
+    if (task === "disabled") { write(TASK_DISABLED_MESSAGE); return 0; }
     write(`Automatic updates are on${task === "unchanged" ? " (they already were)" : ""}: Windows installs new releases without asking an administrator.`);
     if (inbox.reason) write(`  ${inbox.reason} The task downloads updates itself instead.`);
     return 0;

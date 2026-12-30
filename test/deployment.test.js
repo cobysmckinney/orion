@@ -249,7 +249,7 @@ test("machine setup keeps its protections without a second elevation (" + host.i
   assert.ok(route && flags && check);
   assert.ok(installPs1.includes("if ($installNeedsAdmin) { $code = Invoke-InstallerElevated $installer $arguments }"));
   assert.match(launch, /Start-Process -FilePath \$program\.Path [^\r\n]*@elevation /);
-  assert.ok(installer.includes("'update-task', 'on', '--runtime-dir'"));
+  assert.ok(installer.includes("'update-task', 'on', '--runtime-dir', $runtimes, '--keep-disabled'"));
   const result = runText(host, [
     "$ErrorActionPreference = 'Stop'",
     "function Test-CanChange { $writable }",

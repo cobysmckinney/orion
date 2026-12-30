@@ -113,7 +113,7 @@ Every Gizmo records the release it runs, so an update never removes a release so
 
 ### Automatic updates under Program Files
 
-After one administrator approval, updates under Program Files need none: the scheduled update task (`\Wingman\Update`) installs them as SYSTEM. It is turned on by `install.ps1` when it installs or updates as an administrator, by the first update an administrator approves in Settings, Updates, and by Turn on automatic updates there (Windows asks once). From the command line, as an administrator: `gizmo update-task on --runtime-dir "%ProgramFiles%\Wingman\electron"`; `gizmo update-task off` removes it, and `gizmo update-task status` shows the task, its last run and its inbox.
+The scheduled update task (`\Wingman\Update`) installs updates under Program Files as SYSTEM without further prompts. Running `install.ps1` as an administrator or approving an update in Settings, Updates creates the task if it is missing. Both keep a disabled task off. To enable it, choose Turn on automatic updates in Settings, Updates (Windows asks once) or run `gizmo update-task on --runtime-dir "%ProgramFiles%\Wingman\electron"` as an administrator. Use `gizmo update-task off` to remove the task and `gizmo update-task status` to see the task, its last run and its inbox.
 
 A copy under Program Files that Wingman 6.4 updated to 27.1 has no task yet. That update ran 6.4's code, which cannot register one, so each update still needs an administrator. Settings, Updates offers Turn on automatic updates: an administrator approves it once, and from then on the task installs updates. An administrator can also run the `update-task on` command above. The upgrade test checks this (#826, `scripts/upgrade-e2e.js`).
 
