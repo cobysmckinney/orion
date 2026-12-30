@@ -204,8 +204,9 @@ async function writeMerge(group, callModel, signal, limit) {
 // report what is already saved without treating the pass as complete.
 export async function runCurator(options) {
   const results = { merged: [], archived: [], suggested: 0, rejected: 0, unused: [], requests: 0 };
+  let outcome;
   try {
-    return await curate(options, results);
+    outcome = await curate(options, results);
   } catch (error) {
     if (!results.merged.length && !results.archived.length && !results.suggested) throw error;
     results.text = changeSummary(results, "The skill review stopped early.");
@@ -218,6 +219,10 @@ export async function runCurator(options) {
     if (options.signal?.aborted || error?.name === "AbortError") throw error;
     throw new Error(results.text, { cause: error });
   }
+  // Withdrawing permission stops the pass without throwing. A merge that
+  // already committed still needs its own versioned Undo notice.
+  if (outcome?.interrupted) options.onPartial?.(outcome);
+  return outcome;
 }
 
 // callModel(prompt, signal) -> { text }. Returns null if a model review
@@ -313,7 +318,10 @@ async function curate({ skills, callModel, signal, mode = "auto", readMode = () 
   // Even a local inactivity check covers the week. Otherwise rejecting an
   // archive for the only skill would bring it back on the next turn.
   if (currentMode() !== "off") markCurated(next);
-  results.text = curatorSummary(results, records.length, permitted);
+  else if (results.requests || results.archived.length || results.suggested) results.interrupted = true;
+  results.text = results.interrupted
+    ? changeSummary(results, "The skill review stopped early.")
+    : curatorSummary(results, records.length, permitted);
   return results;
 }
 
