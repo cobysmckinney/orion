@@ -526,29 +526,95 @@ test("a linked category here is a conflict, and --replace moves the link aside, 
   assert.equal(readFileSync(join(home, ".edith", "skills", "invoice.md"), "utf8"), "# Send the invoice\n");
 });
 
-test("an export ignores a session's temporary files even when they disappear during the copy", (t) => {
-  const home = machineA();
-  const sessions = join(home, ".edith", "sessions");
-  const temporary = [join(sessions, "state.lock"), join(sessions, "save.tmp")];
-  write(temporary[1], "transient");
+function removeAfterListing(t, directory, files) {
   const read = fs.readdirSync;
   let released = false;
   const mock = t.mock.method(fs, "readdirSync", (path, ...args) => {
     const entries = read(path, ...args);
-    if (path === sessions && !released) {
+    if (path === directory && !released) {
       released = true;
-      for (const file of temporary) rmSync(file);
+      for (const file of files) rmSync(join(directory, file));
     }
     return entries;
   });
   syncBuiltinESMExports();
-  try {
-    const { folder, manifest } = exportData(fresh("vanishing"), { home });
-    assert.equal(released, true);
-    assert.equal(manifest.categories.find((entry) => entry.id === "sessions").files, 1);
-    assert.deepEqual(readdirSync(join(folder, DATA_FOLDER, "sessions")), ["2026-11-01-chat.json"]);
-  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  return () => released;
+}
+
+test("an export ignores a session's temporary files even when they disappear during the copy", (t) => {
+  const home = machineA();
+  const sessions = join(dataDir({ home }), "sessions");
+  write(join(sessions, "save.tmp"), "transient");
+  const released = removeAfterListing(t, sessions, ["state.lock", "save.tmp"]);
+  const { folder, manifest } = exportData(fresh("vanishing"), { home });
+  assert.equal(released(), true);
+  assert.equal(manifest.categories.find((entry) => entry.id === "sessions").files, 1);
+  assert.deepEqual(readdirSync(join(folder, DATA_FOLDER, "sessions")), ["2026-11-01-chat.json"]);
 });
+
+test("a listed conversation disappearing stops the export, names the category and offers a retry", (t) => {
+  const home = machineA(), folder = fresh("vanishing-chat");
+  const sessions = join(dataDir({ home }), "sessions");
+  const removed = removeAfterListing(t, sessions, ["2026-11-01-chat.json"]);
+  assert.throws(() => exportData(folder, { home }), error => {
+    assert.match(error.message, /Saved and recovered conversations.*export again/i);
+    assert.doesNotMatch(error.message, /ENOENT|2026-11-01-chat/);
+    assert.equal(error.cause.code, "ENOENT");
+    return true;
+  });
+  assert.equal(removed(), true);
+  assert.equal(existsSync(join(folder, DATA_FOLDER)), false);
+  assert.equal(existsSync(join(folder, MANIFEST_NAME)), false);
+  write(join(sessions, "replacement.json"), "{}");
+  assert.equal(exportData(folder, { home }).manifest.categories.find(entry => entry.id === "sessions").files, 1);
+});
+
+// Ordinary files are copied directly. Recovery chats and schedules are
+// opened first to detach the original computer's process registrations.
+for (const [file, operation, message] of [
+  ["notes.md", "copyFileSync", /Notes.*export again/i],
+  ["schedule.json", "openSync", /Scheduled tasks and bots.*export again/i],
+  [join("sessions", "2026-11-01-chat.json"), "openSync", /Saved and recovered conversations.*export again/i],
+]) {
+  test(`losing ${file} just before copying stops the CLI export without masking permission errors`, t => {
+    const home = machineA(), folder = fresh("vanishing-source");
+    const profile = dataDir({ home }), source = join(profile, file);
+    const chat = join("sessions", "2026-11-01-chat.json");
+    write(join(profile, chat), JSON.stringify({ version: 1, recovery: true, owner: { pid: 42 } }));
+    write(join(profile, "schedule.json"), JSON.stringify({ jobs: [{ id: "j1", child_pid: 42 }] }));
+    write(join(profile, "notes.md"), "Keep this note.");
+    const original = readFileSync(source);
+    const copy = fs[operation];
+    const denied = Object.assign(new Error("Copy denied"), { code: "EACCES" });
+    let remove = false;
+    const mock = t.mock.method(fs, operation, (from, ...args) => {
+      if (from === source) {
+        if (!remove) throw denied;
+        rmSync(source);
+      }
+      return copy(from, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => exportData(folder, { home }), error => error === denied);
+      remove = true;
+      const messages = [];
+      assert.equal(runTransfer("export", [folder], { home, write: line => messages.push(line) }), 1);
+      assert.match(messages.join("\n"), message);
+      assert.doesNotMatch(messages.join("\n"), /ENOENT|notes\.md|schedule\.json|2026-11-01-chat/);
+      assert.deepEqual(readdirSync(folder), []);
+    } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+
+    write(source, original);
+    exportData(folder, { home });
+    const payload = join(folder, DATA_FOLDER);
+    assert.equal(JSON.parse(readFileSync(join(payload, chat), "utf8")).owner, null);
+    assert.deepEqual(JSON.parse(readFileSync(join(payload, "schedule.json"), "utf8")).jobs, [{ id: "j1" }]);
+    assert.equal(readFileSync(join(payload, "notes.md"), "utf8"), "Keep this note.");
+    assert.deepEqual(readFileSync(source), original);
+  });
+}
 
 test("the manifest measures exported bytes and reports skipped links inside copied folders", () => {
   const home = machineA();
