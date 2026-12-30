@@ -2,12 +2,13 @@
 // returning author sees their own work from a previous exchange.
 import { botMentions, invitationLimit, MAIN_BOT_IDENTITY, MAX_INVITES } from "../bot-mentions.js";
 import {
-  acknowledgedHandoff, acknowledgesWork, completedHandoff, failedHandoff, MAX_BOT_POST,
+  acknowledgedHandoff, acknowledgesWork, beforeRevisionLookups, completedHandoff, failedHandoff, MAX_BOT_POST,
   recordContribution, retryDirection, savedBotHandoff,
 } from "../bot-handoff.js";
 import { replyProse } from "./history-view.js";
 import { ownToolArgs } from "../features/index.js";
 import { toolDefinition } from "../features/tool-definition.js";
+import { isReadOnlyTool } from "../tool-definitions.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { teamGuidance } from "../learning/teamwork.js";
 import { teamLearningAllowed } from "../learning/team-chats.js";
@@ -423,18 +424,18 @@ export async function startBotBoard(ctx, turn, offered) {
   const hint = (forLead = false) => invitationHint(invitations, matches, board.previous || board.resume,
     forLead && !posts.length && !invitations.notices.length ? board.lastContributors : null);
 
+  let onlyReads = true;
   turn.finishBoard = (reply, failed) => {
     if (!ready() || turn.signal.aborted || turn.current.cutShort || (invitations.notices.length && !members.length)) return null;
     const final = turn.history.at(-1);
-    // If the provider failed before the lead produced anything, the
-    // last delivered version is still the one the user can edit. Never
-    // import another chat's work on failure or publish unfinished posts.
-    if (failed) return final === turn.userMessage && !turn.ranTools ? failedHandoff(board, reply.id) : null;
-    if (final?.role !== "assistant" || final.tool_calls?.length) return null;
-    // A lead can report a guest failure. Keep the last complete version
-    // of a shared assignment instead of crediting only whoever replied.
-    if (reply.outcome === "Partial" && !turn.ranTools &&
-        [...board.contacted].some(id => !board.work.has(id))) return failedHandoff(board, reply.id);
+    if (!failed && (final?.role !== "assistant" || final.tool_calls?.length)) return null;
+    // A returning contributor can disappear before their first call. Never
+    // replace the delivered draft with just the edits that happened to land.
+    if (failed || (reply.outcome === "Partial" && board.previous?.some(member => !board.work.has(member.id)))) {
+      if (!onlyReads || (turn.ranTools && !board.contacted.size)) return null;
+      const end = beforeRevisionLookups(turn.history, turn.history.length - (failed ? 0 : 1), reply);
+      return turn.history[end - 1] === turn.userMessage ? failedHandoff(board, reply.id) : null;
+    }
     const handoff = completedHandoff(board, reply.id, replyProse(final.content, turn.mode === "bridge"));
     return savedBotHandoff(handoff, reply, lead.id);
   };
@@ -608,6 +609,7 @@ export async function startBotBoard(ctx, turn, offered) {
   // object to the handler, even when several calls name the same bot.
   turn.policy = { ...turn.policy, takeReply, resultPreview, prepareCalls(_turn, tools) {
     for (const tool of tools) {
+      if (!isReadOnlyTool(tool.name, turn.toolset.definitions, tool.args)) onlyReads = false;
       if (tool.name !== ASK || tool.invalid) continue;
       const member = members.find(candidate => tag(candidate) === tool.args?.bot);
       if (!member) continue;

@@ -1,4 +1,4 @@
-// A terminal draft belongs to one conversation until a turn accepts it.
+// Drafts and live shell sessions belong to one conversation.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -10,7 +10,9 @@ const { workspace, quitAfter } = agentFixture("agent-session-commands");
 const { ATTACHMENTS_DIR, CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { stageAttachmentFromBytes } = await import("../src/attachments.js");
-const { loadSession, saveRecovery } = await import("../src/sessions.js");
+const { featureToolLocation } = await import("../src/features/index.js");
+const { default: shellFeature } = await import("../src/features/shell-session.js");
+const { loadSession, saveRecovery, saveSession } = await import("../src/sessions.js");
 const { final, recordingProvider } = await import("./helpers/model-replies.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
 writeFileSync(CONFIG_PATH, baseConfig + "LEARNING=off\n");
@@ -80,7 +82,15 @@ test("a workflow still loading when /new runs cannot take the new conversation's
   assert.equal(agent.conversation[0].attachments[0].path, fresh.copy);
 });
 
-test("/resume releases the draft only after the replacement checkpoint succeeds", async () => {
+// Give the next agent a shell we can inspect without starting PowerShell.
+function captureShellState(t) {
+  const state = shellFeature.createState();
+  t.mock.method(shellFeature, "createState", () => state, { times: 1 });
+  return state;
+}
+
+test("/resume releases the draft and shell only after the replacement checkpoint succeeds (#1118)", async t => {
+  const state = captureShellState(t);
   let fail = false;
   const { agent, ui } = await start({ saveRecovery(...args) {
     if (fail) throw new Error("fixture checkpoint failed");
@@ -92,22 +102,54 @@ test("/resume releases the draft only after the replacement checkpoint succeeds"
   const id = agent.reopenSessionId;
   await agent.submit("/new");
   const draft = await stage(agent, "draft.txt");
+  const session = { location: join(workspace, "old-subfolder"), dispose: t.mock.fn(async () => {}) };
+  state.session = session;
+  const location = () => featureToolLocation({ [shellFeature.name]: state }, { name: "run_shell", args: { command: "pwd" } });
   fail = true;
   await agent.submit(`/resume ${id}`);
   assert.match(ui.events.at(-1)[2], /fixture checkpoint failed/);
   assert.ok(existsSync(draft.copy));
+  assert.equal(state.session, session);
+  assert.equal(session.dispose.mock.callCount(), 0);
+  assert.equal(location(), process.platform === "win32" ? session.location : undefined);
   await agent.submit("/attach");
   assert.match(ui.events.at(-1)[2], /draft\.txt/);
   fail = false;
   await agent.submit(`/resume ${id}`);
   assert.equal(agent.conversation[0].attachments[0].path, saved.copy);
   assert.equal(existsSync(draft.copy), false);
+  assert.equal(state.session, null);
+  assert.equal(location(), undefined);
+  assert.equal(session.dispose.mock.callCount(), 1);
   await agent.submit("Continue without the draft");
   assert.doesNotMatch(JSON.stringify(agent.conversation), /draft\.txt/);
   await agent.quit();
+  assert.equal(session.dispose.mock.callCount(), 1);
   assert.equal(readFileSync(saved.copy, "utf8"), "Contents of saved.txt");
   assert.ok(existsSync(draft.original));
 });
+
+for (const same of [true, false]) {
+  test(`/resume drops the old shell once with ${same ? "the same" : "a different"} chosen folder (#1118)`, async t => {
+    const current = join(workspace, "current");
+    const directory = same ? current : join(workspace, "other");
+    for (const folder of [current, directory]) mkdirSync(folder, { recursive: true });
+    const saved = saveSession({ directory, messages: [{ role: "user", content: "Earlier conversation" }], model: "fixture", toolMode: "native" });
+    const state = captureShellState(t);
+    const { agent } = await start();
+    agent.setDirectory(current);
+    await agent.submit("Current conversation");
+    const dispose = t.mock.fn(async () => { throw new Error("fixture cleanup failed"); });
+    state.session = { location: join(current, "subfolder"), dispose };
+    await agent.submit(`/resume ${saved.id}`);
+    assert.equal(agent.conversation[0].content, "Earlier conversation");
+    assert.equal(agent.directory, directory);
+    assert.equal(state.session, null);
+    assert.equal(dispose.mock.callCount(), 1);
+    await agent.quit();
+    assert.equal(dispose.mock.callCount(), 1);
+  });
+}
 
 test("quit releases an unsent draft, while an exit declined by the host leaves it intact", async () => {
   const { agent, ui } = await start({ requestExit: () => {} });

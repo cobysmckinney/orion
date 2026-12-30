@@ -8,6 +8,7 @@ import { EventEmitter } from "node:events";
 import { runInNewContext } from "node:vm";
 import { setImmediate as turn } from "node:timers/promises";
 import { agentFixture, removeTree } from "./helpers/fixture-home.js";
+import { scheduledChild } from "./helpers/scheduler-child.js";
 
 const { workspace } = agentFixture("scheduled-desktop");
 const { CONFIG_DIR } = await import("../src/constants.js");
@@ -82,7 +83,7 @@ function desktop(scheduler, tray) {
 // record every irreversible step.
 async function desktopWithChat(t, failure, { tray = false, reply = async () => final("Saved.") } = {}) {
   saveConfig({ RECOVERY_ENABLED: "0" });
-  const scheduler = { runInFlight: false, stop: t.mock.fn(), idle: async () => true };
+  const scheduler = { runInFlight: false, runCount: 0, stop: t.mock.fn(), idle: async () => true };
   const host = desktop(scheduler, tray);
   const store = { load: () => null, save: data => { host.saved = data; } };
   const manager = createChatManager({
@@ -173,6 +174,27 @@ test("only an explicit Quit without saving can discard a failed save", async t =
   assert.equal(host.prompts[0].buttons[host.response], "Quit without saving");
   assert.equal(chat.ui.closed, true);
   assert.deepEqual(host.calls, ["handover", "destroy", "quit"]);
+});
+
+test("a second scheduled run starting during the save warning keeps the app open", async t => {
+  const { host, chat, restore } = await desktopWithChat(t, "conversation");
+  host.scheduler.runInFlight = true;
+  host.scheduler.runCount = 1;
+  host.app.emit("before-quit");
+  host.dialog.showMessageBox = async (_window, options) => {
+    if (!options.buttons.includes("Quit without saving")) return { response: 0 };
+    host.scheduler.runCount = 2;
+    return { response: 2 };
+  };
+  try {
+    host.window.close();
+    await turn();
+    assert.equal(host.scheduler.runCount, 2);
+    assert.equal(chat.ui.closed, false);
+    assert.equal(host.scheduler.stop.mock.callCount(), 0);
+    assert.match(host.prompts[0].message, /new task/);
+    assert.deepEqual(host.calls, []);
+  } finally { restore(); }
 });
 
 test("a task started during the save warning cannot be discarded by an earlier quit", async t => {
@@ -312,7 +334,13 @@ async function activeRun(t, once = false) {
   if (once) t.mock.timers.reset();
   else queueJobRun(job.id);
   const scheduler = startScheduler({ role: "desktop", intervalMs: 60_000,
-    runJob: async (_job, { onSpawn }) => { onSpawn(4242); started.resolve(); await finish.promise; return { outcome: "Finished", quiet: true }; },
+    runJob: async (_job, { onSpawn }) => {
+      const exit = scheduledChild(4242, onSpawn);
+      started.resolve();
+      await finish.promise;
+      exit();
+      return { outcome: "Finished", quiet: true };
+    },
     killRun: async pid => { killed.push(pid); finish.resolve(); return true; },
   });
   const ticking = scheduler.tick();
@@ -425,7 +453,7 @@ test("confirmed Force quit lets the scheduler record the interruption before exi
 });
 
 test("a run starting while the chat question was open gets a separate chance to cancel", async () => {
-  const scheduler = { runInFlight: false };
+  const scheduler = { runInFlight: false, get runCount() { return Number(this.runInFlight); } };
   const host = desktop(scheduler, true);
   host.chats.anyTaskRunning = () => true;
   host.chats.runningTasks = () => [{ title: "Chat" }];

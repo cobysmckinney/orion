@@ -173,6 +173,54 @@ let bodies = 0;
 const run = xml => `<w:r>${xml}</w:r>`;
 const text = value => `<w:t xml:space="preserve">${value}</w:t>`;
 
+const alternate = (choices, fallback) =>
+  `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:future="urn:future">${choices}` +
+  (fallback === undefined ? '' : `<mc:Fallback>${fallback}</mc:Fallback>`) + '</mc:AlternateContent>';
+const choice = (requires, xml) => `<mc:Choice Requires="${requires}">${xml}</mc:Choice>`;
+
+test('DOCX reads only the first supported choice, resolving every required prefix in scope', () => {
+  const current = paragraph('Updated status: closed');
+  const previous = paragraph('Previous status: pending');
+  const rebound = `<mc:Choice xmlns:alias="urn:future" Requires="alias">${previous}</mc:Choice>`;
+  const supported = alternate(choice('w future', previous) + rebound + choice('w alias', current) + choice('w', previous),
+    '<w:ins>' + previous + '</w:ins><w:sectPr/>' + alternate(choice('future', previous), previous));
+  const result = body(`<w:sdt xmlns:alias="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${supported}</w:sdt>` + paragraph('After'));
+  assert.deepEqual(result.items, [
+    { section: 1, paragraph: 1, text: 'Updated status: closed' },
+    { section: 1, paragraph: 2, text: 'After' },
+  ]);
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.warnings, []);
+});
+
+test('DOCX fallback and nested alternatives preserve the paragraph numbers of the fallback alone', () => {
+  const read = middle => body(paragraph('Before') + middle + paragraph('After'));
+  const visible = paragraph('Fallback text');
+  const unsupported = choice('future', paragraph('New feature'));
+  const control = read(visible);
+  assert.equal(control.items.at(-1).paragraph, 3);
+  for (const fallback of [visible, alternate(unsupported, visible), alternate(choice('w', visible), paragraph('Older text'))]) {
+    const result = read(alternate(unsupported, fallback));
+    assert.deepEqual(result.items, control.items);
+    assert.equal(result.complete, false);
+    assert.equal(result.warnings.length, 1);
+    assert.match(result.warnings[0], /Word.*omitted.*fallback/i);
+    const excerpt = TOOL_REGISTRY.read_document_excerpt({ handle: result.handle });
+    assert.deepEqual(excerpt.items, control.items);
+    assert.equal(excerpt.complete, false);
+  }
+});
+
+test('DOCX skips unsupported content with no fallback and keeps inline choices inside their run', () => {
+  const missing = alternate(choice('unknown', paragraph('Not available')));
+  const inline = alternate(choice('w', text('A') + '<w:tab/>' + text('B')), text('Wrong') + '<w:br/>');
+  const result = body(missing + `<w:p>${run(text('Before ') + inline + text(' after'))}</w:p>`);
+  assert.deepEqual(result.items, [{ section: 1, paragraph: 1, text: 'Before A\tB after' }]);
+  assert.equal(result.complete, false);
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /Word.*omitted.*no fallback/i);
+});
+
 test('DOCX tab stops are formatting, and tab characters in a run are text', () => {
   const stops = '<w:pPr><w:tabs><w:tab w:val="left" w:pos="2880"/><w:tab w:val="right" w:pos="9360"/></w:tabs></w:pPr>';
   const result = body(`<w:p>${stops}${run(text('Invoice total'))}</w:p><w:p>${stops}</w:p>` +

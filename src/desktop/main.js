@@ -1223,7 +1223,7 @@ async function askAboutQuit(options) {
 }
 
 async function confirmQuit() {
-  const options = quitPromptOptions(chats.runningTasks().length, scheduler.runInFlight);
+  const options = quitPromptOptions(chats.runningTasks().length, scheduler.runCount);
   return (await askAboutQuit(options)).response === 0;
 }
 
@@ -1231,7 +1231,7 @@ async function confirmQuit() {
 // scheduler, recovery ownership and window intact throughout retries.
 async function retryFinalSave() {
   const running = new Set(chats.runningTasks().map(task => task.id));
-  const scheduled = scheduler.runInFlight;
+  const scheduled = scheduler.runCount;
   for (;;) {
     const { response } = await askAboutQuit({
       type: 'warning', title: 'Gizmo', message: CHAT_SAVE_FAILED,
@@ -1241,7 +1241,7 @@ async function retryFinalSave() {
     if (response !== 0 && response !== 2) return false;
     if (closing || stopEverything || relaunchRequested || transfers.pending || transfers.busy || window.isDestroyed()) return false;
     // The previous choice to stop work cannot apply to a newly started task.
-    if ((!scheduled && scheduler.runInFlight) || chats.runningTasks().some(task => !running.has(task.id))) {
+    if (scheduler.runCount > scheduled || chats.runningTasks().some(task => !running.has(task.id))) {
       dialog.showErrorBox('Gizmo stayed open', 'A new task started. Review the work in progress before quitting again.');
       return false;
     }
@@ -1264,12 +1264,12 @@ async function closeChoice() {
   // A quit from the Dock while in the tray: the question needs the window.
   if (inTray) bringWindowForward();
   if (window.isMinimized()) window.restore();
-  const runInFlight = scheduler.runInFlight;
+  const runInFlight = scheduler.runCount;
   const place = TRAY && !quitRequests.asked() ? trayPlace() : null;
   const options = closePromptOptions(chats.runningTasks(), { trayPlace: place, runInFlight });
   const { choice, remember } = closePromptAnswer(await askAboutQuit(options));
   // A scheduled run could have started while the chat question was open.
-  if (choice === 'stop' && !runInFlight && scheduler.runInFlight && !await confirmQuit()) return null;
+  if (choice === 'stop' && scheduler.runCount > runInFlight && !await confirmQuit()) return null;
   // Saved without holding up the window on another process's lock (#915).
   if (remember) saveConfigAsync({ ON_CLOSE: remember }).catch(() => { /* asks again next time */ });
   recordDiagnostic('desktop_close_choice', { outcome: choice ?? 'cancel', mode: remember ? 'remembered' : 'once' });
@@ -1459,10 +1459,10 @@ app.whenReady().then(async () => {
   // A run this app starts may use its browser (src/browser/run-channel.js).
   const runJob = (job, options) => spawnJobProcess(job, { ...options,
     serve: options.automatic ? null : browserRunServer(browserHost, bots.computerFor(ownerOf(job))) });
-  function scheduleEvent({ type, job, result, removed, automatic }) {
+  function scheduleEvent({ type, job, result, removed, automatic, delayText = '' }) {
     if (type === 'started') outreach?.cancel();
     const label = automatic ? "Automatic work" : "Scheduled task";
-    globalActivity(type === 'started' ? `${label} started: ${job.name}` : `${label} ${job.name}: ${result.outcome}`);
+    globalActivity((type === 'started' ? `${label} started: ${job.name}` : `${label} ${job.name}: ${result.outcome}`) + delayText);
     sendEvent({ type: 'schedule-changed' });
     // Scheduled output lives with its task. Never inject it into an idle
     // or busy chat, including when the scheduler failed to save the file.
