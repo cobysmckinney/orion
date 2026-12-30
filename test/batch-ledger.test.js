@@ -15,10 +15,11 @@ const { workspace } = agentFixture("batch-ledger");
 const { CONFIG_PATH, CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
-const { final } = await import("./helpers/model-replies.js");
+const { final, callsWith, scripted: replies } = await import("./helpers/model-replies.js");
 const { TOOL_DEFINITIONS, isReadOnlyTool } = await import("../src/tool-definitions.js");
 const { collectCsvBatch } = await import("../src/document-extraction.js");
 const { createTaskEvidence } = await import("../src/task-evidence.js");
+const { fileRevision } = await import("../src/file-writes.js");
 const features = await import("../src/features/index.js");
 const { accountBatch, validateBatch, createBatch } = await import("../src/features/batch-accounting.js");
 const ledgerFeature = (await import("../src/features/batch-ledger.js")).default;
@@ -187,6 +188,97 @@ for (const [idColumn, expected] of [
     assert.deepEqual(imported.next_ids, ["p1", "p2", "p3"]);
   });
 }
+
+for (const [kind, edit] of [
+  ["identical", { old_str: "before", new_str: "before" }],
+  ["normalized", { old_str: "before\r\n", new_str: "before\n" }],
+  ["overwritten", { old_str: "", new_str: "before\r\n", overwrite: true, expected_revision: fileRevision("before\r\n") }],
+]) {
+  test(`an unchanged linked edit (${kind}) leaves the row open and only the correction verifies`, async () => {
+    const path = join(workspace, `${kind}.csv`), file = join(workspace, `${kind}.txt`);
+    const before = join(workspace, `${kind}-before.csv`), after = join(workspace, `${kind}-after.csv`);
+    writeFileSync(path, `id,destination\na,${file}\n`);
+    writeFileSync(file, "before\r\n");
+    const { agent, results } = await scripted((ledger, step) => {
+      const revision = ledger?.inputRevision;
+      const link = { path: file, batch_link: JSON.stringify({ revision, row_id: "a" }) };
+      return [
+        ["batch_begin", { path, id_column: "id", method_version: "write-v1", parameters: '{"output_path_column":"destination"}' }],
+        ["batch_interpret", { revision, max_items: 1, results: [{ id: "a", decision: "propose", label: "write" }] }],
+        ["edit_file", { ...link, ...edit }],
+        ["read_file", { filename: file }],
+        ["batch_export", { revision, output_path: before }],
+        ["batch_report", { revision }],
+        ["edit_file", { ...link, old_str: "before", new_str: "after" }],
+        ["read_file", { filename: file }],
+        ["batch_export", { revision, output_path: after }],
+        ["batch_report", { revision }],
+      ][step];
+    });
+    const [,, unchanged, firstRead, firstExport, firstReport, corrected, read, exported, report] = results;
+    const { taskBatch, taskEvidence } = agent.sessionSnapshot();
+    await agent.quit();
+    assert.equal(unchanged.action, "unchanged");
+    assert.equal(firstRead.revision, fileRevision("before\r\n"));
+    const counts = { collected: 1, interpreted: 1, proposed: 1, applied: 0, verified: 0, deferred: 0, untouched: 0 };
+    assert.deepEqual(firstExport.counts, counts);
+    assert.deepEqual(firstReport.counts, counts);
+    assert.equal(firstReport.rows[0].effect_state, "not_executed");
+    assert.deepEqual(csvLines(readFileSync(before, "utf8"))[1], ["a", "propose", "write", "not_executed"]);
+    assert.equal(corrected.action, "modified");
+    assert.equal(readFileSync(file, "utf8"), "after\r\n");
+    assert.equal(read.revision, corrected.revision);
+    const edits = taskEvidence.actions.filter(action => action.name === "edit_file");
+    assert.deepEqual(edits.map(action => [action.state, action.unchanged]), [["submitted", true], ["verified", undefined]]);
+    assert.notEqual(edits[0].id, edits[1].id);
+    assert.deepEqual(taskBatch.rows[0].effect, { actionId: edits[1].id, state: "verified" });
+    assert.deepEqual(report.counts, { ...counts, applied: 1, verified: 1 });
+    assert.deepEqual(exported.counts, report.counts);
+    assert.deepEqual(csvLines(readFileSync(after, "utf8"))[1], ["a", "propose", "write", "verified"]);
+  });
+}
+
+test("a saved unchanged edit can be corrected on the first call after resume while unknown edits stay blocked", async () => {
+  const { saveSession } = await import("../src/sessions.js");
+  const path = join(workspace, "prior.csv"), a = join(workspace, "prior-a.txt"), b = join(workspace, "prior-b.txt");
+  writeFileSync(path, `id,destination\na,${a}\nb,${b}\n`);
+  writeFileSync(a, "old");
+  writeFileSync(b, "old");
+  const context = { taskId: "task-prior", signal: new AbortController().signal, state: ledgerFeature.createState() };
+  const { handlers } = ledgerFeature;
+  const { revision } = handlers.batch_begin({ path, id_column: "id", method_version: "write-v1", parameters: '{"output_path_column":"destination"}' }, context);
+  handlers.batch_interpret({ revision, max_items: 2, results: ["a", "b"].map(id => ({ id, decision: "propose", label: "write" })) }, context);
+  const evidence = createTaskEvidence(context.taskId);
+  const unchanged = evidence.record("edit_file", { path: a }, { action: "unchanged" }, "mutating");
+  const unknown = evidence.record("edit_file", { path: b }, { outcome_unknown: true }, "mutating");
+  // Older sessions counted the first receipt as an applied edit.
+  const taskBatch = JSON.parse(JSON.stringify(context.state.ledger));
+  taskBatch.rows[0].effect = { actionId: unchanged.id, state: "applied" };
+  taskBatch.rows[1].effect = { actionId: unknown.id, state: "unknown" };
+  const saved = saveSession({ messages: [{ role: "user", content: "Write both rows" }], toolMode: "native", taskBatch, taskEvidence: evidence.snapshot() });
+  const correct = (file, row_id) => callsWith("edit_file", { path: file, old_str: "old", new_str: "new", batch_link: JSON.stringify({ revision, row_id }) });
+  const agent = createAgent(approvingUi({ recordReset: true }), {
+    executeLlmCall: replies(correct(a, "a"), callsWith("read_file", { filename: a }), callsWith("read_file", { filename: b }), correct(b, "b"), final()),
+    loadCustomTools: async () => [],
+  });
+  try {
+    await agent.start();
+    await agent.submit(`/resume ${saved.id}`);
+    const restored = agent.sessionSnapshot().taskBatch;
+    assert.deepEqual(restored.rows.map(row => row.effect.state), ["not_executed", "unknown"]);
+    await agent.submit(`/continue ${context.taskId} Correct the edits`);
+    const snapshot = agent.sessionSnapshot();
+    const actions = snapshot.taskEvidence.actions;
+    assert.deepEqual(actions.map(action => action.state), ["submitted", "outcome_unknown", "verified"]);
+    assert.equal(actions[0].unchanged, true);
+    assert.deepEqual(snapshot.taskBatch.rows.map(row => row.effect), [
+      { actionId: actions[2].id, state: "verified" }, { actionId: unknown.id, state: "unknown" },
+    ]);
+    assert.equal(readFileSync(a, "utf8"), "new");
+    assert.equal(readFileSync(b, "utf8"), "old");
+    assert.equal(JSON.parse(agent.conversation.filter(message => message.role === "tool").at(-1).content).blocked_by_batch, true);
+  } finally { await agent.quit(); }
+});
 
 test("a ledger saved before the binding existed still works with the four source fields", () => {
   const source = join(workspace, "legacy.csv");

@@ -126,8 +126,15 @@ function rowWithReceipt(taskId, row, action) {
       !LINKED_TOOLS.includes(action.name) || row.effect && row.effect.actionId !== action.id && row.effect.state !== 'not_executed') {
     throw new Error('Batch row/action receipt mismatch.');
   }
-  const next = action.state === 'verified' ? 'verified' : action.state === 'submitted' ? 'applied' : action.state === 'not_executed' ? 'not_executed' : 'unknown';
-  if (row.effect?.state === 'verified' && next !== 'verified' || row.effect?.state === 'applied' && !['applied', 'verified'].includes(next)) {
+  // The edit ran but wrote nothing. Older ledgers counted this same
+  // receipt as applied, so allow that correction without loosening retries
+  // for a different action or for a change that was actually verified.
+  const unchanged = action.name === 'edit_file' && action.state === 'submitted' && action.unchanged === true && action.expectedRevision == null;
+  const next = action.state === 'verified' ? 'verified'
+    : unchanged || action.state === 'not_executed' ? 'not_executed'
+    : action.state === 'submitted' ? 'applied' : 'unknown';
+  if (row.effect?.state === 'verified' && next !== 'verified' ||
+      row.effect?.state === 'applied' && !unchanged && !['applied', 'verified'].includes(next)) {
     throw new Error('Batch action receipt cannot regress.');
   }
   if (row.effect?.actionId === action.id && row.effect.state === next) return row;

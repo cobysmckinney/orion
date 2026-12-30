@@ -412,8 +412,12 @@ export default {
   session: {
     ...batchField,
     save: state => state?.ledger ?? null,
-    restore(state, value, { taskId }) {
-      if (state) state.ledger = value != null && value.taskId === taskId ? value : null;
+    restore(state, value, { taskId, taskEvidence }) {
+      if (!state) return;
+      state.ledger = value != null && value.taskId === taskId ? value : null;
+      // A correction may be the very first call after resuming an older
+      // ledger that counted an unchanged edit as applied.
+      if (state.ledger && taskEvidence) dispatch.afterEvidence(taskEvidence, { state });
     },
   },
   createState: () => ({ ledger: null }),
