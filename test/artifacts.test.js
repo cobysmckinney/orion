@@ -672,6 +672,58 @@ test("a chart can store categories and values directly in the slide deck", () =>
   assert.match(outline.text, /Sales: -4, , 0/);
 });
 
+function chartXml(plots) {
+  return '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea>' +
+    plots + '</c:plotArea></c:chart></c:chartSpace>';
+}
+
+function chartSeries(name, values) {
+  const points = (items) => items.map((value, index) => value === null ? "" : `<c:pt idx="${index}"><c:v>${value}</c:v></c:pt>`).join("");
+  return `<c:ser><c:tx><c:v>${name}</c:v></c:tx><c:cat><c:strLit>${points(values.map((_value, index) => "Q" + (index + 1)))}</c:strLit></c:cat>` +
+    `<c:val><c:numLit>${points(values)}</c:numLit></c:val></c:ser>`;
+}
+
+// Keep the writer's slide, relationships and layout, replacing just the chart
+// with a form an imported presentation can use.
+async function presentationWithChart(plots) {
+  const written = await writeDeck(validateDeckSpec({ slides: [DECK.slides[2]] }));
+  const zip = await JSZip.loadAsync(written.bytes);
+  const [part] = zip.file(/^ppt\/charts\/chart\d+\.xml$/);
+  zip.file(part.name, chartXml(plots), { createFolders: false });
+  return parsePresentation(await zip.generateAsync({ type: "nodebuffer" }));
+}
+
+test("a combined chart keeps both plots in the outline and flags the partial drawing in either order (#1217)", async () => {
+  const bars = `<c:barChart>${chartSeries("Sales", [4, 7])}<c:axId val="10"/><c:axId val="20"/></c:barChart>`;
+  const line = `<c:lineChart>${chartSeries("Goal", [8, 9])}<c:axId val="10"/><c:axId val="30"/></c:lineChart>`;
+  for (const plots of [bars + line, line + bars]) {
+    const deck = await presentationWithChart(plots);
+    const chart = deck.slides[0].elements.find(element => element.type === "chart").chart;
+    const outline = presentationOutline(deck);
+    assert.match(outline.text, /Chart \(bar\).*Categories: Q1, Q2\n  Sales: 4, 7/);
+    assert.match(outline.text, /Chart \(line\).*Categories: Q1, Q2\n  Goal: 8, 9/);
+    assert.equal(outline.truncated, false);
+    assert.deepEqual(Object.fromEntries(chart.plots.map(plot => [plot.kind, plot.axisIds])), { bar: ["10", "20"], line: ["10", "30"] });
+    assert.match(deck.warnings.join(" "), /partial chart preview/i);
+    const svg = chartSvg(chart);
+    assert.equal((svg.match(/<rect /g) ?? []).length, 2, "only Sales is drawn as bars");
+    assert.match(svg, /<text [^>]*>Partial chart preview.*<\/text>/);
+    assert.match(renderPresentationHtml(deck), /<p class="notice">Partial chart preview/);
+  }
+});
+
+test("the series limit applies across plots and a partial outline says so (#1217)", () => {
+  const bars = `<c:barChart>${chartSeries("Sales", [1]).repeat(23)}</c:barChart>`;
+  const lines = `<c:lineChart>${chartSeries("Goal", [2])}${chartSeries("Extra", [3])}</c:lineChart>`;
+  const chart = chartOf(chartXml(bars + lines), {});
+  const outline = presentationOutline({ slides: [{ elements: [{ type: "chart", chart }] }] });
+  assert.equal(outline.truncated, true);
+  assert.match(outline.text, /Goal: 2/);
+  assert.doesNotMatch(outline.text, /Extra/);
+  assert.match(outline.text, /some chart series/i);
+  assert.match(chartSvg(chart), /Partial chart preview/);
+});
+
 test("a chart's point indexes are read only within its cache and a fixed limit (#384)", () => {
   const chart = (categories, values) => `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/>` +
     `<c:ser><c:tx><c:v>Sales</c:v></c:tx><c:cat><c:strRef><c:strCache>${categories}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache>${values}</c:numCache></c:numRef></c:val></c:ser>` +
