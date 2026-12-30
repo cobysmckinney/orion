@@ -82,6 +82,69 @@ for (const { name, tool, result, expected } of commandFailures) {
   });
 }
 
+for (const tty of [false, true]) {
+  test(`a resumed task's first answer belongs only to its question (${tty ? "keyboard" : "pipe"})`, async () => {
+    const t = terminal(tty);
+    try {
+      const received = [];
+      const idle = t.ui.readLine().then(line => received.push(line));
+      t.ui.setState("Working", true);
+      const answer = t.ui.askUser({ question: "Which file?", options: ["one", "two"] });
+      t.stdin.write("2\n");
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(received, []);
+      assert.equal(await answer, "two");
+      t.ui.setState("Continuing", true);
+      t.stdin.write("next task\nlater task\n");
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(received, []);
+      assert.equal(t.ui.pendingInput(), 2);
+      t.ui.setState("Ready");
+      await idle;
+      assert.deepEqual(received, ["next task"]);
+      assert.equal(await t.ui.readLine(), "later task");
+      assert.equal(t.ui.pendingInput(), 0);
+    } finally { t.ui.close(); }
+  });
+}
+
+test("a draft at automatic resume stays queued through the question and cancellation", async () => {
+  const t = terminal(true);
+  try {
+    const idle = t.ui.readLine();
+    t.stdin.write("finish");
+    t.ui.setState("Working", true);
+    const answer = t.ui.askUser({ question: "Which file?" });
+    t.stdin.write(" this later\r");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(t.ui.pendingInput(), 1);
+    t.stdin.write("notes.txt\r");
+    assert.equal(await answer, "notes.txt");
+    const next = t.ui.askUser({ question: "Which folder?" });
+    t.ui.cancelModal();
+    assert.equal(await next, null);
+    assert.equal(t.ui.pendingInput(), 1);
+    t.ui.setState("Ready");
+    assert.equal(await idle, "finish this later");
+    assert.equal(t.ui.pendingInput(), 0);
+  } finally { t.ui.close(); }
+});
+
+test("a resumed task returns the keyboard to the idle reader even with no queued line", async () => {
+  const t = terminal(true);
+  try {
+    const idle = t.ui.readLine();
+    t.ui.setState("Working", true);
+    const answer = t.ui.askUser({ question: "Which file?" });
+    t.stdin.write("notes.txt\r");
+    assert.equal(await Promise.race([answer, idle.then(() => "idle")]), "notes.txt");
+    t.ui.setState("Ready");
+    t.stdin.write("another task\r");
+    assert.equal(await idle, "another task");
+    assert.equal(t.ui.pendingInput(), 0);
+  } finally { t.ui.close(); }
+});
+
 test("typed stop dispatches immediately while no prompt is awaiting input", () => {
   const t = terminal();
   try {

@@ -169,15 +169,43 @@ export function credentialPrompt({ host, address } = {}, clean = terminalText) {
 // cancelled never opens, discards a draft or changes how input is echoed.
 // Keyboard input typed ahead stays queued during fresh prompts. Piped
 // input is always consumed in order, including after EOF.
-export function terminalLines({ typed = true, closed, show, finish, replay, now = Date.now }) {
+export function terminalLines({ typed = true, closed, show, finish, suspend, replay, now = Date.now }) {
   const lines = [];
   const waiters = [];
+  let current;
+  let busy = false;
 
-  // Count only time the prompt owned the keyboard, excluding its wait
-  // in the queue and any delay before the caller resumes after an answer.
-  function present(waiter) {
-    show(waiter);
-    if (waiter.onElapsed) waiter.shownAt = now();
+  function takeLine() {
+    const line = lines.shift();
+    replay?.(line);
+    return line;
+  }
+
+  // An automatic continuation can start while the main loop already
+  // awaits a line. Keep its place, but let only prompts read until Ready.
+  function presentNext() {
+    while (!current && !closed()) {
+      const waiter = waiters.find(item => !busy || !item.idle);
+      if (!waiter) return;
+      if (lines.length && (!waiter.fresh || !typed)) {
+        deliver(waiter, takeLine());
+        continue;
+      }
+      current = waiter;
+      show(waiter);
+      // Time spent queued does not arm an approval.
+      if (waiter.onElapsed) waiter.shownAt = now();
+    }
+  }
+
+  function setBusy(value) {
+    if (busy === value) return;
+    busy = value;
+    if (busy && current?.idle) {
+      current = undefined;
+      suspend?.();
+    }
+    presentNext();
   }
 
   function deliver(waiter, value) {
@@ -185,10 +213,11 @@ export function terminalLines({ typed = true, closed, show, finish, replay, now 
     if (index < 0) return;
     waiters.splice(index, 1);
     waiter.signal?.removeEventListener("abort", waiter.abort);
-    if (index === 0) {
+    if (current === waiter) {
+      current = undefined;
       waiter.onElapsed?.(waiter.shownAt === undefined ? 0 : now() - waiter.shownAt);
       finish(waiter, value);
-      if (waiters.length) present(waiters[0]);
+      presentNext();
     }
     waiter.resolve(value);
   }
@@ -196,26 +225,28 @@ export function terminalLines({ typed = true, closed, show, finish, replay, now 
   function readLine(prompt, { signal, secret = false, commands = prompt === undefined, fresh = false, onElapsed } = {}) {
     if (signal?.aborted) return Promise.resolve(null);
     fresh = fresh || secret;
-    if ((!fresh || !typed) && lines.length) {
-      const line = lines.shift();
-      replay?.(line);
-      return Promise.resolve(line);
-    }
-    if (closed()) return Promise.resolve(null);
+    if (closed()) return Promise.resolve(lines.length && (!fresh || !typed) ? takeLine() : null);
+    const idle = prompt === undefined && !fresh;
     return new Promise((resolve) => {
-      const waiter = { prompt, secret, commands: commands && !secret, fresh, signal, resolve, onElapsed };
+      const waiter = { prompt, secret, commands: commands && !secret, fresh, idle, signal, resolve, onElapsed };
       waiter.abort = () => deliver(waiter, null);
       signal?.addEventListener("abort", waiter.abort, { once: true });
       waiters.push(waiter);
-      if (waiters.length === 1) present(waiter);
+      presentNext();
     });
   }
 
   return {
-    lines, readLine,
-    get current() { return waiters[0]; },
-    answer(value) { if (waiters.length) deliver(waiters[0], value); },
-    cancelAll() { while (waiters.length) waiters.at(-1).abort(); },
+    lines, readLine, setBusy,
+    get current() { return current; },
+    answer(value) { if (current) deliver(current, value); },
+    cancelAll() {
+      // Stopping a run dismisses its prompts. Only closing the terminal
+      // also cancels the main loop's suspended read.
+      for (const waiter of [...waiters].reverse()) {
+        if (!busy || !waiter.idle || closed()) waiter.abort();
+      }
+    },
   };
 }
 

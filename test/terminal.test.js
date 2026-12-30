@@ -80,6 +80,7 @@ for (const [kind, [tool, options]] of Object.entries(APPROVALS)) {
       t.stdin.write("n\r");
       assert.equal(await approval, false);
       assert.equal(t.ui.pendingInput(), 3, "the earlier lines stay queued for the next task");
+      t.ui.setState("Ready");
       assert.equal(await t.ui.readLine(), "y");
     } finally { t.ui.close(); }
   });
@@ -121,6 +122,7 @@ for (const rows of [undefined, 24]) {
       t.clock.time += READ_TIME_MS;
       t.stdin.write("y\r");
       assert.equal(await approval, true);
+      t.ui.setState("Ready");
       assert.equal(await t.ui.readLine(), "read it carefully", "the sentence is kept for the next task");
     } finally { t.ui.close(); }
   });

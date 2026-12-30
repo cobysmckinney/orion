@@ -65,7 +65,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
   const color = createColorizer(stdout);
 
   const entries = [];
-  const lineInput = terminalLines({ typed, now, closed: () => closed, show: showPrompt, finish: finishPrompt });
+  const lineInput = terminalLines({ typed, now, closed: () => closed, show: showPrompt, finish: finishPrompt, suspend: hidePrompt });
   const lineBuffer = lineInput.lines;
   let closed = false;
   let collapsed = true;
@@ -159,8 +159,13 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
     if (interactive) rl.prompt(true);
   }
 
-  function finishPrompt({ secret, abort }, value) {
+  function hidePrompt() {
     commandPicker?.setEnabled(false);
+    rl.setPrompt("");
+  }
+
+  function finishPrompt({ secret, abort }, value) {
+    hidePrompt();
     if (value === null) {
       discardPaste = pasting;
       pastedLines.length = 0;
@@ -181,7 +186,6 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
       secretInput = false;
       if (!screen) writeDisplay("\n");
     } else if (value !== null) lastInput = value;
-    rl.setPrompt("");
   }
 
   // A line still being typed when a fresh prompt opens is not its answer
@@ -342,6 +346,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
     setState(value, isBusy = false) {
       phase = value;
       busy = isBusy;
+      lineInput.setBusy(busy);
       if (busy) {
         if (!statusTimer && interactive && !closed) statusTimer = setInterval(() => renderStatus(phase), 250);
         statusTimer?.unref?.();

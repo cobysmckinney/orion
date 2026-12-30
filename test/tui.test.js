@@ -86,11 +86,18 @@ test("lines sent while busy are queued; steering commands act at once", async ()
   const t = harness();
   const submitted = [];
   const cancels = [];
+  const received = [];
   t.ui.onSubmit = (line) => submitted.push(line);
   t.ui.onCancel = (...args) => cancels.push(args);
+  const idle = t.ui.readLine().then(line => received.push(line));
   t.ui.setState("Working", true);
   t.type("later please");
   t.press("return");
+  const question = t.ui.askUser({ question: "Which file?" });
+  t.type("notes.txt");
+  t.press("return");
+  assert.equal(await question, "notes.txt");
+  assert.deepEqual(received, []);
   t.type("/update use the other file");
   t.press("return");
   t.type("/stop");
@@ -102,7 +109,31 @@ test("lines sent while busy are queued; steering commands act at once", async ()
   t.press("escape");
   assert.deepEqual(cancels.at(-1), [false, "Esc"]);
   t.ui.setState("Ready", false);
-  assert.equal(await t.ui.readLine(), "later please");
+  await idle;
+  assert.deepEqual(received, ["later please"]);
+  assert.equal(t.ui.pendingInput(), 0);
+  assert.equal(t.items().filter(item => item.kind === "user" && item.text === "later please").length, 1);
+});
+
+test("a suspended idle reader can be cancelled or closed without taking a prompt's answer", async () => {
+  const t = harness();
+  const abort = new AbortController();
+  const first = t.ui.readLine(undefined, { signal: abort.signal });
+  t.ui.setState("Working", true);
+  const question = t.ui.askUser({ question: "Which file?" });
+  abort.abort();
+  assert.equal(await first, null);
+  assert.equal(t.snapshot().card.kind, "question");
+  t.type("notes.txt");
+  t.press("return");
+  assert.equal(await question, "notes.txt");
+  t.type("later");
+  t.press("return");
+  const idle = t.ui.readLine();
+  await flush();
+  assert.equal(t.ui.pendingInput(), 1);
+  t.ui.close();
+  assert.equal(await idle, null);
 });
 
 test("approvals ignore keys that come too soon and leave the draft alone", async () => {
@@ -244,6 +275,7 @@ test("a question arriving in the middle of a draft never takes it as the answer"
   t.type("2");
   t.press("return");
   assert.equal(await answer, "blue");
+  t.ui.setState("Ready");
   assert.equal(await t.ui.readLine(), "1");
 });
 
@@ -369,6 +401,7 @@ test("an unnamed hidden answer is never a queued task or a steering command", as
   t.press("return");
   assert.equal(await secret, "/update secret-fixture");
   assert.doesNotMatch(JSON.stringify(t.snapshot()), /secret-fixture/);
+  t.ui.setState("Ready");
   assert.equal(await t.ui.readLine(), "queued task");
 });
 
