@@ -1238,6 +1238,18 @@ async function checkBotHistory() {
   try {
     await shortcut('k');
     await until("document.activeElement.id === 'history-search' && document.querySelector('.history-status')?.textContent.includes('Searching')", 'bot history opens in search');
+    await press('ArrowDown', 40);
+    await until("document.activeElement.matches('[data-live-chat] .history-hit')", 'open conversations are available before saved results');
+    await press('ArrowUp', 38);
+    await until("document.activeElement.id === 'history-search'", 'up returns to History search');
+    await check('open conversations', { keys: false, required: ['[data-live-chat] .history-hit', '[data-live-chat] button[aria-label^=Close]'] });
+    await click('[data-live-chat] button[aria-label^=Close]');
+    await until("document.activeElement.textContent === 'Cancel'", 'closing a conversation starts on Cancel');
+    await check('close conversation', { keys: false, required: ['#close-conversation-confirm'] });
+    await press('Escape', 27);
+    await until("document.activeElement.matches('[data-live-chat] button[aria-label^=Close]')", 'Cancel returns to Close');
+    await shortcut('k');
+    await until("document.activeElement.id === 'history-search'", 'history search is still available');
     await window.webContents.insertText('quotes');
     await until("document.querySelectorAll('.history-hit').length === 3", 'search matches');
     await js("a11yDemo.history.resolve({ items: [], next: null })");

@@ -137,6 +137,8 @@ test("main checks every call with the same table before its handler runs", () =>
   assert.throws(check("chats:settle", "chat-0123456789ab", true, 0), /Invalid settle request/);
   assert.throws(check("chats:set-draft", "chat-0123456789ab", "draft text"), /Invalid draft state/);
   assert.throws(check("chats:set-draft", "other", true), /Invalid chat/);
+  assert.throws(check("chats:close-idle", "chat-0123456789ab", false), /Invalid conversation/);
+  assert.throws(check("chats:close-idle", "wrong", ""), /Invalid chat/);
   assert.throws(check("chats:settle", "chat-x"), /^Error: Invalid chat\.$/);
   assert.throws(check("browser:navigate", "t1", 5), /Invalid address\./);
   assert.throws(check("artifacts:show", "chat-x", "x1"), /Invalid artifact\./);

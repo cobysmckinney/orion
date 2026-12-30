@@ -246,7 +246,7 @@ function FolderChip({ folder, locked, preview }) {
 // recall; read when an arrow is pressed, not on every streamed frame.
 // onFailed: a send was rejected, whether or not this composer is still on screen.
 export function Composer({ chatId, chats = [], busy, waiting, covered, answering = false, commands, sentHistory = () => [], saved, onDraft, onSubmit, onUpdate, onSide, sideOpen = false, onCloseSide, onStop, onError, draft, attachRequest, inputRef, recipient = BRAND, profiles, groups, botId,
-  failedSends = [], hydrated = true, recoveringFiles = false, onFailed, onResolve, onRestored, turn, conversation, conversationId, hasQueue, onRules,
+  failedSends = [], hydrated = true, recoveringFiles = false, onSending, onFailed, onResolve, onRestored, turn, conversation, conversationId, hasQueue, onRules,
   done = false, folder = null, workspaceMismatch = false }) {
   const [chosenMode, setChosenMode] = useState(saved?.mode ?? 'update');
   const [review, setReview] = useState(saved?.review);
@@ -580,10 +580,11 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     resetDraft();
     setChoice(null);
     setChosenMode('update');
+    const sent = onSending?.();
     deliver(item).catch(error => {
       onFailed(item);
       onError(error);
-    });
+    }).finally(sent);
   };
   const occupied = Boolean(text || attachments.length || staging || dictating || review);
   const restore = item => {

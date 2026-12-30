@@ -46,7 +46,9 @@ globalThis.window = {
   orion: {
     chats: {
       delete: async chatId => { calls.push(["delete", chatId]); },
-      setDraft: async (chatId, occupied) => { draftChanges.push([chatId, occupied]); },
+      setDraft: async (chatId, occupied) => { draftChanges.push([chatId, occupied]); return occupied; },
+      newConversation: async chatId => { calls.push(["new", chatId]); return { id: "chat-new" }; },
+      closeIdle: async (chatId, session) => { calls.push(["closeIdle", chatId, session]); },
       close: async chatId => { calls.push(["close", chatId]); },
       settle: async (chatId, settled) => { calls.push(["settle", chatId, settled]); return { settled }; },
       activate: async (chatId) => { calls.push(["activate", chatId]); },
@@ -217,6 +219,29 @@ test("View on a notebook suggestion opens the bot's Skills page until a change i
     await learnedAction("chat-a", { learned: { kind: "notebook", status, name: "b0b0b0b0" } }, "view");
   }
   assert.deepEqual(pages, [["b0b0b0b0", "skills"], ["b0b0b0b0", "notebook"]]);
+});
+
+test("New checks every candidate, including a late failed attachment, before choosing a blank", { skip }, async () => {
+  const { store, render, errors } = windowWithChats();
+  const id = store.current.selectedChatId;
+  store.current.chats[id] = { failedSends: [] };
+  store.current.chats["chat-new"] = { failedSends: [{ text: "", attachments: [{ id: "returned" }] }] };
+  const { chatActions, closeIdle, savedDraft } = render();
+  calls.length = draftChanges.length = 0;
+  const first = chatActions.sending(id), second = chatActions.sending(id);
+  chatActions.saveDraft(id, { text: "" });
+  first();
+  assert.ok(savedDraft(id).sending, "a second send is still in flight");
+  assert.throws(() => closeIdle(store.current.list[0]), /draft/i);
+  assert.throws(() => closeIdle(store.current.list[1]), /draft/i);
+  await chatActions.newConversation(id);
+  assert.deepEqual(draftChanges, [[id, true], ["chat-new", true]], "no file name or text crosses the draft bridge");
+  assert.deepEqual(calls, [["new", id]]);
+  second();
+  assert.equal(savedDraft(id).sending, undefined);
+  await closeIdle(store.current.list[0]);
+  assert.deepEqual(calls.at(-1), ["closeIdle", id, ""]);
+  assert.deepEqual(errors, []);
 });
 
 test("Finish checks the latest renderer draft and only occupancy changes cross the bridge", { skip }, async () => {

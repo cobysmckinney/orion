@@ -462,7 +462,8 @@ function createChats() {
     // A suggestion can never bypass a pending browser decision.
     modelDone: () => preferences.read().modelDone,
     onScreen: () => windowInFront(window),
-    browserWaiting: () => browser ? [...browser.waitingChats().map(entry => entry.chat), ...browser.pausedChats()] : [],
+    browserHasTabs: id => Boolean(browser?.hasTabs(id)),
+    browserWaiting: () => browser ? [...browser.waitingChats().map(entry => entry.chat), ...browser.pausedChats(), ...browser.downloadingChats()] : [],
     onRun(event) {
       if (event.type === 'start') outreach?.cancel();
       attention.run(event);
@@ -551,6 +552,7 @@ function installChatHandlers() {
     return chats.create(options);
   });
   handle('chats:close', chatId => chats.close(chatId));
+  handle('chats:close-idle', (chatId, sessionId) => chats.closeIdle(chatId, sessionId));
   handle('chats:rename', (chatId, title) => chats.rename(chatId, title));
   // Which providers this chat's requests use (balancing, usage limits). No keys.
   handle('chats:routing', chatId => routingView(chats.get(chatId).agent.selection));
@@ -939,6 +941,7 @@ function installDictationHandlers() {
 // the main window's own page passes `handle`.
 function installBrowserHandlers() {
   browser = createBrowserManager({ profilePath: BROWSER_PROFILE_DIR, send: sendEvent,
+    onTabsChanged: () => chats.browserTabsChanged(),
     computerForChat: chatId => bots.computerFor(chats.get(chatId).botId),
     onHandoff: ({ chatId, kind }) => attention.browser({ chatId, kind, title: chats.get(chatId).title }),
     // A chat at work keeps its tabs loaded (#810).

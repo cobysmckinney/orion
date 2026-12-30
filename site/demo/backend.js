@@ -10,6 +10,7 @@ import { OPTIONAL_SKILL_NAMES } from '../../src/optional-skills/catalog.js';
 import { activeWorkflows } from '../../src/optional-skills/workflows.js';
 import { nextRunAfter, parseSchedule } from '../../src/schedule-spec.js';
 import { briefExpiry } from '../../src/daily-brief.js';
+import { CHAT_LIMIT, MAX_OPEN_CHATS } from '../../src/desktop/chat-capacity.js';
 
 const ISO_DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
 // Pauses between recorded events are stretched so a run can be followed, and
@@ -449,9 +450,19 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       }),
       newConversation: guarded(chatId => {
         if (chatId !== activeChatId || find(chatId).botId) return refuse();
+        const general = [...chats.values()].filter(chat => !chat.botId);
+        const untouched = chat => !chat.customTitle && !chat.settled && !chat.play && !chat.hasDraft && !summary(chat).sessionId;
+        const blank = untouched(find(chatId)) ? find(chatId) : general.find(untouched);
+        if (blank) { activate(blank.id); return summary(blank); }
+        if (general.length >= MAX_OPEN_CHATS) throw new Error(CHAT_LIMIT);
         return api.chats.create();
       }),
       close: guarded(close),
+      closeIdle: guarded((chatId, sessionId) => {
+        const chat = find(chatId);
+        if (chat.play || chat.hasDraft || chat.unseen || (summary(chat).sessionId ?? '') !== sessionId) return refuse();
+        return close(chatId);
+      }),
       rename: guarded((chatId, title) => { const chat = find(chatId); chat.customTitle = String(title).slice(0, 80); chat.title = chat.customTitle; emitStatus(); return summary(chat); }),
       setDraft: guarded((chatId, occupied) => { find(chatId).hasDraft = occupied; emitStatus(); return occupied; }),
       inView: guarded(() => true),

@@ -54,6 +54,7 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 | `list()` | `ChatsView` | Same payload as `chats:status`. |
 | `create({ title?, activate? = true })` | `ChatSummary` | Starts the agent once Gizmo is configured. Up to 24 general sessions can be open, plus one for each specialist. |
 | `close(chatId)` | `{ closed, sessionId, activeChatId }` | End session keeps a specialist open while busy, with staged files or browser notes, or if its messages and reports could not be saved. The window checks drafts and failed sends first. Closing a general chat cancels work (bounded, 5 s) and saves a checkpoint. Closing the active chat activates the most recently used remaining chat (open ones first). Closing the last chat opens a new one. |
+| `closeIdle(chatId, sessionId)` | `{ closed, sessionId, activeChatId }` | Close the reviewed item in History only while still idle. The session id is empty for a blank chat. Recheck drafts and browser decisions and save any messages before closing tabs. |
 | `rename(chatId, title)` | `ChatSummary` | Sets a custom title (kept across restarts). |
 | `setDraft(chatId, occupied)` | boolean | Whether the composer has unsent work, including pending attachments or failed sends. In memory only. No text or file details. |
 | `settle(chatId, settled = true, suggestion?)` | `{ settled, activeChatId }` | Finish saves the conversation, marks it Done and closes its tabs. Undo (`false`) brings back the conversation only. A `suggestion` must still match the visible chat’s latest eligible reply. Rejects for a specialist, empty chat, pin, draft, pending browser decision or active work. Sending a message in a finished session brings it back. |
@@ -62,7 +63,7 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 | `activate(chatId)` | `{ chatId }` | Selects the chat. Clears unseen results only when the chat is visible in a focused window. |
 | `snapshot(chatId)` | `Snapshot` | Without changing the active chat. |
 | `openSession(sessionId, here = false)` | `ChatSummary` | Opens a saved conversation in a new chat, or activates the chat that already has it open. Asked again while that chat is still opening, it resolves (or rejects) with the first call. `here` resumes a session from another workspace in this one (otherwise rejects with `...different workspace...`). |
-| `newConversation(chatId)` | ChatSummary | Start a separate general chat or save an idle specialist conversation and begin a fresh one with the same owner. |
+| `newConversation(chatId)` | ChatSummary | Reuse an untouched general conversation in the same working folder before allocating another one. Save an idle specialist conversation and begin a fresh one with the same owner. |
 | `taskQueue(chatId)` | Task queue | Pending messages for the active conversation. Files are shown by name only. Each item has an opaque revision covering its instructions and file references. Edits still require the queue revision. |
 | `enqueue(chatId, conversationId, id, text, attachmentIds = [])` | Task queue | Queue plain text and staged attachments as an independent task. A unique message id prevents duplicate acceptance. |
 | `editQueue(chatId, revision, action, id = null, text = '', attachmentIds = [])` | Task queue | Bound to the reviewed revision. Only pending messages can be moved or edited. use-folder checks a host-issued review value in text and leaves the queue paused. Interrupted claims cannot run again. |
@@ -853,6 +854,9 @@ batched per chat). Events without `chatId` are global.
                   settledByModel, // an older version marked it Done
                   finishSuggestion?, // reply sequence for a suggested Finish
                   hasDraft?,    // unsent input, staged files, notes or pending tasks
+                  hasTabs?,     // a loaded or unloaded tab belongs to this chat
+                  answering?,   // a side question is still being answered
+                  directory,   // the working folder, null for the default
                   kept,         // pinned and exempt from automatic conversation pruning
                   background,   // true while another Gizmo process finishes this chat's task
                   workspaceMismatch?, // true while showing a saved conversation for reading only
@@ -1114,6 +1118,7 @@ in main.
 | `chats.list()` | `chats:list` | none | |
 | `chats.create({ title?, activate? = true })` | `chats:create` | none | |
 | `chats.close(chatId)` | `chats:close` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
+| `chats.closeIdle(chatId, sessionId)` | `chats:close-idle` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `sessionId`: text of at most 160 characters | Invalid conversation. |
 | `chats.rename(chatId, title)` | `chats:rename` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.setDraft(chatId, occupied)` | `chats:set-draft` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `occupied`: a boolean | Invalid draft state. |
 | `chats.settle(chatId, settled = true, suggestion?)` | `chats:settle` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `settled`: a boolean (default `true`); `suggestion`: a safe integer, at least 1 (optional) | Invalid settle request. |

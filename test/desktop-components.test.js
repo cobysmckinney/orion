@@ -27,6 +27,38 @@ const { ReviewPage } = await import("../src/desktop/renderer/ReviewPage.jsx");
 const { waitingNow } = await import("../src/desktop/renderer/waiting-now.js");
 
 const NOOP = () => {};
+
+test("open conversations stay scoped and find drafts and pending files before a first message", async () => {
+  const { OpenConversations, openConversations } = await import("../src/desktop/renderer/OpenConversations.jsx");
+  const list = [
+    { id: "blank", directory: "/Work & reports" },
+    { id: "file", hasDraft: true },
+    { id: "tab", settled: true, hasTabs: true },
+    { id: "done", settled: true },
+    { id: "input", status: "awaiting_approval" },
+    { id: "return", settled: true },
+    { id: "bot", botId: "aabbccdd" },
+  ];
+  const profiles = [{ id: "main", name: "Gizmo" }, { id: "aabbccdd", name: "Inbox" }];
+  const drafts = { file: { text: "", staging: {} }, return: { failedCount: 1 }, bot: { text: "<b>Private note</b>" } };
+  function rowsFor(scope, query = "") {
+    return openConversations(list, profiles, id => drafts[id], scope, query);
+  }
+  const rows = rowsFor("main");
+  assert.deepEqual(rows.map(row => row.chat.id), ["input", "file", "return", "blank", "tab"]);
+  assert.deepEqual(rowsFor("main", "private"), []);
+  assert.deepEqual(rowsFor("all", "private note").map(row => row.chat.id), ["bot"]);
+  const show = rows => markup(OpenConversations, { rows, list, handlers: {}, onClosed: NOOP });
+  const main = show(rows);
+  assert.match(main, /Needs approval/);
+  assert.match(main, /Adding files/);
+  assert.match(main, /Unsent message/);
+  assert.match(main, /Tabs open/);
+  assert.match(main, /Work &amp; reports/);
+  assert.equal(main.match(/aria-label="Close conversation/g).length, 2);
+  assert.doesNotMatch(main, /Private note/);
+  assert.match(show(rowsFor("aabbccdd")), /&lt;b&gt;Private note&lt;\/b&gt;/);
+});
 const cleanup = SCENARIOS.find((item) => item.id === "cleanup").request;
 // The recorded run that stops at a risky command, played up to its approval.
 const waiting = await play(cleanup);

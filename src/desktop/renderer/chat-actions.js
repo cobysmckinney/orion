@@ -5,12 +5,13 @@
 // sidebar and pages get the window's handlers as props.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { MAIN_BOT } from './bot-appearance.js';
+import { CHAT_LIMIT } from '../chat-capacity.js';
 import { heldSkillCommand, reusableChat, reviewDraft, reviewDraftProblem } from './workspace-view.js';
 import { parseInput } from '../../message-input.js';
 import { prepareFileDraft } from './file-draft.js';
 import { historyArtifact } from './search-view.js';
 import { chatTitle, undoShowsChat } from './chat-store.js';
-import { hasDraftFiles } from './composer-input.js';
+import { hasDraftFiles, hasUnsent } from './composer-input.js';
 
 export const api = window.orion;
 
@@ -21,14 +22,13 @@ export const useChatActions = () => useContext(ChatActionsContext);
 // How long the completed conversation notice offers Undo.
 const DONE_NOTICE_MS = 10_000;
 
-const hasUnsent = draft => draft?.text || hasDraftFiles(draft) || draft?.failedCount;
-
 // storeRef: the chat store, current. layout: useWorkspaceLayout's; pages:
 // usePageRequests'. Only their stable functions are used.
 export function useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages, reloadBots, setProviders, showResult }) {
   const { beginVisit, showChat, openPage, closeSidebarIfNarrow } = layout;
   const { navigate, compose, showBots, showMemory } = pages;
   const drafts = useRef(new Map());
+  const deliveries = useRef(new Map());
   const [fileRevision, setFileRevision] = useState(0);
   const scrolls = useRef(new Map());
   const recovering = useRef(new Set());
@@ -38,24 +38,28 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     const current = draft?.text || hasDraftFiles(draft) ? draft : chat?.restoreInput ?? draft;
     // The roster can surface an unsent message without ever handing its
     // contents to another composer or the restart draft.
-    return chat?.failedSends.length ? { ...current, failedCount: chat.failedSends.length } : current;
+    const result = chat?.failedSends.length ? { ...current, failedCount: chat.failedSends.length } : current;
+    return deliveries.current.has(chatId) ? { ...result, sending: true } : result;
   }, [store.draftRevision, fileRevision]);
   // Main needs to protect every draft, including a failed send or a
   // restored message whose composer isn't mounted. Never send its contents.
-  const occupiedDrafts = useRef(new Set());
+  const occupiedDrafts = useRef(new Map());
   const noteDraft = chatId => {
-    const occupied = Boolean(hasUnsent(savedDraft(chatId)));
+    const occupied = hasUnsent(savedDraft(chatId));
     const known = occupiedDrafts.current;
-    if (known.has(chatId) === occupied) return;
-    if (occupied) known.add(chatId);
-    else known.delete(chatId);
-    api.chats.setDraft(chatId, occupied).catch(error => {
+    if (known.has(chatId) === occupied) return known.get(chatId);
+    const update = api.chats.setDraft(chatId, occupied).catch(error => {
+      if (known.get(chatId) === update) known.delete(chatId);
       if (storeRef.current.chats[chatId]) report(error, chatId);
+      return false;
     });
+    if (occupied) known.set(chatId, update);
+    else known.delete(chatId);
+    return occupied ? update : undefined;
   };
   useEffect(() => {
     for (const { id } of store.list) noteDraft(id);
-    for (const id of occupiedDrafts.current) if (!store.chats[id]) occupiedDrafts.current.delete(id);
+    for (const id of occupiedDrafts.current.keys()) if (!store.chats[id]) occupiedDrafts.current.delete(id);
   }, [store.list, savedDraft]);
   const [workspacePrompt, setWorkspacePrompt] = useState(null); // { sessionId }: resuming it asks first
   // Discard only after a confirmed close, including a removed specialist.
@@ -132,6 +136,10 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
       return;
     }
     api.chats.close(chatId).catch(error => report(error, chatId));
+  }, []);
+  const closeIdle = useCallback(summary => {
+    if (hasUnsent(savedDraft(summary.id))) throw new Error('Send or clear this draft before closing the conversation.');
+    return api.chats.closeIdle(summary.id, summary.sessionId ?? '');
   }, []);
 
   const resume = useCallback(async (sessionId, here = false) => {
@@ -220,9 +228,16 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     }
     const stillHere = beginVisit();
     try {
+      // A restore or failed send can arrive while its composer is unmounted.
+      // Check every candidate before main chooses a blank or evicts a Done.
+      const updates = state.list.map(item => noteDraft(item.id)).filter(Boolean);
+      if (updates.length && (!(await Promise.all(updates)).every(Boolean) || !stillHere())) return;
       const opened = await api.chats.newConversation(chatId);
       if (stillHere()) showChat(opened.id, false);
-    } catch (error) { report(error, chatId); }
+    } catch (error) {
+      if (error.message.includes(CHAT_LIMIT) && stillHere()) navigate('bot-history');
+      else report(error, chatId);
+    }
   }, []);
   const openWork = useCallback(chatId => {
     layout.showChatInView(chatId);
@@ -305,6 +320,18 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   // The shown chat's controls (ChatView), through ChatActionsContext.
   const chatActions = useMemo(() => ({
     submit: (...args) => api.chats.submit(...args),
+    // The input empties before the bridge accepts a send. Keep ownership
+    // until it resolves, even if the composer is unmounted in the meantime.
+    sending(chatId) {
+      const pending = deliveries.current;
+      pending.set(chatId, (pending.get(chatId) ?? 0) + 1);
+      noteDraft(chatId);
+      return () => {
+        if (pending.get(chatId) > 1) pending.set(chatId, pending.get(chatId) - 1);
+        else pending.delete(chatId);
+        setFileRevision(revision => revision + 1);
+      };
+    },
     resumeHere: sessionId => resume(sessionId, true),
     sendFailed: (chatId, payload) => dispatch({ type: 'send-failed', chatId, payload }),
     async resolveSend(chatId, id, action, perform) {
@@ -452,7 +479,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     // The roster's preview can include text awaiting restoration. Only the
     // user's actual draft occupies the message box when a chat reopens.
     savedDraft, composerDraft: chatId => drafts.current.get(chatId), savedScroll: chatId => scrolls.current.get(chatId),
-    resume, openSession, openHistoryChat,
+    resume, openSession, openHistoryChat, closeIdle,
     workspacePrompt, cancelWorkspacePrompt, switchModel, finishSetup, setReasoningVisible,
     openBot, composeForBot, reviewRun, continueReview, manageBot, removingBot, cancelBotRemoval, newBot, openWork, openRun,
   };

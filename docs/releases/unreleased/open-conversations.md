@@ -1,0 +1,1 @@
+New conversation reuses an untouched blank in the same working folder. Drafts, files, named conversations, tabs and tasks stay where you left them. History now lists open conversations first so you can return to one or close an idle one to make room.

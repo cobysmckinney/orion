@@ -8,6 +8,7 @@ import { RunReport } from './RunReport.jsx';
 import { Markdown } from './Markdown.jsx';
 import { useSubmission } from './EditorForm.jsx';
 import { historyChat, historyKey } from './search-view.js';
+import { OpenConversations, openConversations } from './OpenConversations.jsx';
 
 const api = window.orion;
 const FILTERS = [
@@ -109,8 +110,14 @@ export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage,
   const key = useMemo(() => [query, filter, starts, scope, from, through], [query, filter, starts, scope, from, through]);
   const invalidRange = from && through && from > through;
   const request = useLoader(() => invalidRange ? null : api.searchHistory(chatId, query, filter, offset, scope, from, through), refresh, key, query ? 160 : 0);
-  const { items = [], next, incomplete } = request.data ?? {};
+  const { items: matches = [], next, incomplete } = request.data ?? {};
   const selected = scope === 'current' ? owner : profiles.find(bot => bot.id === scope);
+  const open = useMemo(() => !offset && !from && !through && ['all', 'chats'].includes(filter)
+    ? openConversations(list, profiles, handlers.savedDraft, scope === 'current' ? owner.id : scope, query) : [],
+  [offset, from, through, filter, list, profiles, handlers.savedDraft, scope, owner.id, query]);
+  // Retain pinned previews, which can be read without leaving the page.
+  const shown = new Set(open.map(item => item.chat));
+  const items = matches.filter(row => row.type !== 'chat' || row.pinned || !shown.has(historyChat(row, list, MAIN_BOT)));
   const name = scope === 'all' ? 'all bots' : selected ? profileName(selected) : 'unavailable bot';
   const files = FILES.some(([kind]) => kind === filter);
   useEffect(() => () => { api.cancelHistory(chatId).catch(() => {}); }, [chatId, key]);
@@ -122,7 +129,7 @@ export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage,
     const visit = restore.current;
     restore.current = null;
     if (document.activeElement !== input.current) return;
-    const index = request.data.items.findIndex(item => historyKey(item) === visit.anchor);
+    const index = items.findIndex(item => historyKey(item) === visit.anchor);
     if (index < 0) return;
     results.current.closest('.history-page').scrollTop = visit.scroll;
     const button = results.current.querySelectorAll('.history-hit')[index];
@@ -158,7 +165,7 @@ export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage,
     if (search && event.key === 'Escape' && query) { event.preventDefault(); change(setQuery, ''); return; }
     if (!search && !event.target.matches('.history-hit')) return;
     if (!['ArrowDown', 'ArrowUp'].includes(event.key) && !(search && event.key === 'Enter')) return;
-    const buttons = [...results.current.querySelectorAll('.history-hit:enabled')];
+    const buttons = [...event.currentTarget.querySelectorAll('.history-hit:enabled')];
     if (!buttons.length) return;
     event.preventDefault();
     const index = buttons.indexOf(event.target);
@@ -201,8 +208,9 @@ export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage,
       {FILES.map(([id, label]) => <button key={id} type="button" aria-pressed={filter === id}
         onClick={() => change(setFilter, id)}>{label}</button>)}
     </div>}
+    <OpenConversations rows={open} list={list} handlers={handlers} onClosed={() => { setStarts([...starts]); input.current?.focus(); }} />
     <p className="caption history-status" role="status">{request.data
-      ? `${items.length} ${items.length === 1 ? 'result' : 'results'}${offset || next != null ? ' on this page' : ''} · On this computer`
+      ? `${items.length} ${open.length ? 'other ' : ''}${items.length === 1 ? 'result' : 'results'}${offset || next != null ? ' on this page' : ''} · On this computer`
       : !invalidRange && !request.error && 'Searching on this computer…'}</p>
     <LoadError request={request} label="history" />
     {incomplete && <p className="page-note">Some items couldn’t be checked. Refresh history to search again.</p>}
@@ -211,7 +219,7 @@ export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage,
         handlers={handlers} inspect={inspect} expanded={expanded === historyKey(row)}
         onExpand={() => setExpanded(expanded === historyKey(row) ? null : historyKey(row))} />)}
     </ul>
-    {request.data && !items.length && <Empty title={next != null || offset ? 'No matches on this page'
+    {request.data && !items.length && !open.length && <Empty title={next != null || offset ? 'No matches on this page'
       : query.trim() || from || through ? 'No matches' : filter === 'pinned' ? 'No pinned conversations' : 'Nothing here yet'}>
       {filter === 'all' && !query.trim() && !from && !through ? `Conversations, reports, tasks, files, memories and skills for ${name} will appear here.`
         : <Button variant="text" small onClick={() => { clearDates(); setQuery(''); setFilter('all'); input.current.focus(); }}>Clear filters</Button>}

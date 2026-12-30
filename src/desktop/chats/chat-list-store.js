@@ -5,8 +5,9 @@ import { defineStore } from "../../core/store.js";
 import { MAX_BOTS } from "../../bot-tasks.js";
 import { normalizeDirectory } from "../../workspace.js";
 import { CHAT_ID_PATTERN, SESSION_ID_PATTERN, BOT_ID_PATTERN, PROVIDER_ID_PATTERN } from "../ids.js";
+import { MAX_OPEN_CHATS } from "../chat-capacity.js";
 
-export const MAX_OPEN_CHATS = 24;
+export { MAX_OPEN_CHATS };
 export const MAX_SAVED_CHATS = MAX_OPEN_CHATS + MAX_BOTS;
 export const MAX_TITLE_CHARS = 80;
 export const NEW_CHAT_TITLE = "New task";

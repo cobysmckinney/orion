@@ -3351,6 +3351,14 @@ try {
     assert.equal(await js("document.getElementById('folder-clear').getAttribute('aria-label')"), `Stop working in ${projectFolder}`);
     assert.equal(await js(`window.orion.chats.snapshot(${folderChat}).then(view => view.events.findLast(event => event.type === 'meta').meta.directory)`), projectFolder, "the folder is the shown chat's");
     await shot('folder');
+    if (process.argv.includes('--conversations')) {
+      const { checkOpenConversations } = await import('./desktop-conversations.js');
+      await checkOpenConversations({ js, fill, idle, until, selectedChat, browserState, send, shot, shotAcross, click: clickBot, projectFolder });
+      assert.deepEqual(errors, []);
+      result = 0;
+      console.log('Open conversations, drafts, browser tabs and safe closing at capacity passed.');
+      return;
+    }
     await js("document.getElementById('folder-clear').click()");
     await until("!document.querySelector('.folder-chip')");
   } finally { dialog.showOpenDialog = realOpenDialog; }

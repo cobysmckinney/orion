@@ -265,6 +265,7 @@ const METHODS = [
   {"path":"chats.list","channel":"chats:list","params":[]},
   {"path":"chats.create","channel":"chats:create","params":[{"name":"options","default":{}}]},
   {"path":"chats.close","channel":"chats:close","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
+  {"path":"chats.closeIdle","channel":"chats:close-idle","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"sessionId","check":["string",{"max":160}]}],"invalid":"Invalid conversation."},
   {"path":"chats.rename","channel":"chats:rename","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"title"}]},
   {"path":"chats.setDraft","channel":"chats:set-draft","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"occupied","check":["boolean"]}],"invalid":"Invalid draft state."},
   {"path":"chats.settle","channel":"chats:settle","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"settled","check":["boolean"],"default":true},{"name":"suggestion","check":["integer",{"min":1}],"optional":true}],"invalid":"Invalid settle request."},

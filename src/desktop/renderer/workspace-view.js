@@ -3,7 +3,7 @@
 // can be reused to resume a conversation. The right panel's rules are in
 // panel-view.js; useWorkspaceLayout (workspace-layout.js) holds the state.
 import { isPlace } from './nav-view.js';
-import { hasDraftFiles } from './composer-input.js';
+import { hasDraftFiles, hasUnsent } from './composer-input.js';
 
 // Return null when a navigation target isn't available.
 export function placeToShow(target) {
@@ -15,8 +15,11 @@ export function placeToShow(target) {
 export function reusableChat({ chats, list, selectedChatId }, draft) {
   const current = chats[selectedChatId];
   const listed = list.find(item => item.id === selectedChatId);
-  if (!current || current.entries.length || current.busy || current.prompt || current.restoreInput || current.failedSends?.length) return null;
-  return listed?.botId || listed?.sessionId || listed?.customTitle || draft?.text?.trim() || hasDraftFiles(draft) ? null : current;
+  if (!current || current.entries.length || current.busy || current.prompt || current.restoreInput || current.failedSends?.length ||
+      current.artifacts?.length || current.continuation || current.side || current.followUp || hasUnsent(draft)) return null;
+  return !listed || listed.botId || listed.sessionId || listed.customTitle || listed.settled || listed.kept || listed.background ||
+    listed.hasDraft || listed.hasTabs || listed.browserWait || listed.browserPaused || listed.pending || listed.admin ||
+    listed.workspaceMismatch || listed.unseen || listed.answering || ['working', 'awaiting_approval'].includes(listed.status) ? null : current;
 }
 
 // Skills can use attachments. Keep the shortcut in the chat's unsent
@@ -42,7 +45,7 @@ export function reviewDraftProblem(chat, summary, draft, action = 'drafting a re
   if (chat.continuation && !chat.continuation.manual) {
     return 'This chat is continuing a task. Finish it or choose “Start a new task instead” before ' + action + '.';
   }
-  if (chat.restoreInput || draft?.text?.trim() || hasDraftFiles(draft)) {
+  if (chat.restoreInput || chat.failedSends?.length || hasUnsent(draft)) {
     return 'Your existing draft is still here. Send or clear it before ' + action + '.';
   }
   return '';

@@ -61,6 +61,11 @@ export default [
     returns: '`{ closed, sessionId, activeChatId }`',
     notes: 'End session keeps a specialist open while busy, with staged files or browser notes, or if its messages and reports could not be saved. The window checks drafts and failed sends first. Closing a general chat cancels work (bounded, 5 s) and saves a checkpoint. Closing the active chat activates the most recently used remaining chat (open ones first). Closing the last chat opens a new one.',
   }),
+  chats('closeIdle', 'chats:close-idle', {
+    params: [chat(), arg('sessionId', v.string({ max: 160 }))], invalid: 'Invalid conversation.',
+    returns: '`{ closed, sessionId, activeChatId }`',
+    notes: 'Close the reviewed item in History only while still idle. The session id is empty for a blank chat. Recheck drafts and browser decisions and save any messages before closing tabs.',
+  }),
   chats('rename', 'chats:rename', {
     params: [chat(), arg('title')],
     returns: '`ChatSummary`',
@@ -109,7 +114,7 @@ export default [
   }),
   chats('newConversation', 'chats:new-conversation', {
     params: [chat()], returns: 'ChatSummary',
-    notes: 'Start a separate general chat or save an idle specialist conversation and begin a fresh one with the same owner.',
+    notes: 'Reuse an untouched general conversation in the same working folder before allocating another one. Save an idle specialist conversation and begin a fresh one with the same owner.',
   }),
   chats('taskQueue', 'chats:task-queue', {
     params: [chat()], returns: 'Task queue',

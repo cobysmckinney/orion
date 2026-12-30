@@ -16,6 +16,10 @@
 .history-file-types button:hover, .history-file-types button[aria-pressed=true] { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
 .history-page .segmented button[aria-pressed=true] { font-weight: 600; box-shadow: inset 0 0 0 1px var(--line-strong); }
 .history-status { margin: 16px 0 8px; }
+.open-conversations { margin-block: 20px; }
+.open-conversations h2 { margin-bottom: 8px; font-weight: 600; font-size: var(--t-body); }
+.open-conversation { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+.open-conversation .close-reason { max-width: 15ch; text-align: end; }
 .history-results { list-style: none; padding: 0; }
 .history-item { border-top: 1px solid var(--line); }
 .history-hit { display: grid; grid-template-columns: 18px minmax(0, 1fr) 16px; gap: 12px; width: 100%; text-align: start; padding: 14px 10px; border-radius: var(--radius); }
@@ -36,6 +40,8 @@
 .history-message h2 { margin-bottom: 4px; font-weight: 600; }
 .history-page .row-actions { margin: 10px 0; }
 @container (max-width: 520px) {
+  .open-conversation { gap: 6px; }
+  .open-conversation .close-reason { max-width: 10ch; }
   .history-range > .field { flex: 1 1 120px; }
   .history-range .history-date-toggle { display: inline-flex; min-height: 36px; }
   .history-date-toggle[aria-expanded=false] + #history-dates { display: none; }
