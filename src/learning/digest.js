@@ -3,26 +3,31 @@
 import { redactText, redactValue } from "./redact.js";
 import { isCompleted } from "../outcomes.js";
 import { memoryRevision, rankMemories, scopeLabel } from "../memory.js";
+import { BOOKKEEPING_TOOLS } from "../task-evidence.js";
+import { toolOperationKey } from "../tool-results.js";
 
-// Bookkeeping tools are not work.
-const BOOKKEEPING = new Set(["update_plan", "task_notes", "use_skill"]);
 const EXPLICIT = /\b(?:remember|learn|memori[sz]e|save|note)\b[^.\n]{0,40}\b(?:how\s+(?:to\s+do|you\s+did|we\s+did)\s+(?:this|that|it)|these\s+steps|this\s+(?:process|procedure|workflow|method)|(?:as|into)\s+a\s+(?:skill|workflow))\b|\bmake\s+(?:this|that|it)\s+(?:a|into\s+a)\s+(?:skill|workflow)\b/i;
 const CORRECTION = /^\s*(?:no[,.!\s]|nope\b|that'?s\s+(?:wrong|not\s+(?:it|right|what))|wrong\b|actually[,\s]|instead[,\s]|not\s+that\b|you\s+(?:missed|forgot|got\s+it\s+wrong)|try\s+again\b|that\s+(?:didn'?t|did\s+not)\s+work|it\s+(?:still\s+)?(?:doesn'?t|didn'?t|does\s+not|did\s+not)\s+work)/i;
 
 export function workCalls(toolLog = []) {
-  return toolLog.filter((entry) => !BOOKKEEPING.has(entry.name));
+  return toolLog.filter((entry) => !BOOKKEEPING_TOOLS.has(entry.name));
 }
 
-// Failed calls followed later by a successful call of the same tool.
+// Match the logged operation, including its target, before redaction or
+// clipping can make two calls look alike. The keys stay in memory only.
 export function resolvedFailures(toolLog = []) {
   const calls = workCalls(toolLog);
+  const failedTools = new Set(calls.filter(call => call.failed).map(call => call.name));
+  const nextSuccess = new Map();
   const resolved = [];
-  calls.forEach((call, index) => {
-    if (!call.failed) return;
-    const fix = calls.slice(index + 1).findIndex((later) => later.name === call.name && !later.failed);
-    if (fix !== -1) resolved.push({ failedStep: index + 1, fixedStep: index + 2 + fix, name: call.name });
-  });
-  return resolved;
+  for (let index = calls.length - 1; index >= 0; index--) {
+    const call = calls[index];
+    if (!failedTools.has(call.name)) continue;
+    const key = toolOperationKey(call);
+    if (!call.failed) nextSuccess.set(key, index + 1);
+    else if (nextSuccess.has(key)) resolved.push({ failedStep: index + 1, fixedStep: nextSuccess.get(key), name: call.name });
+  }
+  return resolved.reverse();
 }
 
 export const isExplicitRequest = (text) => EXPLICIT.test(String(text ?? ""));

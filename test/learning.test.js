@@ -71,6 +71,32 @@ test("qualifying-turn logic: complex, explicit, correction and skill-fix turns q
   assert.deepEqual(resolvedFailures(fixed), [{ failedStep: 1, fixedStep: 2, name: "run_shell" }]);
 });
 
+test("a tool-list load cannot qualify a task for a learning review or resolve a failed step", () => {
+  const base = { kind: "turn", outcome: "Finished", usedSkills: [skill().name] };
+  const four = Array.from({ length: 4 }, () => call("read_file", false, { path: "queue.txt" }));
+  const loads = Array.from({ length: 5 }, (_, index) => call("load_tools", index === 0, { group: "apps" }));
+  assert.equal(qualifyTurn({ ...base, toolLog: [...four, loads[1]] }, learningConfig).reason, "trivial");
+  assert.equal(qualifyTurn({ ...base, toolLog: loads }, learningConfig).reason, "no_work");
+  assert.deepEqual(resolvedFailures(loads), []);
+  assert.doesNotMatch(buildDigest({ ...base, toolLog: loads }), /load_tools|ERRORS LATER RESOLVED/);
+});
+
+test("only a later success for the same operation and target resolves a failed call", () => {
+  const failed = call("read_file", true, { path: "March.txt", start_line: 3 });
+  const retry = call("read_file", false, { start_line: 3, path: "March.txt" });
+  const unrelated = [retry, failed, call("read_file", false, { path: "April.txt", start_line: 3 }),
+    call("read_file", false, { path: "March.txt", start_line: 20 })];
+  assert.deepEqual(resolvedFailures(unrelated), []);
+  assert.deepEqual(resolvedFailures([...unrelated, retry, retry]), [{ name: "read_file", failedStep: 2, fixedStep: 5 }]);
+  assert.deepEqual(resolvedFailures([
+    call("browser", true, { operation: "click", tab: "one", ref: "a" }),
+    call("browser", false, { operation: "read", tab: "one", ref: "a" }),
+    call("browser", false, { operation: "click", tab: "two", ref: "a" }),
+    call("web_fetch", true, { url: "https://example.test/report?month=march" }),
+    call("web_fetch", false, { url: "https://example.test/report?month=april" }),
+  ]), [], "even identical redacted summaries may describe different calls");
+});
+
 // --- Redaction ---------------------------------------------------------------------
 
 test("the task digest removes passwords, tokens, connection strings and API keys", () => {
@@ -1633,6 +1659,60 @@ test("using a skill records its stats, and a fixed failure asks the reflection t
   assert.match(file.body, /Clear the folder only after the service stops/);
   assert.equal(ui.events.find((event) => event[0] === "learned")[1].text, "Gizmo updated the skill restart-print-spooler (version 2)");
   await agent.quit();
+});
+
+const readReport = (month, failed = false) => call("read_file", failed, { path: month + ".txt" });
+
+async function reviewReports(toolLog, mode = "auto") {
+  config(`LEARNING=${mode}\n`);
+  const name = "inspect-reports";
+  applyProposal({ action: "create_skill", skill: { name, description: "Check monthly reports.", steps: "Read each report." } }, { mode: "auto" });
+  const info = { userText: "Check both reports.", toolLog, usedSkills: [name] };
+  const learner = createLearner();
+  const prompts = [];
+  const receipt = learner.onRequestFinished({ kind: "turn", outcome: "Finished", skills: readUserSkills(), info,
+    callModel: async prompt => { prompts.push(prompt); return { text: '{"action":"none"}' }; } });
+  await learner.idle();
+  const { uses, successes, failures } = readSkillFile(name).meta;
+  return { receipt, prompts, stats: { uses, successes, failures } };
+}
+
+for (const mode of ["auto", "off"]) {
+  test(`a retry of April leaves March unresolved in skill statistics (learning ${mode})`, async () => {
+    const toolLog = [readReport("March", true), call("load_tools"), readReport("April", true), readReport("April")];
+    const { receipt, prompts, stats } = await reviewReports(toolLog, mode);
+    assert.deepEqual(stats, { uses: 1, successes: 0, failures: 1 });
+    if (mode === "off") {
+      assert.deepEqual(receipt, { started: false, reason: "off" });
+      assert.equal(prompts.length, 0);
+    } else {
+      assert.deepEqual(receipt, { started: true, reason: "skill_fix" });
+      assert.equal(prompts.length, 1);
+      assert.match(prompts[0], /^TOOL SEQUENCE \(3 calls\):$/m);
+      assert.match(prompts[0], /^ERRORS LATER RESOLVED: read_file step 2 fixed by step 3$/m);
+      assert.doesNotMatch(prompts[0], /load_tools/);
+    }
+  });
+}
+
+test("an unrelated successful read does not trigger a skill repair", async () => {
+  const { receipt, prompts, stats } = await reviewReports([readReport("March", true), readReport("April")]);
+  assert.deepEqual(receipt, { started: false, reason: "trivial" });
+  assert.equal(prompts.length, 0);
+  assert.deepEqual(stats, { uses: 1, successes: 0, failures: 1 });
+});
+
+test("loading tool lists alone gives no evidence of a skill success", async () => {
+  const { receipt, prompts, stats } = await reviewReports([call("load_tools", true), call("load_tools")]);
+  assert.deepEqual(receipt, { started: false, reason: "no_work" });
+  assert.equal(prompts.length, 0);
+  assert.deepEqual(stats, { uses: 0, successes: 0, failures: 0 });
+});
+
+test("a skill used for a text-only reply can still succeed without any tool calls", async () => {
+  const { receipt, stats } = await reviewReports([]);
+  assert.deepEqual(receipt, { started: false, reason: "no_work" });
+  assert.deepEqual(stats, { uses: 1, successes: 1, failures: 0 });
 });
 
 test("a personal skill selected by name without use_skill still counts as used", async () => {
