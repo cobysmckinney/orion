@@ -5,7 +5,7 @@ import { browserViewOf } from '../src/desktop/renderer/browser-panel-view.js';
 import { createChat, applyChatEvent } from '../src/desktop/renderer/chat-store.js';
 import { restoredRequest } from '../src/desktop/renderer/turns.js';
 import { BOT_STARTERS, briefingAccount, briefingTask, repeatDraft, skillDraft } from '../src/desktop/renderer/bot-editor.js';
-import { BRIEF_REQUEST, briefActions, briefParts, briefDraft } from '../src/desktop/renderer/briefing.js';
+import { BRIEF_REQUEST, briefActions, briefMailbox, briefParts, briefDraft } from '../src/desktop/renderer/briefing.js';
 
 test('Waiting now tracks live prompt and tab identities independently of saved run outcomes', () => {
   const a = 'chat-aaaaaaaaaaaa', b = 'chat-bbbbbbbbbbbb', c = 'chat-cccccccccccc';
@@ -110,8 +110,35 @@ test('brief follow-ups offer watches for Outlook and Gmail, keeping unrelated so
   assert.deepEqual(actions('Read the email before the meeting.', 'Meeting prep'), { reply: false, watch: false });
   assert.deepEqual(actions('Read [the notes](https://example.org/thread)'), { reply: false, watch: false });
   assert.deepEqual(actions('Reply to the quote.'), { reply: true, watch: true });
-  assert.deepEqual(actions('Overdue [quote](https://outlook.office.com/mail/inbox/id/1)'), { reply: true, watch: true });
-  assert.deepEqual(actions('Check [the reply](https://mail.google.com/mail/u/0/#inbox/1)'), { reply: true, watch: true });
+  assert.deepEqual(actions('Check [quote](https://mail.google.com/mail/u/0/#inbox/1)'), { reply: true, watch: true });
+});
+
+test('an Outlook link alone offers both brief actions, but only one distinct link can suggest a conversation', () => {
+  const actions = (item, section = 'Decide today') => briefActions({ item, section });
+  const quote = link => 'Overdue [quote](' + link + ')';
+  for (const host of ['office.com', 'office365.com', 'live.com', 'office.us', 'office365.us', 'apps.mil', 'cloud.microsoft']) {
+    for (const path of ['mail/inbox/id/1', 'owa/a']) {
+      const link = 'https://outlook.' + host + '/' + path;
+      assert.deepEqual(briefMailbox(quote(link)), { provider: 'outlook', hint: link }, link);
+      assert.deepEqual(actions(quote(link)), { reply: true, watch: true }, link);
+    }
+  }
+  const link = 'https://outlook.office.us/mail/a';
+  const two = quote(link) + ' and [estimate](https://outlook.apps.mil/owa/b)';
+  assert.equal(briefMailbox(two).hint, '');
+  assert.deepEqual(actions(two), { reply: true, watch: true });
+  assert.equal(briefMailbox(quote(link) + ' ' + quote(link)).hint, link);
+  const tooLong = quote(link + 'x'.repeat(2048));
+  assert.equal(briefMailbox(tooLong).hint, '');
+  assert.equal(briefMailbox(quote(link) + ' ' + tooLong).hint, '');
+  assert.deepEqual(actions(quote(link) + ' · Already answered.'), { reply: false, watch: false });
+  assert.deepEqual(actions(quote(link), 'Meeting prep'), { reply: false, watch: false });
+  for (const other of ['https://outlook.office.us/calendar/a', 'https://outlook.apps.mil.example.org/mail/a',
+    'https://outlook.cloud.microsoft/mailbox/a', 'http://outlook.office365.us/owa/a',
+    'https://example.org/?next=https://outlook.office.com/mail/a']) {
+    assert.equal(briefMailbox(quote(other)).hint, '', other);
+    assert.deepEqual(actions(quote(other)), { reply: false, watch: false }, other);
+  }
 });
 
 test('brief creation distinguishes unreadable, signed-out, temporary and under-permissioned accounts', () => {
