@@ -148,8 +148,8 @@ export function RunControls({ item, onAction, onEdit }) {
   const { id, runsDisabled } = item;
   const unavailable = runNowUnavailable(item);
   return <>
-    <ScheduleSwitch item={item} onAction={onAction} />
-    {!runsDisabled && !item.watch && !item.event && <Button variant="text" small icon="play" onClick={() => onAction(id, 'run')} disabled={Boolean(unavailable)}
+    {(!item.starter || item.enabled) && <ScheduleSwitch item={item} onAction={onAction} />}
+    {!runsDisabled && !item.watch && !item.event && (!item.starter || item.enabled) && <Button variant="text" small icon="play" onClick={() => onAction(id, 'run')} disabled={Boolean(unavailable)}
       title={unavailable || 'Run once in the background'} aria-label={`Run now · ${item.name}`} aria-description={unavailable || undefined}> Run now</Button>}
     {onEdit && <IconButton icon="pencil" label={`Edit ${item.name}`} onClick={onEdit} />}
   </>;

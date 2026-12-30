@@ -1,6 +1,7 @@
 // One schedule store and runner for Gizmo and each bot's independent tasks.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { botRoster } from "../src/desktop/renderer/bots-view.js";
 import { taskForBot, threadRuns } from "../src/desktop/renderer/task-thread.js";
 import { applyChatEvent, createChat } from "../src/desktop/renderer/chat-store.js";
@@ -18,7 +19,9 @@ const { scheduledEntries, storedProfiles } = await import("../src/bot-tasks.js")
 const schedule = await import("../src/schedule.js");
 const bots = await import("../src/bots.js");
 const { default: feature } = await import("../src/features/bots.js");
-const { runJobHere } = await import("../src/scheduler.js");
+const { runJobHere, startScheduler } = await import("../src/scheduler.js");
+const { readSkillFile, saveSkillText } = await import("../src/learning/skill-store.js");
+const { BRIEF_SCOPE } = await import("../src/daily-brief.js");
 const { writeRunRecord, listRunStems, runStem } = await import("../src/run-records.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
@@ -124,6 +127,107 @@ test("a starter bot and its first independent task are saved together in the bot
   await desktop.jobActionFromDesktop(brief.id, "remove");
   assert.equal(bots.findBot(created).name, entry.name);
   assert.deepEqual(bots.tasksOf(created), []);
+});
+
+const morning = (time = "37 6 * * 1-5", source = "google") => ({
+  name: "Daybreak", mission: "Put client meetings first.", schedule: null, starter: "morning-briefing",
+  enabled: false, computer: { ownBrowser: true, ownFolder: true },
+  firstTask: { name: "Morning briefing", schedule: time, prompt: "Use the morning-briefing skill.",
+    enabled: false, scope: BRIEF_SCOPE, briefSource: source },
+});
+
+test("the first schedule write is quiet even if saving the Morning briefing skill fails, then retry only finishes the skill", async t => {
+  const rename = fs.renameSync;
+  const { spy, restore } = spyOnFs(t, "renameSync");
+  let firstWrite;
+  spy.mock.mockImplementation((from, to) => {
+    if (to.endsWith("morning-briefing.md")) {
+      firstWrite = schedule.readJobs();
+      throw new Error("Out of space");
+    }
+    return rename(from, to);
+  });
+  const create = () => profiles.createBotFromDesktop(morning(), workspace);
+  let view;
+  try { view = await create(); } finally { restore(); }
+  const [bot, brief] = schedule.readJobs();
+  assert.deepEqual(firstWrite, [bot, brief]);
+  assert.equal(view.created, bot.id);
+  assert.equal(view.bots[0].briefingSkill, false);
+  assert.equal(brief.ownerBotId, bot.id);
+  assert.equal(brief.workspace, bot.workspace);
+  assert.equal(brief.briefSource, "google");
+  assert.equal(brief.scope, BRIEF_SCOPE);
+  for (const job of [bot, brief]) {
+    assert.equal(job.enabled, false);
+    assert.equal(job.next_run_at, null);
+    assert.equal(schedule.jobRunMode(job), "ask");
+  }
+  const ran = [];
+  const loop = startScheduler({ now: () => Date.now() + 7 * 86400000, intervalMs: 60000,
+    runJob: async job => { ran.push(job.id); return { outcome: "Finished" }; } });
+  try { await loop.tick(); } finally { loop.stop(); await loop.idle(); }
+  assert.deepEqual(ran, []);
+  await desktop.jobActionFromDesktop(brief.id, "edit", { ...morning().firstTask, prompt: "My own changes.", schedule: "12 9 * * 1-5" });
+  await bots.updateBotAsync(bot.id, { name: "Renamed", mission: "Start with overdue promises." });
+  const edited = schedule.readJobs();
+  assert.equal(profiles.botsView().bots[0].briefingSkill, false);
+  // A new desktop process sees only the two stores. Nothing about the
+  // failed confirmation, including its IDs, is passed to it.
+  const restarted = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { botsView, createBotFromDesktop } from ${JSON.stringify(new URL("../src/desktop/bots-data.js", import.meta.url).href)};
+    if (botsView().bots[0].briefingSkill) throw new Error("Unexpected skill before retry.");
+    const create = () => createBotFromDesktop(${JSON.stringify(morning())}, process.cwd());
+    console.log(JSON.stringify(await Promise.all([create(), create()])));`],
+  { encoding: "utf8", windowsHide: true, timeout: 30000 });
+  assert.equal(restarted.status, 0, restarted.stderr || String(restarted.error));
+  const retried = JSON.parse(restarted.stdout);
+  for (const result of retried) {
+    assert.equal(result.created, bot.id);
+    assert.equal(result.reopened, true);
+    assert.equal(result.bots[0].briefingSkill, true);
+  }
+  assert.deepEqual(schedule.readJobs(), edited);
+  assert.equal(readSkillFile("morning-briefing"), null);
+  withBotKnowledge(bot.id, () => {
+    assert.equal(readSkillFile("morning-briefing").meta.version, 1);
+    saveSkillText({ name: "morning-briefing", mode: "update", description: "Mine", body: "Do this my way." });
+  });
+  await create();
+  assert.deepEqual(schedule.readJobs(), edited);
+  assert.equal(withBotKnowledge(bot.id, () => readSkillFile("morning-briefing")).body.trim(), "Do this my way.");
+  assert.equal(desktop.scheduleView().jobs[0].schedule, "12 9 * * 1-5");
+  await desktop.jobActionFromDesktop(brief.id, "remove");
+  await create();
+  assert.deepEqual(bots.tasksOf(bot.id), [], "reopening never restores a removed schedule");
+});
+
+test("Morning briefing requires an explicit, read-only, paused task and coalesces two confirmations", async () => {
+  const draft = morning();
+  const save = fields => profiles.createBotFromDesktop(fields, workspace);
+  for (const change of [{ enabled: true }, { enabled: "false" }, { scope: undefined }, { briefSource: undefined }, { briefSource: "unsupported" },
+    { schedule: "every 15m" }, { botId: "12345678" }]) {
+    await assert.rejects(save({ ...draft, firstTask: { ...draft.firstTask, ...change } }));
+  }
+  await assert.rejects(save({ ...draft, firstTask: null }));
+  await assert.rejects(save({ ...draft, starter: "unsupported" }));
+  assert.deepEqual(schedule.readJobs(), []);
+  const [a, b] = await Promise.all([save(draft), save(draft)]);
+  assert.equal(a.created, b.created);
+  assert.equal([a, b].filter(result => result.reopened).length, 1);
+  const [bot, brief] = schedule.readJobs();
+  assert.equal(schedule.readJobs().length, 2);
+  assert.equal(bot.id, a.created);
+  assert.deepEqual([brief.enabled, brief.next_run_at, brief.schedule], [false, null, draft.firstTask.schedule]);
+  assert.equal(profiles.botsView().bots[0].starter, draft.starter);
+  assert.equal(desktop.scheduleView().jobs[0].starter, draft.starter);
+  await assert.rejects(desktop.jobActionFromDesktop(brief.id, "resume"), /review|setup/i);
+  await assert.rejects(desktop.jobActionFromDesktop(brief.id, "run"), /review|setup/i);
+  await assert.rejects(profiles.botActionFromDesktop(bot.id, "resume"), /review|setup/i);
+  await assert.rejects(profiles.botActionFromDesktop(bot.id, "run"), /review|setup/i);
+  assert.throws(() => bots.updateBot(bot.id, { schedule: "every 30m", enabled: true }), /review|setup/i);
+  assert.throws(() => schedule.setJobEnabled(brief.id, true), /review|setup/i);
+  assert.deepEqual(schedule.readJobs(), [bot, brief]);
 });
 
 test("simultaneous profile saves cannot exceed the bot limit", async () => {

@@ -2,6 +2,7 @@
 // identify starters saved before there was a scope, including the shorter
 // prompt and both versions of the instructions about check times.
 export const BRIEF_SCOPE = "daily-brief-read-only";
+export const MORNING_BRIEFING = "morning-briefing";
 export const FOLLOW_UP_SCOPE = "brief-follow-up-read-only";
 export const isBriefFollowUp = job => job?.scope === FOLLOW_UP_SCOPE;
 export const BRIEF_SOURCES = Object.freeze(["microsoft", "google"]);

@@ -5,9 +5,8 @@ import { BOT_TEMPLATES, templateSpecialty } from '../../bot-profile.js';
 export { DEFAULT_MISSION } from '../../bot-profile.js';
 import { BOT_PALETTE, SHAPES, colorHex } from './bot-appearance.js';
 import { scheduleFrom, whenFromSchedule } from './schedule-view.js';
-import { BRIEF_REQUEST, briefFields } from '../../daily-brief.js';
-import { GOOGLE_SCOPES } from '../../apps/directory.js';
-import { lacksPermission, requiredPermission } from '../../graph/permissions.js';
+import { BRIEF_REQUEST, MORNING_BRIEFING, briefFields } from '../../daily-brief.js';
+export { briefingAccount, googleBriefingAccount } from '../briefing-setup.js';
 import { sentMessageParts } from './composer-input.js';
 
 // The placeholder is never the value submitted as a manual override.
@@ -108,30 +107,21 @@ export function briefingTask(form) {
     prompt: BRIEF_REQUEST, ...briefFields(form.briefSource) };
 }
 
-// A status read never starts a sign-in. A temporary sign-in belongs to the
-// desktop process and cannot be used by the scheduled task's process.
-export function briefingAccount(microsoft, required = [['messages', 'mail'], ['calendarView', 'calendar']]) {
-  if (microsoft === undefined) return { name: 'Checking Microsoft 365…' };
-  if (!microsoft) return { name: 'Account status unavailable', warning: 'Check your connection' };
-  const { username, name, permissions } = microsoft.account ?? {};
-  const label = username || name || (microsoft.signedIn ? 'Signed in' : 'Not signed in');
-  if (!microsoft.signedIn) return { name: label, warning: microsoft.problem ? 'Sign in again' : 'Sign in to Microsoft 365' };
-  const missing = required
-    .filter(([resource]) => lacksPermission(permissions, requiredPermission({ segments: ['me', resource], effect: 'read' })))
-    .map(([, label]) => label);
-  if (missing.length) return { name: label, warning: 'Allow read access to ' + missing.join(' and '), missing: true };
-  if (microsoft.saved === false) return { name: label, warning: 'This sign-in is temporary. Check saved access for scheduled runs' };
-  return { name: label };
+// A complete starter is separate from the on-demand Briefing instruction
+// template. Keep a draft for each choice as the person compares them.
+export function changeStarter(form, morning) {
+  if (Boolean(form.starter) === morning) return form;
+  const { name, instructions, specialty } = form;
+  const saved = { name, instructions, specialty };
+  if (!morning) return { ...form, ...form.blankDraft, starter: undefined, morningDraft: saved };
+  return { ...form, ...(form.morningDraft ?? { name: name || 'Morning briefing', ...BOT_TEMPLATES.Briefing }),
+    starter: MORNING_BRIEFING, blankDraft: saved, briefTime: form.briefTime ?? '07:45', briefSource: form.briefSource ?? 'microsoft' };
 }
 
-export function googleBriefingAccount(connection, required = ['gmail', 'calendar']) {
-  if (connection === undefined) return { name: 'Checking Google Workspace…' };
-  if (!connection || connection.removing) return { name: 'Not connected', warning: 'Connect Google Workspace' };
-  const name = connection.account || 'Google Workspace';
-  const missing = GOOGLE_SCOPES.filter(({ id }) => required.includes(id) && !connection.granted?.includes(id));
-  if (missing.length) return { name, warning: 'Reconnect and select ' + missing.map(scope => scope.name).join(' and ') };
-  if (connection.session) return { name, warning: 'Reconnect with “Remember on this computer” and “Allow scheduled reads”' };
-  return { name, ...(!connection.scheduled && { warning: 'Allow scheduled reads for Google Workspace' }) };
+export function morningTask(form) {
+  if (form.starter !== MORNING_BRIEFING) return null;
+  return { name: 'Morning briefing', schedule: scheduleFrom({ kind: 'weekdays', time: form.briefTime }),
+    prompt: BRIEF_REQUEST + ' Use the morning-briefing skill.', enabled: false, ...briefFields(form.briefSource) };
 }
 
 // Duplicate only the profile. The new bot starts on demand, with its own

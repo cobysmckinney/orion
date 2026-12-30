@@ -11,6 +11,9 @@ import { BRIEF_SOURCES, SOURCE_CHOICES, readSourceStatus, sourceApp, sourceCheck
 
 const api = window.orion;
 
+// Saved state only, as the readout below shows it.
+export const readTaskSources = (ids, botId, taskId) => readSourceStatus(api, sourceChecks(ids), botId, taskId);
+
 function SourceReadout({ ids, owner, item, host, convert }) {
   const [account, setAccount] = useState(null);
   const [error, setError] = useState('');

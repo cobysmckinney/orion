@@ -8,7 +8,7 @@ import { agentFixture, removeTree } from "./helpers/fixture-home.js";
 
 const { workspace } = agentFixture("daily-brief");
 process.env.ORION_SCHEDULED_CHILD = "1";
-const { CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
+const { APPROVALS_PATH, CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
 const { BRIEF_REQUEST, BRIEF_SCOPE, briefFields } = await import("../src/daily-brief.js");
 const { createBriefingRun } = await import("../src/briefing-run.js");
 const { sharedGraphConnection } = await import("../src/graph/connection.js");
@@ -21,7 +21,10 @@ const { lastRun } = await import("../src/run-records.js");
 const { taskHistory } = await import("../src/task-continuity.js");
 const { createAgent } = await import("../src/agent.js");
 const { setBrowserHost } = await import("../src/browser/host.js");
-const { briefingTask } = await import("../src/desktop/renderer/bot-editor.js");
+const { briefingTask, changeStarter, morningTask } = await import("../src/desktop/renderer/bot-editor.js");
+const { briefingSetup, MORNING_SKILL } = await import("../src/desktop/briefing-setup.js");
+const { createConnectionsController } = await import("../src/desktop/connections.js");
+const { appService } = await import("../src/apps/index.js");
 const { createBotFromDesktop } = await import("../src/desktop/bots-data.js");
 const desktop = await import("../src/desktop/data.js");
 const { reviewList, reviewDetail } = await import("../src/desktop/run-review.js");
@@ -577,7 +580,75 @@ const googleTask = () => addJob({ ...starter(), ...briefFields("google"), worksp
 const googleCall = (action, params = {}) => callsWith("app_read", { app: "google", action, ...params });
 const googleAccount = { account: "user@example.invalid", scheduled: true, granted: ["gmail", "calendar"] };
 const googleDirectory = () => ({ apps: [{ id: "google", connection: googleAccount }] });
-const appService = (await import("../src/apps/index.js")).appService;
+
+test("the offline preview and paused save never inspect accounts, then activation rechecks the selected account and time", async t => {
+  let microsoft = { ...connected(), persistent: true };
+  const outlook = t.mock.method(sharedGraphConnection().session, "status", () => microsoft);
+  const google = t.mock.method(appService, "directory", googleDirectory);
+  const blank = { name: "", instructions: "Draft instructions", specialty: "", look: { color: 5, shape: 2 } };
+  const form = changeStarter(blank, true);
+  assert.equal(form.name, "Morning briefing");
+  assert.equal(morningTask(form).schedule, "45 7 * * 1-5");
+  const edited = { ...form, instructions: "Lead with customer meetings.", briefTime: "09:14" };
+  const restored = changeStarter(edited, false);
+  assert.equal(restored.instructions, blank.instructions);
+  assert.equal(morningTask(restored), null);
+  assert.equal(changeStarter(restored, true).instructions, edited.instructions);
+  const { created } = await createBotFromDesktop({ name: form.name, mission: edited.instructions, starter: form.starter,
+    firstTask: morningTask(edited), enabled: false, schedule: null }, workspace);
+  assert.equal(outlook.mock.callCount(), 0);
+  assert.equal(google.mock.callCount(), 0);
+  const task = readJobs().find(job => job.ownerBotId === created);
+  assert.equal(task.schedule, "14 9 * * 1-5");
+  assert.equal(task.briefSource, "microsoft");
+  const { identity } = briefingSetup("microsoft", createConnectionsController().view().microsoft);
+  assert.ok(identity);
+  const start = changes => desktop.jobActionFromDesktop(task.id, "start-briefing",
+    { identity, briefSource: task.briefSource, prompt: task.prompt, schedule: task.schedule, botId: created, ...changes });
+  for (const change of [{ schedule: "15 9 * * 1-5" }, { briefSource: "google" }, { prompt: "Another instruction" }, { botId: "ffeeddcc" }]) {
+    await assert.rejects(start(change), /Review/);
+  }
+  for (const change of [{ signedIn: false }, { persistent: false }, { account: { ...account, permissions: [] } },
+    { account: { ...account, permissions: ["Mail.Read"] } }, { account: { ...account, username: "different@example.invalid" } }]) {
+    microsoft = { ...connected(), persistent: true, ...change };
+    await assert.rejects(start(), /account/);
+    assert.equal(findJob(task.id).next_run_at, null);
+  }
+  microsoft = { ...connected(), persistent: true };
+  await start();
+  assert.equal(google.mock.callCount(), 0);
+  assert.equal(findJob(created).enabled, false, "turning on the task never turns on outreach");
+  assert.equal(findJob(task.id).enabled, true);
+  assert.ok(Date.parse(findJob(task.id).next_run_at) > Date.now());
+  assert.doesNotMatch(readFileSync(SCHEDULE_PATH, "utf8"), /fixture@example/);
+  const { api, sent } = recordingProvider(callsWith("use_skill", { name: MORNING_SKILL.name }), final("No updates."));
+  const result = await run(task, api);
+  assert.equal(sent.length, 2, JSON.stringify(result));
+  assert.match(JSON.stringify(sent[0].messages), /Lead with customer meetings/);
+  assert.ok(JSON.stringify(sent[1].messages).includes(MORNING_SKILL.body.split("\n")[0]), "the scheduled bot can load its own editable skill");
+  await desktop.jobActionFromDesktop(task.id, "edit", { ...task, briefSource: "google" });
+  assert.equal(findJob(task.id).enabled, false);
+  assert.equal(findJob(task.id).next_run_at, null);
+  const count = outlook.mock.callCount();
+  let connection;
+  google.mock.mockImplementation(() => ({ apps: [{ id: "google", connection }] }));
+  const review = { identity: briefingSetup("google", googleAccount).identity, briefSource: "google" };
+  for (const change of [{ granted: ["gmail"] }, { scheduled: false }, { session: true }, { removing: true }, { account: "other" },
+    { botIds: ["main"] }, { botIds: [] }]) {
+    connection = { ...googleAccount, ...change };
+    await assert.rejects(start(review), /account/);
+    assert.equal(findJob(task.id).next_run_at, null);
+  }
+  connection = { ...googleAccount, botIds: ["main", created] };
+  addApprovalRule({ tool: "app_read", decision: "ask" });
+  await assert.rejects(start(review), /account/, "an unattended read cannot ask");
+  assert.equal(findJob(task.id).enabled, false);
+  removeTree(APPROVALS_PATH);
+  await start(review);
+  assert.equal(outlook.mock.callCount(), count);
+  assert.equal(findJob(task.id).enabled, true);
+  assert.equal(findJob(task.id).scope, BRIEF_SCOPE);
+});
 
 test("a Google daily brief uses only the selected app, including in a delegated read", async t => {
   await createBotFromDesktop({ name: "Inbox", mission: "Summarize mail.", schedule: null,

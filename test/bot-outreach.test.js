@@ -13,7 +13,7 @@ const { DAY, MINUTE, outreachDecision, recentExchange } = await import("../src/a
 const { createBot, deleteBot, updateBot, writeNotebook } = await import("../src/bots.js");
 const { DEFAULT_MISSION } = await import("../src/bot-tasks.js");
 const { createChatManager, createChatListStore } = await import("../src/desktop/chats.js");
-const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+const { botChatDirectory, createBotFromDesktop } = await import("../src/desktop/bots-data.js");
 const { createPreferences } = await import("../src/desktop/preferences.js");
 const { createBotOutreach } = await import("../src/desktop/outreach.js");
 const { actionAvailable, claimAction, claimOpportunity, finishOpportunity, outreachStore, withinLimits } = await import("../src/desktop/outreach-state.js");
@@ -96,6 +96,28 @@ test("a specialist can message first without ever being opened, scheduling work 
   assert.equal(calls.length, 1, "a post never prompts another review");
   await chats.submit(chat.id, "Use May.").done;
   assert.equal(recentExchange(chat.agent.conversation).user, "Use May.");
+});
+
+test("a new paused Morning briefing cannot trigger an assignment or an automatic specialty request", async t => {
+  const { tick, calls, chats } = await desktop(t, () => quiet);
+  const { createSpecialtyQueue } = await import("../src/desktop/bot-specialties.js");
+  const queue = createSpecialtyQueue({ callModel: async () => calls.push("specialty") });
+  t.after(queue.close);
+  const { created } = await createBotFromDesktop({
+    name: "Daybreak", mission, starter: "morning-briefing", enabled: false, schedule: null,
+    firstTask: { name: "Morning briefing", schedule: "45 7 * * 1-5", prompt: "Use the morning-briefing skill.",
+      enabled: false, scope: "daily-brief-read-only", briefSource: "microsoft" },
+  }, workspace);
+  queue.saved(created);
+  queue.start();
+  await queue.idle();
+  await tick(6);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(chats.historyChats(created), []);
+  writeFileSync(join(readJobs()[0].workspace, "unrequested.pdf"), "Private");
+  await tick(2);
+  await tick(6);
+  assert.deepEqual(calls, []);
 });
 
 test("a bot chooses when to revisit an implied deadline, then decides again from the current context", async t => {

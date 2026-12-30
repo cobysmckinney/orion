@@ -36,7 +36,7 @@ export function ConversationActions({ chat, bot, summary, busy, activityOpen, on
   const canManage = !bot && (canCopy || summary?.sessionId || summary?.customTitle);
   const kept = summary?.kept === true;
   const instructions = bot?.mission?.trim();
-  const canRun = instructions && instructions !== DEFAULT_MISSION && !bot.runsDisabled;
+  const canRun = instructions && instructions !== DEFAULT_MISSION && !bot.runsDisabled && !bot.starter;
   const unavailable = canRun && runNowUnavailable(bot);
   return <div ref={menu} className="header-menu" role="menu" aria-label="Conversation actions" onKeyDown={onMenuKeys}>
     {(!bot || canCopy || summary?.sessionId) && <MenuItem id="new-conversation" disabled={!summary || !!bot && (busy || !!summary.pending || summary.workspaceMismatch)}

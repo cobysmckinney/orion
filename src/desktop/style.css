@@ -1118,6 +1118,12 @@ dialog .toast { max-height: 20dvh; }
 :is(.avatar-shapes,.avatar-expressions) button[aria-pressed=true] { background: var(--selected); border-color: var(--muted); color: var(--ink); }
 .bot-form { display: flex; align-items: flex-start; gap: clamp(28px, 5cqi, 54px); }
 .bot-fields { flex: 1; min-width: 0; display: grid; gap: 16px; }
+.starter-choice { justify-self: start; }
+.starter-choice button { height: 32px; font-size: var(--t-ui); }
+.briefing-sample { display: grid; gap: 7px; padding: 14px 16px; border-radius: var(--radius); background: var(--panel); font-size: var(--t-ui); line-height: 1.45; overflow-wrap: anywhere; }
+.briefing-sample :is(h2, h3) { font-size: var(--t-ui); font-weight: 600; }
+.briefing-setup { margin-bottom: 16px; justify-items: start; }
+.briefing-setup .row-actions { margin-top: 4px; }
 .bot-identity-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
 .bot-fields .page-note, .bot-fields .page-warning { margin-top: -8px; }
 .bot-editor > fieldset > .page-note:first-child { margin: -10px 0 20px; }
@@ -1137,6 +1143,7 @@ dialog .toast { max-height: 20dvh; }
 .when-fields { display: flex; flex-wrap: wrap; gap: 12px; }
 .when-fields .field { flex: 1 1 132px; }
 .when-fields select { min-height: 42px; }
+.bot-editor .field:focus-within input { outline: 2px solid var(--focus); outline-offset: 0; }
 .when-fields .field:first-child { flex-basis: 185px; }
 .when-fields:has(input[type=date]) .field:first-child { flex-basis: 165px; }
 .when-fields .field:has(input[type=date]) { flex-basis: 155px; }

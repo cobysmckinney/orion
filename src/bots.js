@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { workspaceDirectory } from "./workspace.js";
 import { scheduleSlot } from "./schedule-spec.js";
-import { isBriefFollowUp, isDailyBrief, withBriefScope } from "./daily-brief.js";
+import { isBriefFollowUp, isDailyBrief, MORNING_BRIEFING, withBriefScope } from "./daily-brief.js";
 import { withComputer } from "./bot-computer.js";
 import { processAlive } from "./process-owner.js";
 import { BOTS_DIR } from "./constants.js";
@@ -140,8 +140,8 @@ export async function createBotAsync(fields) {
   return addJobAsync(newBotJob(fields));
 }
 
-function newBotJob({ name, mission, specialty, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask }) {
-  return { kind: "bot", name, schedule, prompt: mission, specialty, workspace, approvalMode, computer, firstTask };
+function newBotJob({ name, mission, specialty, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask, enabled, starter }) {
+  return { kind: "bot", name, schedule, prompt: mission, specialty, workspace, approvalMode, computer, firstTask, enabled, starter };
 }
 
 // A scheduled task becomes a bot ("Make this a bot"): the same job, so its
@@ -209,6 +209,11 @@ function botEdit(id, changes, now) {
     // real change moves the next run (renaming an "every 1d" bot must not
     // push it a day out).
     const scheduleChanged = changes.schedule !== undefined && next.schedule !== job.schedule;
+    // The reviewed, read-only task is the starter's schedule. Resuming
+    // the parent instead would run a second, unrestricted assignment.
+    if (job.starter === MORNING_BRIEFING && ((!job.enabled && next.enabled) || (scheduleChanged && next.schedule))) {
+      throw new Error("Review Morning briefing setup in Tasks first.");
+    }
     // Removing the timing must not suddenly deliver the old schedule's
     // backlog to chat. Keep its history available under Activity.
     if (scheduleChanged && !next.schedule) next.missionThread = true;

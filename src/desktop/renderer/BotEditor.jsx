@@ -8,12 +8,13 @@ import { AvatarEditor, AvatarPicker } from './AvatarPicker.jsx';
 import { WhenFields } from './ScheduleParts.jsx';
 import { BriefSources } from './SchedulePreview.jsx';
 import { previewTimes } from './schedule-preview-view.js';
+import { MorningPreview, StarterChoice } from './MorningBriefing.jsx';
 import { briefFields, FOLLOW_UP_SCOPE, isBriefFollowUp, isDailyBrief } from '../../daily-brief.js';
 import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
 import { templateSpecialty, MAX_SPECIALTY_CHARS } from '../../bot-profile.js';
 import { DEFAULT_WHEN, canBecomeBot, describeSchedule, isHealthJob, scheduleFrom } from './schedule-view.js';
-import { BOT_STARTERS, DEFAULT_MISSION, editorForm, specialtyPreview } from './bot-editor.js';
+import { BOT_STARTERS, DEFAULT_MISSION, editorForm, morningTask, specialtyPreview } from './bot-editor.js';
 
 // Templates are instruction drafts. Switching presets must keep the
 // identity the user chose and restore any edits when they switch back.
@@ -32,7 +33,7 @@ function Starters({ form, selected, onChoose }) {
 
 // A profile edit never rewrites a task or reschedules the original mission,
 // even when another process changed it.
-export function BotEditor({ entry, draft, specialist, duplicate, profiles, limits, onBrief, onSave, onCancel, onDuplicate, onRemove }) {
+export function BotEditor({ entry, draft, specialist, duplicate, profiles, limits, onBrief, onOpen, onSave, onCancel, onDuplicate, onRemove }) {
   const { lookFor } = useBotProfiles();
   const [initial] = useState(() => {
     const base = editorForm(entry, lookFor, duplicate, profiles);
@@ -47,13 +48,15 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
   const [expanded, setExpanded] = useState(false);
   const [addingInstructions, setAddingInstructions] = useState(false);
   const creating = !entry || duplicate;
+  const morning = !entry && !specialist && Boolean(form.starter);
   const template = form.label ?? BOT_STARTERS.find(item => item.instructions === initial.instructions)?.label ?? 'Custom';
   const change = fields => setForm(previous => ({ ...previous, ...fields }));
   const closePreview = () => setExpanded(false);
   const cancel = () => { if (draft) draft.current = null; onCancel(); };
   const mission = form.instructions.trim() || DEFAULT_MISSION;
-  const automatic = specialtyPreview(mission, creating ? null : entry.item);
-  const specialtyHint = form.specialty.trim()
+  const pausedStarter = entry?.item?.starter && !creating;
+  const automatic = pausedStarter ? templateSpecialty(mission) || '' : specialtyPreview(mission, creating ? null : entry.item);
+  const specialtyHint = pausedStarter ? 'All bots see this label. AI suggestions are off for this starter.' : form.specialty.trim()
     ? 'All bots see this label. Clear it for automatic suggestions.'
     : templateSpecialty(mission) ? 'All bots see this label. Enter your own to replace it.'
       : 'Your AI provider reads saved instructions. All bots see the label.';
@@ -66,8 +69,8 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
       placeholder={automatic} />
     <span className="sr-only" aria-live="polite">{!form.specialty.trim() && automatic}</span>
   </Field>;
-  const instructionsField = <Field label="Instructions (optional)">
-    <textarea rows={creating ? 2 : 5} {...input('instructions')} autoFocus={addingInstructions} maxLength={limits?.mission ?? MAX_PROMPT_CHARS}
+  const instructionsField = <Field label={morning ? 'Instructions' : 'Instructions (optional)'}>
+    <textarea rows={morning ? 3 : creating ? 2 : 5} {...input('instructions')} required={morning} autoFocus={addingInstructions} maxLength={limits?.mission ?? MAX_PROMPT_CHARS}
       placeholder={creating ? 'e.g. Compare supplier quotes and flag price changes.' : DEFAULT_MISSION} />
   </Field>;
   const picker = <AvatarPicker name={form.name} look={form.look} onChange={look => change({ look })}
@@ -87,7 +90,8 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
     if (draft) draft.current = pending;
     const { name, specialty, look, approvalMode, computer } = form;
     try {
-      await onSave({ name: name.trim(), specialty: specialty.trim(), instructions: mission, look, approvalMode, computer });
+      await onSave({ name: name.trim(), specialty: specialty.trim(), instructions: mission, look, approvalMode, computer,
+        ...(morning && { starter: form.starter, enabled: false, firstTask: morningTask(form) }) });
       setRestored(null);
       if (!creating) setSaved(form);
     } catch (error) {
@@ -96,8 +100,8 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
     }
   };
   return <>
-    <EditorForm className="bot-editor" onSubmit={submit} submitDisabled={!form.name.trim()}
-      onCancel={cancel} cancelLabel={saved === form ? 'Done' : 'Cancel'} submitLabel={creating ? 'Create bot' : 'Save changes'}
+    <EditorForm className="bot-editor" onSubmit={submit} submitDisabled={!form.name.trim() || (morning && !form.instructions.trim())}
+      onCancel={cancel} cancelLabel={saved === form ? 'Done' : 'Cancel'} submitLabel={morning ? 'Create paused briefing' : creating ? 'Create bot' : 'Save changes'}
       actions={!creating && <>
         <Button variant="text" className="duplicate" icon="copy" iconSize={16} onClick={onDuplicate}>Duplicate</Button>
         <Button variant="text" icon="trash" className="delete-profile" onClick={onRemove}>Delete bot</Button>
@@ -110,7 +114,16 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
       <div className="bot-form">
         <div className="bot-fields">
           {creating ? <>
-            {picker}
+            {!entry && !specialist && <StarterChoice form={form} setForm={setForm} profiles={profiles} onOpen={onOpen} />}
+            {morning ? <>
+              {nameField}
+              {instructionsField}
+              <MorningPreview form={form} input={input} />
+              <div className="hstack">
+                <BotAvatar size={46} look={form.look} />
+                <Button small onClick={() => setExpanded(true)}>Change appearance</Button>
+              </div>
+            </> : picker}
             {specialist && <>
               <Field label="Workflow instructions">
                 <textarea rows={8} {...input('instructions')} required maxLength={limits?.mission ?? 8000} />
@@ -285,6 +298,8 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
         </Field>}
       </>}
       {brief && <BriefSources owner={owner} item={item} host={host} convert={convert} source={form.briefSource} onChange={mission ? null : value => change('briefSource', value)} />}
+      {item?.starter && item.enabled && form.briefSource !== item.briefSource &&
+        <p className="page-note">Changing accounts pauses this brief. Check saved access in Tasks to turn it on again.</p>}
       <WhenFields form={form} input={input} allowManual={mission} allowLastDay={allowLastDay} schedule={schedule} item={item}
         preview={{ times, owner, approvalMode: form.approvalMode, direct: health, host, instructions: form.instructions, convert, brief, followUp }} />
       {recurring && <Field label="Notifications" hint={{

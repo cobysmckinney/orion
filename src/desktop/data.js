@@ -9,7 +9,8 @@ import { listMemories, memoryRevision, setMemoryRecall, saveMemoryAsync, deleteM
 import { isBotId } from '../bot-tasks.js';
 import { isEventTask } from '../event-task.js';
 import { eventView, resumeEventTask } from '../event-triggers.js';
-import { BRIEF_SCOPE, briefFields, isBriefFollowUp, isDailyBrief } from '../daily-brief.js';
+import { BRIEF_SCOPE, MORNING_BRIEFING, briefFields, isBriefFollowUp, isDailyBrief } from '../daily-brief.js';
+import { startBriefing } from './briefing-starter.js';
 import { botKnowledge, knowledgeDirectory, withBotKnowledge } from '../bot-knowledge.js';
 import { recallFilter } from '../learning/recall.js';
 export { relatedMemories } from '../memory.js';
@@ -150,6 +151,7 @@ export function jobModeView(job) {
   if (job.kind && !isBotJob(job) && !(isEventTask(job) && job.event.action === 'run')) return {};
   const own = jobApprovalMode(job);
   return { approvalMode: jobRunMode(job), approvalModeOwn: Boolean(own),
+    ...(job.starter === MORNING_BRIEFING && { starter: MORNING_BRIEFING }),
     ...(isBriefFollowUp(job) && { scope: job.scope }),
     ...(isDailyBrief(job) && { scope: BRIEF_SCOPE, briefSource: job.briefSource ?? 'microsoft' }) };
 }
@@ -245,6 +247,8 @@ export function desktopTask(fields) {
   }
   const { name, schedule, prompt } = fields;
   const task = { name, schedule, prompt, ...desktopLastDay(fields) };
+  if (fields.enabled !== undefined && typeof fields.enabled !== 'boolean') throw new Error('Invalid task state.');
+  if (fields.enabled === false) task.enabled = false;
   if (fields.notificationMode !== undefined) task.notificationMode = checkNotificationMode(fields.notificationMode);
   if (fields.scope === BRIEF_SCOPE) return { ...task, ...briefFields(fields.briefSource) };
   if (isBriefFollowUp(fields) && fields.briefSource === undefined) return { ...task, scope: fields.scope, approvalMode: 'ask' };
@@ -284,6 +288,7 @@ export async function jobActionFromDesktop(id, action, payload = null, reviewMis
   if (action === 'seen') { await markResultsSeen(id, payload); return scheduleViewAsync(); }
   if (action === 'pause') await setJobEnabledAsync(id, false);
   else if (action === 'resume' && isEventTask(job)) await resumeEventTask(job, { reviewMissed });
+  else if (action === 'start-briefing') await startBriefing(id, payload);
   else if (action === 'resume') await setJobEnabledAsync(id, true);
   // A run in progress is stopped with the task.
   else if (action === 'remove') await removeScheduledJobAsync(id, (_, current) => {

@@ -160,6 +160,7 @@ export function inferredSpecialty(bot) {
 }
 
 export function needsSpecialty(bot) {
+  if (bot?.starter && !bot.enabled) return false;
   return isBotJob(bot) && typeof bot.prompt === "string" && bot.prompt.length <= MAX_PROMPT_CHARS && !!bot.prompt.trim()
     && !savedSpecialty(bot.specialty) && !templateSpecialty(bot.prompt) && inferredSpecialty(bot) === undefined;
 }

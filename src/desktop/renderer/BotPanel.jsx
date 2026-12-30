@@ -43,7 +43,7 @@ function Destination({ icon, label, detail, onClick }) {
 function FollowUpSetting({ bot, scheduler, onPreferences }) {
   const { automaticFollowUps, mutedFollowUps = [], automaticActions, mutedActions = [] } = usePreferences();
   const paused = bot.runsDisabled || scheduler?.runsDisabled ? 'Paused by your administrator.'
-    : bot.enabled === false ? 'This bot is paused.'
+    : bot.enabled === false ? bot.starter ? 'Follow-ups are off. The briefing has its own schedule.' : 'This bot is paused.'
     : automaticFollowUps === false ? 'Off for all bots in Settings → Behavior.'
     : scheduler?.enabled === false ? 'Paused while scheduled tasks are off.' : '';
   const follows = !paused && !mutedFollowUps.includes(bot.id);
@@ -82,7 +82,9 @@ function BotActivity({ bot, onManage, onRead, onSchedule, onOpenPanel, all, setA
             <small className="caption">{item.event ? eventLabel(item.event) : item.watch?.closed ? 'Closed' : item.schedule ? describeSchedule(item.schedule) : 'On demand'}
               {item.newResults > 0 && <span className="thread-new"> · New</span>}</small></span>
         </button>
-        <ScheduleSwitch item={item} disabled={saving} onAction={run} />
+        {item.starter && !item.enabled
+          ? <button type="button" className="settings-link" onClick={() => onManage('tasks')}>Set up</button>
+          : <ScheduleSwitch item={item} disabled={saving} onAction={run} />}
       </div>)}
       {tasks.length > 5 && <button type="button" className="bot-panel-more" aria-expanded={all}
         onClick={() => setAll(!all)}>{all ? 'Show fewer' : 'Show all ' + tasks.length}</button>}

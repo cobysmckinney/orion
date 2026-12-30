@@ -9,7 +9,7 @@ import { upcomingRuns, clockChangeAt, NETWORK_WAIT_MINUTES, PREVIEW_RUNS } from 
 import { parseSchedule } from '../src/schedule-spec.js';
 import { previewTimes, previewFacts, previewStateText, CLOCK_NOTES, CLOCK_RULES } from '../src/desktop/renderer/schedule-preview-view.js';
 
-import { BRIEF_SOURCES, suggestedSources, sourceChecks, readSourceStatus, sourceStatus } from '../src/desktop/renderer/schedule-sources.js';
+import { BRIEF_SOURCES, briefingReview, suggestedSources, sourceChecks, readSourceStatus, sourceStatus } from '../src/desktop/renderer/schedule-sources.js';
 
 const local = (...parts) => new Date(...parts).getTime();
 const hours = (runs) => runs.map(({ at }) => { const date = new Date(at); return `${date.getMonth() + 1}/${date.getDate()} ${date.getHours()}:${String(date.getMinutes()).padStart(2, '0')}`; });
@@ -226,6 +226,39 @@ test('scope, owner, stale sign-in, scheduled switch, approval rules and admin bl
   assert.equal(view(await preview(api, ['slack']), 'slack').status, 'Available now');
   api.connections.apps.status.mock.mockImplementation(async () => { throw new Error('not public'); });
   assert.deepEqual(await read(), { status: 'Needs setup', detail: 'Account status unavailable.' });
+});
+
+test('Morning briefing setup is ready only when this bot can read both sources on schedule', async t => {
+  const { api, google, microsoft, local, directory } = fixture(t);
+  const review = async (source, scheduler = desktop) => briefingReview(source,
+    { owner, scheduler, status: await preview(api, BRIEF_SOURCES[source]) });
+  google.scheduled = true;
+  assert.match((await review('google')).warning, /select Calendar/);
+  google.granted = ['gmail', 'calendar'];
+  assert.ok((await review('google')).identity);
+  const blocked = async (pattern, source, scheduler) => {
+    const { identity, warning } = await review(source ?? 'google', scheduler);
+    assert.equal(identity, undefined, 'nothing to confirm');
+    assert.match(warning, pattern);
+  };
+  google.botIds = ['main'];
+  await blocked(/Research doesn’t have access/);
+  google.botIds = [owner.id];
+  directory.apps[0].problem = 'Check the account.';
+  await blocked(/Check the connection/);
+  delete directory.apps[0].problem;
+  for (const tool of ['apps_list', 'app_read']) for (const [limit, pattern] of [['deny', /rule blocks/], ['ask', /Requires approval/]]) {
+    local.limits = { [tool]: limit };
+    await blocked(pattern);
+  }
+  local.limits = {};
+  await blocked(/disabled or blocked/, 'google', { enabled: false });
+  await blocked(/read access to mail/, 'microsoft');
+  microsoft.account.permissions = ['Mail.Read', 'Calendars.Read'];
+  assert.ok((await review('microsoft')).identity);
+  local.limits = { graph_request: 'ask' };
+  await blocked(/Requires approval/, 'microsoft');
+  assert.match(briefingReview('other', { owner, status: { local } }).warning, /saved account/);
 });
 
 test('mixed sources check only the requested scopes and keep mail independent from a missing browser', async t => {

@@ -46,6 +46,14 @@ Closing the creation dialog with **×** or Escape keeps the draft in this window
 
 The **Briefing** template works on demand. Select **Set up a daily brief** to schedule a separate [Daily brief](#set-up-a-daily-brief) task. Choose Microsoft 365 or Google Workspace and check the next local run before you save.
 
+### Start with a Morning briefing
+
+In **New bot**, choose **Morning briefing** for a sample report. Review the skill, edit the instructions and choose an account type and a weekday time on this computer. The preview uses sample data. Creating the bot neither signs you in nor grants access.
+
+**Create paused briefing** saves the specialist and its task together, both paused, then adds the editable **morning-briefing** skill to its library. If saving the skill fails, choose **Retry skill save** in **Tasks**. **New bot → Open Morning briefing** returns to the same bot and keeps your edits.
+
+In **Tasks**, choose **Check saved access**. The selected account needs saved read access to mail and calendar, and your rules must allow those reads without asking. For Google Workspace, allow scheduled reads and give this specialist access to the account too. Use **Settings → Accounts** to make changes, then check again. **Turn on briefing** starts only the read-only task. You can chat with the specialist while its automatic follow-ups stay off.
+
 Try a suggestion under the message box to get started. For example, **Compare sources** helps you ask Research a question. Choose another suggestion to replace it. Gizmo keeps what you typed and waits for you to send the message.
 
 Pick a bot in the sidebar to open its chat. Right-click its name or point to it and select **⋯**. Choose **Bot settings**, **Scheduled tasks**, **Skills**, **Memory** or **Computer** to make changes for that bot.

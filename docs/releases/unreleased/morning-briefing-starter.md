@@ -1,0 +1,1 @@
+Choose **Morning briefing** in **New bot** to preview a sample report, edit the instructions and pick a weekday time. The bot, its own briefing skill and a paused task are saved without signing you in. Check saved mail and calendar access in **Tasks** before turning on the read-only brief.

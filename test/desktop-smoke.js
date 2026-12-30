@@ -670,6 +670,50 @@ try {
     }
     throw new Error(`Timed out: ${code}`);
   }
+  async function checkMorningBriefing() {
+    const starters = "window.orion.bots.view().then(view => view.bots.filter(bot => bot.starter === 'morning-briefing'))";
+    const open = async () => {
+      await clickBot('#new-bot');
+      await clickBot('.starter-choice button:last-child');
+    };
+    await open();
+    await until("!!document.querySelector('.creation-dialog time[datetime]')");
+    assert.equal(await js("document.querySelector('.creation-dialog input[type=time]').value"), '07:45');
+    await clickBot('.creation-dialog .editor-actions .text-button');
+    await until("!document.querySelector('.creation-dialog')");
+    assert.deepEqual(await js(starters), []);
+    await open();
+    await fill('.creation-dialog input[type=time]', '06:37');
+    await fill('.creation-dialog select', 'google');
+    await fill('.creation-dialog textarea', 'Prioritize the morning team review.');
+    await until("document.querySelector('.creation-dialog time')?.textContent.includes(':37')");
+    await shot('morning-briefing-preview');
+    await js("(() => { const form = document.querySelector('.creation-dialog form'); form.requestSubmit(); form.requestSubmit(); })()");
+    await until("!!document.querySelector('.briefing-setup .primary-button:disabled')");
+    const saved = await js(starters);
+    assert.equal(saved.length, 1);
+    const [bot] = saved;
+    assert.equal(bot.mission, 'Prioritize the morning team review.');
+    assert.equal(bot.enabled, false);
+    assert.ok(bot.briefingSkill);
+    const tasks = `window.orion.schedule().then(view => view.jobs.filter(task => task.botId === '${bot.id}'))`;
+    const [task] = await js(tasks);
+    assert.deepEqual([task.schedule, task.enabled, task.nextRunAt, task.briefSource], ['37 6 * * 1-5', false, null, 'google']);
+    assert.ok(await js(`window.orion.skills('${bot.id}').then(skills => skills.some(skill => skill.name === 'morning-briefing' && !skill.builtIn))`));
+    await clickBot('.briefing-setup .outline-button');
+    await until("document.querySelector('.briefing-setup')?.textContent.includes('Connect Google Workspace')");
+    assert.ok(await js("document.querySelector('.briefing-setup .primary-button').disabled"));
+    await shot('morning-briefing-paused');
+    await clickBot('#place-back');
+    await open();
+    await until("document.querySelector('.briefing-setup')?.textContent.includes(':37')");
+    assert.deepEqual((await js(tasks)).map(entry => entry.id), [task.id]);
+    await clickBot('#place-back');
+    await botOptions(bot.id, 'Delete');
+    await clickBot('.delete-bot [type=submit]');
+    await until(`!document.querySelector('.delete-bot, [data-bot-id="${bot.id}"]')`);
+  }
+
   // The creator opens on the name and face. A draft can be resumed,
   // and previewing expressions never changes an existing profile.
   async function chooseAvatar() {
@@ -4503,6 +4547,7 @@ try {
   await clickBot('#welcome .brief-row');
   await until("!!document.querySelector('.bots-page .row[data-task-id=f1f1f1f1]')");
   await clickBot('#place-back');
+  await checkMorningBriefing();
   // A new bot opens in its own chat, with no schedule required.
   await clickBot('#new-bot');
   await until(`!!document.querySelector('${botsPage} .bot-editor input') && !document.querySelector('.when-fields')`);

@@ -8,8 +8,7 @@ import {
   MAX_NOTEBOOK_CHARS, MAX_MISSION_CHARS, isBotId,
 } from '../bots.js';
 import { intactJobs, jobWorkspaceMissing, readJobs } from '../schedule.js';
-import { decideApproval, loadApprovalRules } from '../approvals.js';
-import { machinePolicy, toolDisabled } from '../machine-policy.js';
+import { taskSourceLimits } from './task-source-limits.js';
 import { grantOwner } from '../grant-owner.js';
 import { hasTaskThread, MAX_BOTS, ownerOf } from '../bot-tasks.js';
 import { MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
@@ -24,6 +23,8 @@ import { listSessions } from '../sessions.js';
 import { desktopTask, schedulerView, shortText, jobModeView, jobTimingView } from './data.js';
 import { reportHistory, markResultsSeen, taskHistory, RECENT_REPORTS } from './run-summaries.js';
 import { reportView } from './run-summary-reader.js';
+import { MORNING_BRIEFING } from '../daily-brief.js';
+import { addBriefingSkill, briefingOptions, hasBriefingSkill } from './briefing-starter.js';
 
 export const validBotId = isBotId;
 export const computerFor = id => id == null ? null : botComputer(findBot(id));
@@ -62,16 +63,10 @@ function previewTask(botId, taskId) {
 
 // These are limits on whole tools. A preview cannot authorize a particular
 // call or predict rules tied to a file or a browser operation.
-export function taskSources(botId, taskId, includeFolder, { policy = machinePolicy(), rules = loadApprovalRules().rules } = {}) {
+export function taskSources(botId, taskId, includeFolder, options) {
   const { task, jobs } = previewTask(botId, taskId);
   const folder = task.workspace;
-  const limits = {};
-  for (const name of ['apps_list', 'app_read', 'graph_request', 'browser', 'read_file']) {
-    const decision = toolDisabled(name, policy) ? 'deny' : decideApproval({ name, args: {} }, {
-      readOnly: true, rules, workspace: folder, alwaysConfirm: policy.requireApproval.includes(name),
-    }).decision;
-    if (decision !== 'allow') limits[name] = decision;
-  }
+  const limits = taskSourceLimits(folder, options);
   if (!includeFolder) return { limits };
   return { limits, folder: folder || null, unavailable: !folder || jobWorkspaceMissing(task, jobs) };
 }
@@ -226,6 +221,7 @@ function botView(bot, jobs, history) {
   const suggestion = inferredSpecialty(bot);
   return {
     id: bot.id, name: bot.name, mission: bot.prompt, schedule: bot.schedule ?? null, workspace: bot.workspace,
+    ...(bot.starter === MORNING_BRIEFING && { briefingSkill: hasBriefingSkill(bot.id) }),
     ...(specialty && { specialty }),
     ...(suggestion !== undefined && { inferredSpecialty: suggestion }),
     ...jobTimingView(bot), computer: computerSettings(bot), ...(botFolderUnavailable(bot) && { folderUnavailable: true }),
@@ -267,9 +263,14 @@ export async function createBotFromDesktop(fields, workspace) {
   checkFields(fields);
   const firstTask = fields.firstTask == null ? null : desktopTask(fields.firstTask);
   if (firstTask && (fields.firstTask.botId != null || fields.schedule !== null)) throw new Error('Invalid starter task.');
+  const options = fields.starter === undefined ? {} : briefingOptions(fields, firstTask);
   const bot = await createBotAsync({ name: fields.name, mission: fields.mission, specialty: fields.specialty, schedule: fields.schedule, workspace,
-    computer: fields.computer, approvalMode: 'auto', firstTask });
-  return { ...await botsViewAsync(), created: bot.id };
+    computer: fields.computer, approvalMode: 'auto', firstTask, ...options });
+  if (bot.starter === MORNING_BRIEFING) {
+    try { await addBriefingSkill(bot); }
+    catch { /* Show the saved profile with a retry in Tasks, including after a restart. */ }
+  }
+  return { ...await botsViewAsync(), created: bot.id, ...(bot.reopened && { reopened: true }) };
 }
 
 // A task can arrive (or be replaced) while a profile is closing. Check
@@ -312,6 +313,7 @@ export async function botActionFromDesktop(id, action, payload, { checkIdle, com
   const bot = validBotId(id) && findBot(id);
   if (!bot) throw new Error('That bot no longer exists.');
   if (action === 'run') await queueBotRunAsync(id);
+  else if (action === 'briefing-skill') await addBriefingSkill(bot);
   else if (action === 'seen') await markResultsSeen(id, payload);
   else if (action === 'pause') await updateBotAsync(id, { enabled: false });
   else if (action === 'resume') await updateBotAsync(id, { enabled: true });

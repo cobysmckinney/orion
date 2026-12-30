@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState, memo } from 'react';
 import { BotNotebook } from './BotNotebook.jsx';
 import { briefingTask } from './bot-editor.js';
+import { MORNING_BRIEFING } from '../../daily-brief.js';
+import { MorningSetup } from './MorningBriefing.jsx';
 import { Button, Empty } from './ui.jsx';
 import { BotAvatar, BotBadge, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor } from './AvatarPicker.jsx';
@@ -46,7 +48,7 @@ function BotDetails({ bot, section, profile, notebook, skills, memory, onCompute
     <div hidden={tab !== 'computer'}><Computer bot={bot} onSave={onComputer} /></div>
     {tab === 'tasks' && <>
       {children}
-      {!primary && !bot.schedule && <Button variant="text" className="schedule-instructions" icon="clock" iconSize={15}
+      {!primary && !bot.schedule && !bot.starter && <Button variant="text" className="schedule-instructions" icon="clock" iconSize={15}
         onClick={() => onEditTask({ type: 'bot', id: bot.id, item: bot }, bot)}> Schedule the bot’s own instructions</Button>}
     </>}
   </>;
@@ -117,10 +119,11 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     const { name, prompt } = briefingTask({ label: 'Briefing', time: DEFAULT_WHEN.time });
     setDraft({ initial: { brief: true, name, instructions: prompt } });
   };
-  const save = async ({ name, specialty, instructions, approvalMode, look, computer }) => {
+  const save = async ({ name, specialty, instructions, approvalMode, look, computer, starter, enabled, firstTask = null }) => {
     const fields = { name, specialty, mission: instructions, approvalMode };
     const creating = target === 'new' || section === 'duplicate';
-    const next = creating ? await api.bots.create({ ...fields, schedule: null, computer, firstTask: null }) : await api.bots.action(target, 'profile', fields);
+    const next = creating ? await api.bots.create({ ...fields, schedule: null, computer, firstTask,
+      ...(starter && { starter, enabled }) }) : await api.bots.action(target, 'profile', fields);
     bots.setData(next);
     if (!creating) {
       // Keep the other tabs' drafts in place. The profile and its look
@@ -130,9 +133,11 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     }
     // Once created, never offer to retry creation for a failed look.
     const id = botChatAfterSave('new', next);
-    if (id) saveLook(id, look);
+    if (id && !next.reopened) saveLook(id, look);
+    if (starter) await tasks.reload();
     if (current.current === focus) {
-      if (id) onChat(id);
+      if (id && starter) onEdit(id, 'tasks');
+      else if (id) onChat(id);
       else onCancel();
     }
   };
@@ -186,9 +191,10 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
   const editor = () => {
     if (!profile && target !== 'new') return bots.error ? null : <Empty title={bots.data ? 'This bot is no longer available.' : 'Loading…'} />;
     const main = target === orion.id;
+    const briefing = profile?.tasks.find(task => task.starter === MORNING_BRIEFING);
     const form = main || section === 'appearance'
       ? <AvatarEditor initial={lookFor(target)} name={profile.name} onSave={saveAppearance} onCancel={onCancel} />
-      : <BotEditor entry={entry} draft={focus.draft} specialist={focus.specialist} profiles={profiles} duplicate={section === 'duplicate'} limits={limits} onBrief={profile?.runsDisabled ? null : startBrief} onSave={save} onCancel={onCancel}
+      : <BotEditor entry={entry} draft={focus.draft} specialist={focus.specialist} profiles={profiles} duplicate={section === 'duplicate'} limits={limits} onBrief={profile?.runsDisabled || briefing ? null : startBrief} onOpen={onEdit} onSave={save} onCancel={onCancel}
           onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => onEdit(target, 'delete')} />;
     if (target === 'new' || ['duplicate', 'appearance'].includes(section)) return form;
     const library = libraryOwnerProps(profile.id, onLibraryChanged);
@@ -196,10 +202,17 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
       skills={<SkillsPage embedded owner={profile} {...library} refresh={refresh} onError={onError} onCompose={onCompose} />}
       memory={<MemoryPage embedded {...library} refresh={refresh} onError={onError} onOpenSession={onOpenSession} />}
       notebook={!main && <BotNotebook bot={profile} limit={limits?.notebook} onAction={act} />}>
+      {profile.starter === MORNING_BRIEFING && tasks.data &&
+        <MorningSetup key={briefing?.id + ':' + briefing?.briefSource} bot={profile} task={briefing} scheduler={data?.scheduler}
+          onRetry={() => act(profile.id, 'briefing-skill')}
+          onStart={async review => {
+            try { tasks.setData(await api.scheduleAction(briefing.id, 'start-briefing', review)); }
+            catch (error) { await Promise.all([tasks.reload(), bots.reload()]); throw error; }
+          }} />}
       {!profile.runsDisabled && <div className="task-shortcuts">
         <Button small icon="clock" onClick={() => setDraft({ watch: true })}>Watch for a reply</Button>
         <Button small icon="bell" onClick={() => setDraft({ event: true })}>New event trigger</Button>
-        <Button small onClick={startBrief}>Set up a daily brief</Button>
+        {!briefing && <Button small onClick={startBrief}>Set up a daily brief</Button>}
       </div>}
       {taskList()}
       {data && <SchedulerLine scheduler={data.scheduler} background={data.background}

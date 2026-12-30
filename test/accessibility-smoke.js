@@ -204,10 +204,10 @@ async function keyboard(screen, required = [], from = 'panel-browser') {
       const node = document.activeElement;
       // Scrolling can put different rows at the same coordinates.
       if (!node || node === document.body) return null;
-      // Chromium tabs through the day, month and year inside a date input.
+      // Chromium tabs through the parts of a date or time input.
       // They share one host element. A return after leaving it is a loop.
       if (window.a11yTabStops.has(node) && window.a11yDateField !== node) return null;
-      window.a11yDateField = node.matches('input[type=date]') ? node : null;
+      window.a11yDateField = node.matches('input[type=date], input[type=time]') ? node : null;
       window.a11yTabStops.add(node);
       const name = node.id ? '#' + node.id : node.tagName.toLowerCase() + (node.className && typeof node.className === 'string' ? '.' + node.className.trim().split(/\\s+/).join('.') : '');
       const box = node.getBoundingClientRect();
@@ -2698,6 +2698,23 @@ async function checkBotProfiles() {
   await until("document.activeElement.matches('.creation-dialog:modal .bot-editor input')", 'bot name takes focus in the dialog');
   assert.ok(await js("document.querySelector('.bot-editor [type=submit]').disabled"), 'a bot needs a name');
   await window.webContents.insertText('Draft bot');
+  await js(`(() => {
+    const account = orion.connections, apps = account.apps;
+    const microsoft = account.status, google = apps.status;
+    window.sampleReads = 0;
+    account.status = apps.status = () => { sampleReads++; throw new Error('The preview must be offline'); };
+    window.restoreSampleAccounts = () => { account.status = microsoft; apps.status = google; };
+  })()`);
+  try {
+    await click('.starter-choice button:last-child');
+    await until("!!document.querySelector('.creation-dialog time[datetime]')", 'the paused briefing has a local example time');
+    assert.match(await js("document.querySelector('.briefing-sample').textContent"), /Sample data/);
+    await check('Morning briefing preview', { from: 'place-back', required: ['.bot-editor textarea', '.when-fields select',
+      '.when-fields input[type=time]', '.bot-editor [type=submit]'] });
+    await click('.starter-choice button:first-child');
+    assert.equal(await js("window.sampleReads"), 0, 'no account status read during preview');
+  } finally { await js("restoreSampleAccounts()"); }
+  await until("document.querySelector('.bot-editor input')?.value === 'Draft bot'", 'return to the blank draft');
   assert.ok(await js("!document.querySelector('.creation-dialog :is(.bot-starters,textarea,#bot-own-folder,#bot-own-browser,.custom-color)')"));
   await check('new bot', { from: 'place-back', required: ['.bot-editor input', '.add-instructions', 'input[name=specialty]', '.preview-button', '.avatar-shapes button',
     '.custom-shape', '.avatar-colors button', '.bot-editor [type=submit]'] });
