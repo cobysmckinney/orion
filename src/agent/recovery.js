@@ -50,15 +50,19 @@ export function installRecovery(ctx) {
   // The conversation's own fields in a session record, from the live chat.
   // The one list of them: savedSessionState copies the same keys from a
   // saved session, so a field added here reaches both.
-  function conversationFields() {
+  function conversationFields(messages = ctx.conversation) {
+    // Count from the end of this exact snapshot (including pending results).
+    // Restoring an older session can prepend a summary before the checkpoint.
+    const start = messages.indexOf(ctx.taskStartMessage);
     return { toolMode: ctx.toolMode, conversationId: ctx.conversationId, lastPostId: ctx.lastPostId, plan: ctx.plan, activeSkills: [...activeSkills],
       taskEvidence: ctx.activeTaskEvidence?.snapshot() ?? null, taskUpdate: ctx.latestTaskUpdate, taskWorkspace: ctx.taskWorkspace, openTask: ctx.openTask,
+      taskStart: ctx.activeTaskEvidence && start >= 0 ? { taskId: ctx.activeTaskEvidence.taskId, fromEnd: messages.length - start } : null,
       replyRecords: ctx.replyRecords, botHandoff: ctx.botHandoff, knowledgeHolds: [...ctx.knowledgeHolds],
       toolGroups: ctx.getActiveToolGroups(), taskNotes: ctx.taskNotes, directory: ctx.workspace.directory };
   }
 
   function sessionState(messages = ctx.conversation) {
-    return { messages, model: ctx.currentModel(), approvalMode: ctx.currentMode(), ...conversationFields(), ...featureSessionFields(ctx.featureStates),
+    return { messages, model: ctx.currentModel(), approvalMode: ctx.currentMode(), ...conversationFields(messages), ...featureSessionFields(ctx.featureStates),
       ...conversationDetails(ctx.conversationTitle, ctx.conversationKept) };
   }
 
