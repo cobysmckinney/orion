@@ -254,6 +254,7 @@ test("queued Google reads preserve the grant and the reason when a renewal fails
     [new Response(null, { status: 429 }), "rate_limited"],
     [new Response("private error", { status: 503 }), "unavailable"],
     [new Response(null, { status: 408 }), "timeout"],
+    [Response.json({ error: "disabled_client", error_description: "private error" }, { status: 401 }), "invalid_client"],
     [Response.json({ error: "invalid_grant", error_description: "private error" }, { status: 400 }), "expired"],
   ]) {
     const methods = [];
@@ -271,13 +272,14 @@ test("queued Google reads preserve the grant and the reason when a renewal fails
     await accounts.connect("google", credential, "pat@example.invalid", { ...remember, scheduled: true });
     const before = accounts.current("google");
     const read = () => service.read({ app: "google", action: "gmail_search", query: "meeting" }, { unattended: true });
-    const [failed, recovered] = await Promise.all([read(), ...(reason === "expired" ? [] : [read()])]);
+    const rejected = reason === "expired" || reason === "invalid_client";
+    const [failed, recovered] = await Promise.all([read(), ...(rejected ? [] : [read()])]);
     assert.equal(failed.reason, reason);
     assert.doesNotMatch(JSON.stringify(failed), /private error|test-offline|access-token|test-client-secret/);
     assert.equal(accounts.current("google").ref, before.ref);
-    if (reason === "expired") {
+    if (rejected) {
       assert.deepEqual(methods, ["POST"]);
-      assert.match(failed.error, /expired|revoked/);
+      assert.match(failed.error, reason === "expired" ? /expired|revoked/ : /Desktop app client/);
     } else {
       assert.doesNotMatch(failed.error, /reconnect|expired|sign in/i);
       assert.deepEqual(methods, ["POST", "POST", "GET"]);

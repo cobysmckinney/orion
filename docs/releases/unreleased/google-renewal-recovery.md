@@ -1,1 +1,1 @@
-When Google is busy, slow or temporarily unavailable, Gizmo now tells you to retry. Daily briefs and Gmail reply watches reserve reconnection advice for sign-in problems. Your saved connection stays in place during an outage.
+Daily briefs and Gmail reply watches now tell you to retry when Google is busy or unavailable. If Google rejects your sign-in, Gizmo explains whether to check the Desktop app client or reconnect your account.

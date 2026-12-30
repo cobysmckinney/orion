@@ -577,6 +577,9 @@ test("Google brief recovery recommends retrying temporary failures and reconnect
     assert.match(report.text, /Run now/);
     assert.doesNotMatch(report.text, /Settings|Reconnect|private detail/i);
   }
+  fail("calendar_events", "invalid_client");
+  assert.match(brief.report().text, /Desktop app client.*Settings.*Accounts.*Run now/);
+  assert.doesNotMatch(brief.report().text, /temporarily unavailable|expired|private detail/i);
   fail("calendar_events", "expired");
   assert.match(brief.report().text, /Reconnect Google Workspace.*Settings.*Accounts.*Run now/);
 });

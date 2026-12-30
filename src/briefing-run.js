@@ -139,6 +139,7 @@ const googleChecks = { mail: "gmail", calendar: "calendar" };
 function googleRecovery(checks) {
   if (checks.some(check => check.status === "unconfigured")) return inAccounts("Connect Google Workspace");
   if (checks.some(check => check.reason === "disabled")) return inAccounts("Allow scheduled reads for Google Workspace");
+  if (checks.some(check => check.reason === "invalid_client")) return inAccounts("Check the Desktop app client and reconnect Google Workspace");
   if (checks.some(check => check.reason === "sign-in")) return inAccounts("Reconnect Google Workspace");
   if (checks.some(check => check.reason === "permission")) return inAccounts("Grant Google Workspace access to Gmail and Calendar");
   const retry = checks.map(check => googleRetryReason(check.reason)).find(Boolean);
@@ -158,7 +159,7 @@ function googleSource(connection) {
   }
   function status(action, result) {
     if (result?.reason === "unconfigured") return { status: "unconfigured" };
-    if (googleRetryReason(result?.reason)) return { status: "unavailable", reason: result.reason };
+    if (result?.reason === "invalid_client" || googleRetryReason(result?.reason)) return { status: "unavailable", reason: result.reason };
     const reason = { permissions: "permission", expired: "sign-in", disabled: "disabled" }[result?.reason];
     if (reason) return { status: "unavailable", reason };
     if (result?.error || result?.app !== "google" || result.action !== action || result.truncated ||

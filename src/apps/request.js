@@ -4,6 +4,7 @@
 import { readLimited } from "../http-body.js";
 
 export const MAX_APP_RESPONSE = 4 * 1024 * 1024;
+export const GMAIL_INBOX_LIMIT = 50;
 const MAX_CALLS = 26;
 const SECRET_FIELD = /^(?:token|session|api_token|api_key|access_token|refresh_token|authorization|client_secret)$/i;
 const SAFE_HEADERS = new Set(["accept", "content-type", "notion-version", "intercom-version", "api-version", "x-api-version"]);
@@ -53,7 +54,7 @@ function responseProblem(status) {
   return new AppProblem("The app could not answer. Try again later.");
 }
 
-export function appRequest(app, credential, { signal, fetchImpl = globalThis.fetch, timeout } = {}) {
+export function appRequest(app, credential, { signal, fetchImpl = globalThis.fetch, timeout, gmailInbox = false } = {}) {
   // A private server and its key are one credential. Its adapter builds
   // the exact address from that binding. A read cannot supply a URL.
   const binding = app.bindEndpoint?.(credential);
@@ -65,6 +66,8 @@ export function appRequest(app, credential, { signal, fetchImpl = globalThis.fet
   const [key, value] = authorization(app.auth, credential.accessToken);
   const deadline = AbortSignal.timeout(timeout ?? binding?.timeout ?? 30_000);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  // Gmail inbox triggers list once and read every header before filtering.
+  const maxCalls = app.id === "google" && gmailInbox === true ? 1 + GMAIL_INBOX_LIMIT : MAX_CALLS;
   let calls = 0;
   return async function request({ url, method = "GET", headers = {}, body, ...parameters }) {
     combined.throwIfAborted();
@@ -72,7 +75,7 @@ export function appRequest(app, credential, { signal, fetchImpl = globalThis.fet
     if (endpoint && (url !== undefined || !bound)) throw outside();
     const address = new URL(bound ?? url);
     const allowed = endpoint ? address.href === bound : app.hosts.includes(address.hostname);
-    if (++calls > MAX_CALLS || !allowed || address.protocol !== "https:" ||
+    if (++calls > maxCalls || !allowed || address.protocol !== "https:" ||
         address.port || address.username || address.password || address.hash ||
         !["GET", "POST"].includes(method) || (method === "GET" && body !== undefined) ||
         Object.keys(headers).some(name => !SAFE_HEADERS.has(name.toLowerCase()))) {

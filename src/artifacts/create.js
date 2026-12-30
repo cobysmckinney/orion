@@ -253,12 +253,11 @@ async function build(request, { signal }) {
   if (request.type === "html") return { bytes: Buffer.from(request.html, "utf8"), facts: {}, external: externalReferences(request.html) };
   if (request.type === "pdf") {
     const bytes = await printPdf(request.html, request.page, { signal });
-    // Require the same signature the preview expects before replacing a file.
-    if (!Buffer.isBuffer(bytes) || bytes.toString("latin1", 0, 5) !== "%PDF-") {
-      refuse("The printer did not return a PDF. Nothing was saved. Try printing again or save the page as HTML.");
+    const pages = await pdfPageCount(bytes, signal);
+    if (!pages) {
+      refuse("The printer did not return a PDF that Gizmo could verify. Nothing was saved. Try printing again or save the page as HTML.");
     }
-    const pages = pdfPageCount(bytes);
-    return { bytes, facts: pages ? { pages } : {}, external: externalReferences(request.html) };
+    return { bytes, facts: { pages }, external: externalReferences(request.html) };
   }
   const result = await writeDeck(request.deck, { title: request.title, images: loadDeckImages(request.deck) });
   return { bytes: result.bytes, external: [], facts: { slides: result.slides, ...(result.charts ? { charts: result.charts } : {}),

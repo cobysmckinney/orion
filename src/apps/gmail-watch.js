@@ -23,6 +23,7 @@ function problem(error) {
   if (error instanceof AppProblem) {
     switch (error.reason) {
       case 'changed': case 'expired': return changed;
+      case 'invalid_client': return 'Check your Google Desktop app client, then reconnect Google Workspace in Settings → Accounts.';
       case 'disabled': return disabled;
       case 'permissions': return grant;
       case 'unconfigured': return missing;
