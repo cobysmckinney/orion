@@ -9,7 +9,8 @@ import { partialSource, unavailableSource } from "./source-coverage.js";
 
 export const MAX_CHECKS = 16;
 const MAX_FILE_RANGES = 64;
-export const fingerprint = value => createHash("sha256").update(canonicalJson(value)).digest("base64url");
+const hashText = text => createHash("sha256").update(text).digest("base64url");
+export const fingerprint = value => hashText(canonicalJson(value));
 const sources = {
   read_file: "File", file_info: "File details", list_files: "Folder", find_files: "File search",
   search_files: "Text search", extract_document: "Document", web_search: "Web search", web_fetch: "Web page",
@@ -80,8 +81,8 @@ function fileReading(result, files, key, args) {
   return from === 1 && to === total ? revision : null;
 }
 
-// Use the returned data, including source dates and revisions. Exclude only
-// transport metadata (for example checked_at). Never store the payload,
+// Use the returned data, including source dates and revisions. Exclude
+// transport metadata and generated bounds. Never store the payload,
 // credentials, URLs, shell commands or the operation's arguments.
 function reading({ name, args }, result) {
   switch (name) {
@@ -110,7 +111,15 @@ function reading({ name, args }, result) {
     case "run_shell": return result.exit_code === 0 && typeof result.stdout === "string" ? [result.stdout, result.stderr] : null;
     case "graph_request": return Number.isInteger(result.status) && (result.items === undefined || Array.isArray(result.items))
       ? result.items ?? result.data ?? result.text : null;
-    case "app_read": return result.data;
+    case "app_read": {
+      // The Google adapter generates a rolling seven-day window when
+      // no range is requested. Keep the returned events and time zone.
+      if (args.app === "google" && args.action === "calendar_events" && !args.query) {
+        const { timeMin, timeMax, ...calendar } = result.data;
+        return calendar;
+      }
+      return result.data;
+    }
   }
 }
 
@@ -159,24 +168,56 @@ function invalidAppRead(args, result) {
     data.items.some(row => row?.truncated || row?.partial || row?.stale || row?.bodyUnavailable || row?.outcome_unknown);
 }
 
+// Hash the same JSON array as a single-page read, without retaining mail
+// or event contents. A copy of the parent's unfinished hash lets a retry
+// replace just this page and its descendants. IDs are local to one search.
+function graphPage(items, parent) {
+  const stream = parent ? parent.stream.copy() : createHash("sha256").update("[");
+  const page = { parent, stream, count: parent?.count ?? 0, ids: new Map(), conflict: parent?.conflict };
+  for (const item of items) {
+    const json = canonicalJson(item);
+    if (typeof item?.id === "string" && item.id) {
+      const id = fingerprint(item.id);
+      const hash = hashText(json);
+      let previous = page;
+      while (previous && !previous.ids.has(id)) previous = previous.parent;
+      if (previous) {
+        if (previous.ids.get(id) !== hash) page.conflict = true;
+        continue;
+      }
+      page.ids.set(id, hash);
+    }
+    if (page.count) stream.update(",");
+    stream.update(json);
+    page.count++;
+  }
+  page.hash = stream.copy().update("]").digest("base64url");
+  return page;
+}
+
 export function observeTask(start, brief) {
   const checks = new Map();
   const files = new Map();
   const aliases = new Map();
   const pages = new Map();
+  const omittedPages = new Set();
   let runProblem;
   // A daily brief checks mail and calendar, even as the local date range
   // and opaque page links change. Compare returned items by source. Only
   // the brief's coverage tracker knows when all pages have been read.
-  function briefItems(source, query, items) {
+  function briefItems(source, query, items, parent) {
+    const key = fingerprint(query);
+    omittedPages.delete(key);
+    if (items === null) return pages.get(source)?.delete(key);
     if (!pages.has(source)) pages.set(source, new Map());
     const collection = pages.get(source);
-    const key = fingerprint(query);
-    if (!collection.has(key) && collection.size >= 32) {
-      runProblem = "Too many pages for a complete comparison.";
+    const prefix = parent && collection.get(fingerprint(parent));
+    if ((parent && !prefix) || (!collection.has(key) && collection.size >= 32)) {
+      omittedPages.add(key);
       return;
     }
-    collection.set(key, { count: items.length, hash: fingerprint(items) });
+    if (parent === undefined) collection.set(key, { count: items.length, hash: fingerprint(items) });
+    else collection.set(key, graphPage(items, prefix));
   }
   function observe(tool, result, pageFailures) {
     try {
@@ -227,9 +268,14 @@ export function observeTask(start, brief) {
     } catch { runProblem = "A source could not be compared."; }
   }
   function result() {
-    if (brief && (!pages.has("mail") || !pages.has("calendar"))) runProblem ??= "The brief did not verify both mail and calendar.";
+    if (omittedPages.size) runProblem ??= "Too many pages for a complete comparison.";
+    if (brief && (!pages.get("mail")?.size || !pages.get("calendar")?.size)) runProblem ??= "The brief did not verify both mail and calendar.";
     for (const [source, collection] of pages) {
-      const rows = [...collection.values()];
+      // Each tail already includes every preceding page of its query.
+      const tails = new Set(collection.values());
+      for (const page of collection.values()) tails.delete(page.parent);
+      const rows = [...tails];
+      if (rows.some(page => page.conflict)) runProblem ??= "A check returned conflicting versions of the same item.";
       const key = fingerprint(source);
       checks.set(key, { key, label: source === "mail" ? "Mail" : "Calendar",
         hash: fingerprint(rows.map(page => page.hash).sort()), count: rows.reduce((total, page) => total + page.count, 0) });

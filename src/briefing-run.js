@@ -27,9 +27,12 @@ function collection(segments, username) {
 
 // Graph accepts the query in the URL, in a separate object or both. Keep
 // opaque cursors in memory only and distinguish versions, filters and folders.
-function pageKey({ version, segments, search }, query) {
+function pageKey({ version, segments, search }, query, root = false) {
   const params = new URLSearchParams(search);
   for (const [name, value] of Object.entries(query ?? {})) params.append(name, value);
+  // Changing page size restarts the same search. A continuation must
+  // still match every parameter of the link Graph actually returned.
+  if (root) params.delete("$top");
   params.sort();
   return JSON.stringify([version, segments, params.toString()]);
 }
@@ -125,34 +128,74 @@ function microsoftSource(connection) {
   const missing = status?.problem ? { status: "unavailable", reason: "sign-in" }
     : status?.signedIn === false ? { status: "unconfigured" } : { status: "not checked" };
   const account = status?.account;
-  const pending = new Map();
+  // Only an exact link can extend a search. Remember advertised cursors
+  // without the page size too, so a resized copy cannot become a second
+  // search, even after the original query has been restarted.
+  const chains = new Map();
+  const cursors = new Set();
+  const chainFor = key => [...chains.values()].find(chain => chain.keys.includes(key));
+  const waitingFor = key => [...chains.values()].find(chain => chain.next === key);
   const pages = graphPageFilter();
+  function nextPage(response, path, source) {
+    if (response.next_link == null) return;
+    try {
+      const next = parseGraphPath(response.next_link, { origin: cloudNamed(account?.cloud).graph, version: path.version });
+      if (next.version === path.version && collection(next.segments, account?.username) === source) return next;
+    } catch { /* an invalid next link leaves this page incomplete */ }
+  }
+  function discard(root, source, record) {
+    const old = chains.get(root);
+    if (!old) return;
+    chains.delete(root);
+    for (const key of old.keys) record(source, key, null);
+  }
   function observePage(path, query, response, record) {
     const source = collection(path.segments, account?.username);
     if (!source) return;
     const key = pageKey(path, query);
     const check = graphStatus(response);
-    pending.delete(key);
-    if (check.status !== "checked") {
+    const root = pageKey(path, query, true);
+    const owner = waitingFor(key) ?? chainFor(key);
+    const next = check.status === "checked" && nextPage(response, path, source);
+    if (!owner && cursors.has(root)) {
+      // Following links from that copy cannot add its tail either. A
+      // fresh exact link from the real search still takes precedence.
+      if (next) {
+        const tail = pageKey(next, undefined, true);
+        if (!chains.has(tail)) cursors.add(tail);
+      }
+      return check.status !== "checked";
+    }
+    const chain = owner ?? { keys: [] };
+    if (chains.get(root) !== chain) discard(root, source, record);
+    const index = chain.keys.indexOf(key);
+    if (index !== -1) {
+      for (const old of chain.keys.splice(index)) record(source, old, null);
+    }
+    if (!chain.keys.length) chains.set(root, chain);
+    const parent = chain.keys.at(-1) ?? null;
+    chain.next = null;
+    chain.keys.push(key);
+    chain.failed = check.status !== "checked";
+    if (chain.failed) {
       record(source, key, check);
       return true;
     }
-    // Only a successful read of the exact next page completes its parent.
-    // The new page can itself have a continuation or need a later retry.
-    for (const [parent, expected] of pending) {
-      if (expected === key) {
-        pending.delete(parent);
-        record(source, parent, check);
-      }
-    }
-    if (response.next_link == null) return record(source, key, check, response.items);
-    record(source, key, { status: "partial", reason: "limit" }, response.items);
-    try {
-      const next = parseGraphPath(response.next_link, { origin: cloudNamed(account?.cloud).graph, version: path.version });
-      if (next.version === path.version && collection(next.segments, account?.username) === source) {
-        pending.set(key, pageKey(next));
-      }
-    } catch { /* an invalid next link leaves this page incomplete */ }
+    if (parent) record(source, parent, check);
+    if (response.next_link == null) return record(source, key, check, response.items, parent);
+    record(source, key, { status: "partial", reason: "limit" }, response.items, parent);
+    if (!next) return;
+    const expected = pageKey(next);
+    const cursor = pageKey(next, undefined, true);
+    const earlier = chainFor(expected);
+    // Never accept a cycle or take a continuation from another search.
+    if (chains.get(cursor) === chain || waitingFor(expected) ||
+        (earlier && (earlier === chain || earlier.keys[0] !== expected))) return;
+    chain.next = expected;
+    cursors.add(cursor);
+    // An earlier standalone result is now obsolete. A failed standalone
+    // request still needs an actual retry before it can be cleared.
+    if (!chains.get(cursor)?.failed) discard(cursor, source, record);
   }
   return {
     name: "Microsoft 365", missing, recover: checks => inAccounts(recoveryFor(checks)), reportText: pages.reportText,
@@ -225,10 +268,14 @@ export function createBriefingRun({ briefSource = "microsoft" }, { now = () => n
   const provider = briefSource === "microsoft" ? microsoftSource(connection)
     : briefSource === "google" ? googleSource(google) : unavailable;
   const checks = new Map();
-  function record(source, key, check, items) {
-    checks.delete(key);
+  function record(source, key, check, items, parent) {
+    const existed = checks.delete(key);
+    if (check === null) {
+      if (existed) onItems?.(source, key, null);
+      return;
+    }
     checks.set(key, { source, ...check, at: now().toISOString() });
-    if (Array.isArray(items)) onItems?.(source, key, items);
+    if (Array.isArray(items)) onItems?.(source, key, items, parent);
   }
   function observe(tool, result) {
     // A malformed tool request still goes through the normal tool error
