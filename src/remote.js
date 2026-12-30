@@ -740,6 +740,28 @@ export function remoteTargets(hostArgument, hosts) {
   });
 }
 
+// Health checks and event queries keep one row per target, in request order.
+// A collection that throws on one host must not hide another host's results.
+export function collectOnHosts(targets, collect) {
+  return mapLimit(targets, 4, async target => {
+    if (target.error) return { host: target.name, error: target.error };
+    try { return { host: target.name, ...await collect(target) }; }
+    catch (error) {
+      if (error?.name === "AbortError") throw error;
+      return { host: target.name, error: error?.message || "The host could not be checked." };
+    }
+  });
+}
+
+// A caller knows what counts as a measurement. Only a total failure should
+// stop dependent tool calls. Successful hosts need not be collected again.
+export function hostCollectionResult(results, succeeded, error) {
+  const result = { hosts: results.length, succeeded, results };
+  if (!succeeded) result.error = error;
+  else if (succeeded < results.length) result.partial = true;
+  return result;
+}
+
 // ---------------------------------------------------------------------------
 // host_test
 

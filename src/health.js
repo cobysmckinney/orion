@@ -742,7 +742,7 @@ export async function runHealthChecks({ checks, thresholds: overrides, signal, r
 // ---------------------------------------------------------------------------
 
 const SEVERITY = { ok: 0, warn: 1, fail: 2 };
-const isMeasurement = (result) => Object.hasOwn(SEVERITY, result.status);
+export const isMeasurement = (result) => Object.hasOwn(SEVERITY, result.status);
 
 function compactResult(result) {
   const compact = { status: result.status, message: String(result.message ?? "").slice(0, 300) };

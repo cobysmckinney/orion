@@ -2,11 +2,10 @@
 import {
   runHealthChecks, readBaseline, saveBaselineWithDetails, diffResults, defineCustomCheck, healthCatalog, normalizeHealthJobOptions,
   runScheduledHealth, selectChecks, DEFAULT_THRESHOLDS, NOTIFY_POLICIES, BASELINE_PATH, baselinePathFor, hostBaselineNames,
-  normalizeHostEntries, LOCAL_HOST, MAX_JOB_HOST_ENTRIES, editionChangeNote,
+  normalizeHostEntries, LOCAL_HOST, MAX_JOB_HOST_ENTRIES, editionChangeNote, isMeasurement,
 } from "../health.js";
 import { addJob } from "../schedule.js";
-import { remoteTargets, assessRemoteCommand, connectScript } from "../remote.js";
-import { mapLimit } from "../map-limit.js";
+import { remoteTargets, assessRemoteCommand, connectScript, collectOnHosts, hostCollectionResult } from "../remote.js";
 import { toolDefinition as definition, param } from "./tool-definition.js";
 import { resolveTargets, readHosts, isLocalHostName } from "../hosts.js";
 import { checkRemoteCall } from "../remote-approval.js";
@@ -121,19 +120,17 @@ function checkedResult(run, pathFor, args) {
 // Each inventory host has its own baseline. A failed host contributes a
 // row without preventing the remaining checks or changing their order.
 function runOnHosts(targets, args, { signal, runChecks = runHealthChecks, baselineDir } = {}, resultFor) {
-  return mapLimit(targets, 4, async target => {
-    if (target.error) return { host: target.name, error: target.error };
-    try {
-      const run = await runChecks({ checks: args.checks, thresholds: args.thresholds, signal, ...(target.remote ? { remote: target.remote } : {}) });
-      const pathFor = () => baselinePathFor(target.remote ? target.name : LOCAL_HOST, baselineDir ? { directory: baselineDir } : {});
-      return { host: target.name, ...resultFor(run, pathFor, args) };
-    } catch (error) { return { host: target.name, error: error.message }; }
+  return collectOnHosts(targets, async target => {
+    const run = await runChecks({ checks: args.checks, thresholds: args.thresholds, signal, ...(target.remote ? { remote: target.remote } : {}) });
+    const pathFor = () => baselinePathFor(target.remote ? target.name : LOCAL_HOST, baselineDir ? { directory: baselineDir } : {});
+    return resultFor(run, pathFor, args);
   });
 }
 
 export async function healthOnHosts(targets, args, options) {
   const results = await runOnHosts(targets, args, options, checkedResult);
-  return { hosts: results.length, results };
+  const measured = results.filter(row => row.results?.some(isMeasurement)).length;
+  return hostCollectionResult(results, measured, "No host returned a health measurement. See the results for each host.");
 }
 
 const refusal = (error) => ({ blocked: { error, not_executed: true } });
@@ -207,7 +204,8 @@ function savedBaselineResult(run, pathFor) {
 export async function hostBaselines(targets, args, options) {
   const results = await runOnHosts(targets, args, options, savedBaselineResult);
   const saved = results.filter((result) => result.action === "baseline_saved").length;
-  return { action: saved ? "baselines_saved" : "baselines_not_saved", saved, hosts: results.length, results };
+  return { action: saved ? "baselines_saved" : "baselines_not_saved", saved,
+    ...hostCollectionResult(results, saved, "No host baseline was saved. See the results for each host.") };
 }
 
 const healthCheckRun = healthAction(healthOnHosts, checkedResult);

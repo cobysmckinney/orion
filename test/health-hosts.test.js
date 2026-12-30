@@ -16,6 +16,7 @@ const schedule = await import("../src/schedule.js");
 const scheduler = await import("../src/scheduler.js");
 const hosts = await import("../src/hosts.js");
 const { CONFIG_DIR } = await import("../src/constants.js");
+const { isToolFailure } = await import("../src/tool-results.js");
 const healthModule = await import("../src/features/health.js");
 const feature = healthModule.default;
 const view = await import("../src/desktop/renderer/schedule-view.js");
@@ -237,6 +238,8 @@ test("a baseline saved for one host is what health_check_run on that host compar
   const saved = await healthModule.hostBaselines([target("web01"), { name: "gone01", error: "unknown host gone01" }], { checks: ["local_admins"] }, { runChecks: before.run, baselineDir });
   assert.equal(saved.action, "baselines_saved");
   assert.equal(saved.saved, 1);
+  assert.equal(saved.partial, true);
+  assert.equal(isToolFailure(saved), false);
   assert.equal(saved.results[0].path, join(baselineDir, "web01.json"));
   assert.deepEqual(saved.results[0].not_saved, ["time_sync: time_sync error"], "a check that could not run is not part of the baseline");
   assert.deepEqual(saved.results[1], { host: "gone01", error: "unknown host gone01" });
@@ -246,6 +249,9 @@ test("a baseline saved for one host is what health_check_run on that host compar
   const after = fakeRun({ web01: { local_admins: { status: "ok", items: ["CORP\\admin", "CORP\\new"] }, disk_space: "fail" }, web02: { disk_space: "ok" } });
   const checked = await healthModule.healthOnHosts([target("web01"), target("web02")], {}, { runChecks: after.run, baselineDir });
   const [web01, web02] = checked.results;
+  assert.equal(checked.succeeded, 2, "unhealthy readings are still measurements");
+  assert.equal(checked.partial, undefined);
+  assert.equal(isToolFailure(checked), false);
   assert.match(web01.baseline.created_at, /^\d{4}-/);
   assert.ok(web01.baseline.changes.some((change) => change.check === "local_admins" && change.added?.includes("CORP\\new")), JSON.stringify(web01.baseline.changes));
   assert.ok(web01.baseline.changes.some((change) => change.check === "disk_space" && change.type === "new_failure"));
@@ -253,9 +259,34 @@ test("a baseline saved for one host is what health_check_run on that host compar
   assert.equal(checked.note, undefined);
   const unrequested = await healthModule.healthOnHosts([target("web01")], { compare_baseline: false }, { runChecks: after.run, baselineDir });
   assert.equal(unrequested.results[0].baseline, undefined);
-  const none = await healthModule.hostBaselines([target("web03")], {}, { runChecks: fakeRun({ web03: { disk_space: "error" } }).run, baselineDir });
+  const unavailable = { runChecks: fakeRun({ web03: { disk_space: "error" } }).run, baselineDir };
+  const none = await healthModule.hostBaselines([target("web03")], {}, unavailable);
   assert.equal(none.action, "baselines_not_saved");
   assert.match(none.results[0].error, /No check produced a usable result/);
+  assert.equal(isToolFailure(none), true);
+  const failed = await healthModule.healthOnHosts([target("web03")], {}, unavailable);
+  assert.equal(failed.results[0].error, undefined);
+  assert.equal(failed.results[0].results[0].status, "error");
+  assert.equal(isToolFailure(failed), true);
+  assert.equal(failed.succeeded, 0);
+  assert.match(failed.error, /no host/i);
+});
+
+test("a health collection counts hosts with measurements independently of baseline comparisons", async () => {
+  const baselineDir = join(root, "baselines-unreadable");
+  mkdirSync(join(baselineDir, "web01.json"), { recursive: true });
+  const runChecks = fakeRun({
+    web01: { disk_space: "fail", cpu: "error" },
+    web02: { disk_space: "skipped" },
+    web03: new Error("offline"),
+  }).run;
+  const result = await healthModule.healthOnHosts(["web01", "web02", "web03"].map(target), {}, { runChecks, baselineDir });
+  assert.ok(result.results[0].baseline.error);
+  assert.equal(result.results[1].results[0].status, "skipped");
+  assert.equal(result.results[2].error, "offline");
+  assert.equal(result.succeeded, 1);
+  assert.equal(result.partial, true);
+  assert.equal(isToolFailure(result), false);
 });
 
 test("skips and collection errors keep a host's last measurements, even on a partial save", async () => {
