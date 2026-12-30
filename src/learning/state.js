@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { readSavedConfig } from "../config.js";
 import { LEARNING_MODES, readSetting } from "../settings-registry.js";
 import { botKnowledge, withBotKnowledge } from "../bot-knowledge.js";
+import { oneLine } from "../plain-text.js";
 import { libraryStore } from "./library-store.js";
 import { jsonObjectParser } from "../core/store.js";
 
@@ -108,38 +109,53 @@ export function listSuggestions() {
 }
 
 function changeSuggestions(change) {
-  let queue;
   try {
-    queueStore().update((stored) => {
-      queue = change(stored.filter((item) => item && typeof item.id === "string"));
-      return queue;
-    });
+    queueStore().update(stored => change(stored.filter(item => item && typeof item.id === "string")));
   } catch (error) {
     if (error.code !== "ESTORE") throw error;
     throw new Error("The learning suggestions file could not be read or set aside; it was left unchanged.", { cause: error });
   }
-  return queue;
 }
+
+// A reflection can invent a fresh slug for the same fact. Use the same
+// comparison for pending and saved facts. A shared body alone isn't enough.
+export function sameMemoryFact(a, b) {
+  return a.project === b.project && a.application === b.application && (a.type ?? "fact") === (b.type ?? "fact") &&
+    oneLine(a.description) === oneLine(b.description) && oneLine(a.content) === oneLine(b.content);
+}
+
+const rewritesInPlace = memory => memory.name === memory.replaces;
 
 function sameReview(item, entry) {
   if (item.kind !== entry.kind) return false;
-  if (entry.kind === "memory") return item.expectedMemoryRevision === entry.expectedMemoryRevision &&
-    isDeepStrictEqual(item.memory, entry.memory);
+  if (entry.kind === "skill") return item.mode === entry.mode && item.expected?.revision === entry.expected?.revision &&
+    isDeepStrictEqual(item.skill, entry.skill);
+  if (entry.kind === "memory") {
+    const a = item.memory, b = entry.memory;
+    if (item.expectedMemoryRevision !== entry.expectedMemoryRevision) return false;
+    if (!a?.name || !b?.name) return isDeepStrictEqual(a, b);
+    // A replacement names its target. Rewriting in place and retiring
+    // the old name under a new one are different decisions.
+    return a.replaces === b.replaces && rewritesInPlace(a) === rewritesInPlace(b) && sameMemoryFact(a, b);
+  }
   if (entry.kind === "archive") return item.name === entry.name && item.expected?.revision === entry.expected?.revision &&
     item.lastUsed === entry.lastUsed;
   return entry.kind === "merge" && item.into === entry.into && isDeepStrictEqual(item.from, entry.from) &&
     isDeepStrictEqual(item.expected, entry.expected) && isDeepStrictEqual(item.skill, entry.skill);
 }
 
-export function queueSuggestion(suggestion, { ifRoom = false } = {}) {
-  const entry = { id: `s-${randomUUID().slice(0, 12)}`, createdAt: new Date().toISOString(), ...suggestion };
-  const saved = changeSuggestions((queue) => {
-    // A library-wide review can find more unused skills than fit. Do not
-    // displace pending decisions or queue the same change on every pass.
-    if ((ifRoom && queue.length >= MAX_SUGGESTIONS) || queue.some(item => sameReview(item, entry))) return undefined;
-    return [...queue, entry].slice(-MAX_SUGGESTIONS);
+// Decide under the queue lock so two chats cannot claim the last slot.
+// Even at capacity, an already pending decision is not deferred work.
+export function queueSuggestion(suggestion) {
+  let result;
+  changeSuggestions((queue) => {
+    if (queue.some(item => sameReview(item, suggestion))) { result = { status: "duplicate" }; return; }
+    if (queue.length >= MAX_SUGGESTIONS) { result = { status: "deferred" }; return; }
+    const entry = { id: `s-${randomUUID().slice(0, 12)}`, createdAt: new Date().toISOString(), ...suggestion };
+    result = { status: "queued", id: entry.id };
+    return [...queue, entry];
   });
-  return saved ? entry : null;
+  return result;
 }
 
 // A pending suggestion, left in the queue.
@@ -149,13 +165,14 @@ export function findSuggestion(id) {
   return found;
 }
 
-// Removes a pending suggestion from the queue and returns it.
-export function takeSuggestion(id) {
+// Older queues can already contain copies of a decision. Once applied,
+// none of those copies need approval. Reject only the chosen row.
+export function takeSuggestion(id, { applied = false } = {}) {
   let found = null;
   changeSuggestions((queue) => {
     found = queue.find((item) => item.id === id);
     if (!found) throw new Error("That suggestion is no longer pending.");
-    return queue.filter((item) => item.id !== id);
+    return queue.filter(item => item.id !== id && !(applied && sameReview(item, found)));
   });
   return found;
 }

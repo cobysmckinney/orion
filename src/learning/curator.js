@@ -183,7 +183,9 @@ export async function runCurator({ skills, callModel, signal, mode = "auto", rea
     return permitted;
   }
   function suggest(change) {
-    if (queueSuggestion(change, { ifRoom: true })) results.suggested++;
+    const { status } = queueSuggestion(change);
+    if (status === "queued") results.suggested++;
+    else if (status === "duplicate") results.duplicates = (results.duplicates ?? 0) + 1;
     else results.deferred = (results.deferred ?? 0) + 1;
   }
   let groups = [];
@@ -243,7 +245,8 @@ export async function runCurator({ skills, callModel, signal, mode = "auto", rea
 function curatorSummary(results, total, mode) {
   const parts = [`Reviewed ${total} learned ${total === 1 ? "skill" : "skills"}.`];
   if (results.compared) parts.push(`Compared ${results.compared} of ${total} for duplicates. The next pass continues with another group.`);
-  if (results.deferred) parts.push(`Skipped ${results.deferred} suggestions already pending or beyond the queue limit.`);
+  if (results.duplicates) parts.push(`${results.duplicates} ${results.duplicates === 1 ? "suggestion is" : "suggestions are"} already pending.`);
+  if (results.deferred) parts.push(`The suggestion queue is full. Deferred ${results.deferred} more.`);
   if (results.merged.length) parts.push(`Merged: ${results.merged.join("; ")}.`);
   if (results.warnings) parts.push(...results.warnings);
   if (results.archived.length) parts.push(`Archived (unused ${UNUSED_DAYS} days): ${results.archived.join(", ")}.`);
