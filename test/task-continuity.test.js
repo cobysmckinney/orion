@@ -131,6 +131,84 @@ test("failed, partial, stale, denied and incomplete responses never advance a ve
   assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /private fixture search/);
 });
 
+async function googleCalendar(items, options = {}, timeZone = "UTC") {
+  const { GOOGLE_APP } = await import("../src/apps/google.js");
+  const args = { app: "google", action: "calendar_events", ...options };
+  const data = await GOOGLE_APP.actions.calendar_events.run(args, async () => ({ items, timeZone }));
+  return [{ name: "app_read", args }, { app: args.app, action: args.action, data: Object.freeze(data) }];
+}
+
+test("a rolling Google Calendar check stays quiet until an event moves or its time zone changes", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-10T10:00:00Z") });
+  const job = create({ notificationMode: "changes" });
+  const notifications = [];
+  const event = { id: "meeting", summary: "Fixture meeting", start: { dateTime: "2027-01-12T10:00:00Z" },
+    end: { dateTime: "2027-01-12T11:00:00Z" } };
+  const check = step => simulate(job, { steps: [step], notifications });
+  const first = await googleCalendar([event]);
+  assert.equal((await check(first)).outcome, "Finished");
+  const baseline = findJob(job.id).continuity.verified.checks;
+  t.mock.timers.tick(5 * 60_000);
+  const next = await googleCalendar([event]);
+  assert.equal((await check(next)).outcome, "Finished");
+  for (const field of ["timeMin", "timeMax"]) {
+    assert.equal(Date.parse(next[1].data[field]) - Date.parse(first[1].data[field]), 5 * 60_000);
+  }
+  assert.deepEqual(findJob(job.id).continuity.verified.checks, baseline);
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  assert.equal(notifications.length, 0);
+  const moved = { ...event, start: { dateTime: "2027-01-12T10:30:00Z" } };
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal((await check(await googleCalendar([moved]))).outcome, "Finished");
+  assert.equal(notifications.length, 1);
+  assert.deepEqual(taskHistory(job.id).last.changes, ["calendar events · contents changed"]);
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal((await check(await googleCalendar([moved], {}, "America/Los_Angeles"))).outcome, "Finished");
+  assert.equal(notifications.length, 2);
+  assert.deepEqual(taskHistory(job.id).last.changes, ["calendar events · contents changed"]);
+  assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /Fixture meeting|America\/Los_Angeles/);
+});
+
+test("an empty Google Calendar window stays quiet and notices events entering and leaving", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-10T10:00:00Z") });
+  const job = create({ notificationMode: "changes" });
+  const notifications = [];
+  const check = async items => simulate(job, { steps: [await googleCalendar(items, { query: "", parent: "work" })], notifications });
+  assert.equal((await check([])).outcome, "Finished");
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal((await check([])).outcome, "Finished");
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  assert.equal(notifications.length, 0);
+  t.mock.timers.tick(5 * 60_000);
+  const event = { id: "arrival", start: { dateTime: "2027-01-17T10:07:00Z" }, end: { dateTime: "2027-01-17T10:20:00Z" } };
+  assert.equal((await check([event])).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).last.changes, ["calendar events · 0 → 1 items"]);
+  t.mock.timers.setTime(Date.parse("2027-01-17T10:25:00Z"));
+  assert.equal((await check([])).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).last.changes, ["calendar events · 1 → 0 items"]);
+  assert.equal(notifications.length, 2);
+});
+
+test("a Google Calendar check still requires the same calendar and explicit date range", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-10T10:00:00Z") });
+  const job = create({ notificationMode: "changes" });
+  const options = { parent: "work", query: "2027-01-10/2027-01-12" };
+  const check = async args => simulate(job, { steps: [await googleCalendar([], args)] });
+  assert.equal((await check(options)).outcome, "Finished");
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal((await check(options)).outcome, "Finished");
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  const verified = taskHistory(job.id).verified;
+  for (const args of [{ ...options, parent: "other" }, { ...options, query: "2027-01-10/2027-01-13" }, { parent: "work" }]) {
+    assert.equal((await check(args)).outcome, "Partial");
+    assert.deepEqual(taskHistory(job.id).verified, verified);
+  }
+  const [tool, result] = await googleCalendar([], options);
+  result.data = { ...result.data, timeMax: "2027-01-12T00:01:00.000Z" };
+  assert.equal((await simulate(job, { steps: [[tool, result]] })).outcome, "Finished");
+  assert.deepEqual(taskHistory(job.id).last.changes, ["calendar events · contents changed"]);
+});
+
 async function taniumRead(action, id, response) {
   const { TANIUM_APP } = await import("../src/apps/tanium.js");
   const args = { app: "tanium", action, id, limit: 2 };

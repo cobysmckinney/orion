@@ -79,8 +79,8 @@ function fileReading(result, files, key, args) {
   return from === 1 && to === total ? revision : null;
 }
 
-// Use the returned data, including source dates and revisions. Exclude only
-// transport metadata (for example checked_at). Never store the payload,
+// Use the returned data, including source dates and revisions. Exclude
+// transport metadata and generated bounds. Never store the payload,
 // credentials, URLs, shell commands or the operation's arguments.
 function reading({ name, args }, result) {
   switch (name) {
@@ -109,7 +109,15 @@ function reading({ name, args }, result) {
     case "run_shell": return result.exit_code === 0 && typeof result.stdout === "string" ? [result.stdout, result.stderr] : null;
     case "graph_request": return Number.isInteger(result.status) && (result.items === undefined || Array.isArray(result.items))
       ? result.items ?? result.data ?? result.text : null;
-    case "app_read": return result.data;
+    case "app_read": {
+      // The Google adapter generates a rolling seven-day window when
+      // no range is requested. Keep the returned events and time zone.
+      if (args.app === "google" && args.action === "calendar_events" && !args.query) {
+        const { timeMin, timeMax, ...calendar } = result.data;
+        return calendar;
+      }
+      return result.data;
+    }
   }
 }
 
