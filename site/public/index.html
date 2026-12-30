@@ -4,232 +4,156 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>Gizmo · Know what needs your attention.</title>
-  <meta name="description" content="Ask Gizmo to flag emails that need a reply, compare quotes or prepare a report. Schedule repeat checks and ask about the results in chat.">
-  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <title>Let Gizmo Work</title>
+  <meta name="description" content="Gizmo is a personal AI agent that runs on your computer. Ask it to compare quotes, organize invoices, or prepare a report every Monday.">
+  <meta name="theme-color" content="#111110" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f8f8f6" media="(prefers-color-scheme: light)">
+  <link rel="canonical" href="https://letgizmo.work/">
   <meta property="og:type" content="website">
-  <meta property="og:url" content="https://agent.ascii.computer/">
-  <meta property="og:title" content="Gizmo · Know what needs your attention.">
-  <meta property="og:description" content="Ask Gizmo to flag emails that need a reply, compare quotes or prepare a report. Schedule repeat checks and ask about the results in chat.">
-  <meta property="og:image" content="https://agent.ascii.computer/og.png">
+  <meta property="og:url" content="https://letgizmo.work/">
+  <meta property="og:title" content="Let Gizmo Work">
+  <meta property="og:description" content="Gizmo is a personal AI agent that runs on your computer. Ask it to compare quotes, organize invoices, or prepare a report every Monday.">
+  <meta property="og:image" content="https://letgizmo.work/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Gizmo · Know what needs your attention.">
+  <meta property="og:image:alt" content="Let Gizmo Work at letgizmo.work">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="favicon.png" type="image/png" sizes="96x96">
   <link rel="stylesheet" href="styles.css">
-  <script src="site.js" defer></script>
+  <script src="site.js" type="module"></script>
 </head>
-<body>
+<body id="top">
   <a class="skip" href="#main">Skip to content</a>
-  <header class="top" id="top">
-    <a class="brand" href="#top" aria-label="Gizmo, top of the page">
-      <img class="mark" src="favicon.png" width="28" height="28" alt="">
-      <span class="wordmark">Gizmo</span>
+  <header class="top">
+    <a class="brand" href="#top" aria-label="Gizmo home">
+      <img src="favicon.png" width="34" height="34" alt="">Gizmo
     </a>
     <nav aria-label="Sections">
-      <a href="#demo">Demo</a>
-      <a href="#features">Features</a>
-      <a href="#trust">Security</a>
-      <a href="#install">Install</a>
+      <a href="#features">How it works</a>
+      <a class="button" href="#install">Install Gizmo</a>
     </nav>
   </header>
 
   <main id="main">
     <section class="hero" aria-labelledby="hero-title">
-      <h1 id="hero-title">Know what needs your attention.</h1>
-      <div class="hero-row">
-        <div>
-          <p class="claim">Ask Gizmo to flag emails that need a reply, compare quotes or prepare a report.</p>
-          <p class="lead">Schedule regular checks on your computer. See pending decisions in Needs review and follow up in chat. <a href="#demo">Try the demo</a></p>
-        </div>
-        <div class="install glow" data-install>
-          <div class="install-bar">
-            <div class="tabs" role="tablist" aria-label="Your operating system">
-              <button type="button" role="tab" data-os="windows" aria-selected="true">Windows</button>
-              <button type="button" role="tab" data-os="macos" aria-selected="false">macOS</button>
-              <button type="button" role="tab" data-os="linux" aria-selected="false">Linux</button>
+      <h1 id="hero-title">Let Gizmo Work</h1>
+      <p class="lead"><strong>Gizmo runs on your computer.</strong> Ask it to compare quotes, total your invoices, or flag emails that need a reply.</p>
+      <div class="actions">
+        <a class="button primary" href="#demo">Try the demo
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg>
+        </a>
+        <a class="watch" href="media/let-gizmo-work.mp4" aria-haspopup="dialog">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10.5"/><path d="M10 8.25v7.5L16 12Z"/></svg>
+          Watch the film <span>0:24</span>
+        </a>
+      </div>
+    </section>
+
+    <dialog aria-label="Let Gizmo Work" class="film" closedby="any">
+      <button type="button" aria-label="Close film" autofocus>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>
+      </button>
+      <video controls playsinline preload="none" aria-label="Let Gizmo Work" aria-describedby="film-text">
+        <track kind="captions" src="media/let-gizmo-work.vtt" srclang="en" label="English">
+      </video>
+      <p id="film-text" hidden>To a plucked bass and marimba beat, Gizmo’s two eyes blink. In a sample chat, Gizmo renames five invoices by vendor and date and reports the October total of $12,480. Gizmo winks on the final beat above “Let Gizmo Work” and letgizmo.work.</p>
+      <p data-film-error hidden>Can’t play the film here. <a href="media/let-gizmo-work.mp4" download>Download the video</a></p>
+      <a class="try-invoices" href="#demo" hidden>Try the invoice demo
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+      </a>
+    </dialog>
+
+    <section id="demo" aria-label="Interactive replay">
+      <div class="frame" data-frame>
+        <iframe src="demo/" title="Gizmo interactive replay" aria-describedby="demo-note" loading="lazy" data-demo></iframe>
+      </div>
+      <div class="choices tasks" role="group" aria-label="Choose a task to replay">
+        <button type="button" data-scenario="research" aria-label="Research, compare CRM quotes">Research</button>
+        <button type="button" data-scenario="invoices" aria-label="Invoices, rename and total">Invoices</button>
+        <button type="button" data-scenario="cleanup" aria-label="Approvals, review a deletion">Approvals</button>
+        <button type="button" data-scenario="schedule" aria-label="Scheduling, get a weekday digest">Scheduling</button>
+        <button type="button" data-scenario="remember" aria-label="Memory, save a preference">Memory</button>
+      </div>
+      <noscript><p>Enable JavaScript to try the demo.</p></noscript>
+      <p id="demo-note">Interactive replay with sample data, scripted replies and simulated searches. It can’t access your accounts or change your files.</p>
+    </section>
+
+    <section class="split" id="features" aria-labelledby="features-title">
+      <div>
+        <h2 id="features-title">How it works</h2>
+        <img class="bots" src="bots.svg" width="300" height="72" alt="">
+      </div>
+      <div class="questions">
+        <details open>
+          <summary>What can Gizmo do?</summary>
+          <p>Tell Gizmo what you need in chat. For example, attach three quotes and ask which one costs the least over a year. You can also connect Microsoft 365, Google Workspace, Slack or Notion in Settings → Accounts.</p>
+        </details>
+        <details>
+          <summary>Can I schedule a task?</summary>
+          <p>Yes. Ask for a weekday inbox check or a Friday report. Each bot has its own schedule. Open a task in Activity to read its results, or ask the bot about them in chat. You can pause a task, change the time or run it now.</p>
+        </details>
+        <details>
+          <summary>Which AI models can I use?</summary>
+          <p>Use your Codex or Claude Code sign-in, or connect an OpenAI-compatible API, including one on your own server.</p>
+        </details>
+        <details>
+          <summary>When does Gizmo ask for approval?</summary>
+          <p>Gizmo asks before sending a Microsoft 365 email or running an administrator command. Open Needs review to see what would change, then approve or decline it. Set rules for future requests in Settings → Rules.</p>
+        </details>
+        <details id="trust">
+          <summary>Where does my data go?</summary>
+          <p>Gizmo stores chats, memories and settings on your computer. New installations use <code>~/.orion</code>. All bots run under your computer account, even with separate working folders.</p>
+          <p>Your model provider can receive messages, file excerpts and tool results needed for a task. Diagnostics exclude messages, page content, tool arguments, cookies and credentials.</p>
+        </details>
+      </div>
+    </section>
+
+    <section class="split" id="install" aria-labelledby="install-title">
+      <div>
+        <h2 id="install-title">Install Gizmo</h2>
+        <p>Copy the command for your system.</p>
+      </div>
+      <div>
+        <div data-install hidden>
+          <div class="choices" role="tablist" aria-label="Operating system">
+            <button type="button" role="tab" id="windows" aria-controls="install-command">Windows</button>
+            <button type="button" role="tab" id="macos" aria-controls="install-command">macOS</button>
+            <button type="button" role="tab" id="linux" aria-controls="install-command">Linux</button>
+          </div>
+          <div id="install-command" role="tabpanel">
+            <div class="command">
+              <code data-command></code>
+              <button type="button" class="copy" data-copy aria-label="Copy the install command">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></svg>
+                <span aria-live="polite">Copy</span>
+              </button>
             </div>
-            <span class="detected" data-detected hidden>this computer</span>
-            <button type="button" class="copy" data-copy aria-label="Copy the install command"><span aria-live="polite">Copy</span></button>
+            <p data-note></p>
           </div>
-          <div class="command" role="tabpanel">
-            <span class="prompt" data-prompt aria-hidden="true">PS&gt;</span>
-            <code data-command>irm https://agent.ascii.computer/install.ps1 | iex</code>
-          </div>
-          <p class="command-note"><span data-note>Run in PowerShell. Windows asks for administrator access once to install Gizmo in Program Files.</span> <a href="#install">What the installer does</a></p>
         </div>
-      </div>
-    </section>
-
-    <section class="demo" id="demo" aria-labelledby="demo-title">
-      <header class="chapter">
-        <h2 id="demo-title">Interactive replay</h2>
-        <p>Choose a task to try the real Gizmo interface with sample data, scripted responses and simulated search results.</p>
-      </header>
-      <div class="window glow">
-        <div class="tasks" role="group" aria-label="Choose a task to replay">
-          <button type="button" data-scenario="research"><strong>Research</strong><span>Compare CRM quotes</span></button>
-          <button type="button" data-scenario="invoices"><strong>Invoices</strong><span>Rename and total</span></button>
-          <button type="button" data-scenario="cleanup"><strong>Approvals</strong><span>Delete old builds</span></button>
-          <button type="button" data-scenario="schedule"><strong>Scheduling</strong><span>Weekday digest</span></button>
-          <button type="button" data-scenario="remember"><strong>Memory</strong><span>Save a preference</span></button>
-        </div>
-        <div class="frame" data-frame>
-          <iframe src="demo/" title="Gizmo interactive replay" loading="lazy" data-demo></iframe>
-          <noscript><p class="noscript">The replay needs JavaScript.</p></noscript>
-        </div>
-      </div>
-      <p class="demo-note">Open a step to see what happened. Try allowing or declining a deletion in Approvals. The replay can’t access your accounts or change your files.</p>
-    </section>
-
-    <section class="flow" aria-labelledby="flow-title">
-      <header class="chapter">
-        <h2 id="flow-title">How a task runs</h2>
-      </header>
-      <ol class="steps">
-        <li><span class="num" aria-hidden="true">01</span><h3>Describe the task</h3><p>Ask Gizmo for a weekly summary or give a specialist bot its own instructions.</p></li>
-        <li><span class="num" aria-hidden="true">02</span><h3>Choose the sources</h3><p>Attach files or connect Microsoft 365, Google Workspace, Slack or Notion in Settings → Accounts.</p></li>
-        <li><span class="num" aria-hidden="true">03</span><h3>Review decisions</h3><p>Open Needs review to find pending requests and problems with scheduled work.</p></li>
-        <li><span class="num" aria-hidden="true">04</span><h3>Follow up</h3><p>Open a task in Activity to read its reports, or ask the bot about a result in chat.</p></li>
-      </ol>
-    </section>
-
-    <section class="features" id="features" aria-labelledby="features-title">
-      <header class="chapter">
-        <h2 id="features-title">What it does</h2>
-      </header>
-      <ul class="cells four">
-        <li>
-          <h3>Live progress</h3>
-          <p>See what each bot is doing. When it finishes, the steps fold into one line you can reopen.</p>
-        </li>
-        <li>
-          <h3>Approvals</h3>
-          <p>See what an action will change before you approve or decline it. Set rules for future requests.</p>
-        </li>
-        <li>
-          <h3>Memory</h3>
-          <p>Ask a bot to remember a preference. Open Memory from its menu to edit or remove it.</p>
-        </li>
-        <li>
-          <h3>Schedules by bot</h3>
-          <p>Give one bot a weekday inbox check and a Friday summary. Pause either task, change its timing or run it now.</p>
-        </li>
-        <li>
-          <h3>Local workspaces</h3>
-          <p>Give a bot its own folder and browser profile or share them. Take over the browser to sign in. All bots run under your computer account.</p>
-        </li>
-        <li>
-          <h3>Your choice of model</h3>
-          <p>Connect an OpenAI-compatible endpoint, including one on your own server, or use your Codex or Claude Code sign-in.</p>
-        </li>
-        <li>
-          <h3>Reusable skills</h3>
-          <p>Teach Gizmo a workflow from a document, a folder or an example. Review saved skills and undo changes.</p>
-        </li>
-        <li>
-          <h3>Background work</h3>
-          <p>Switch bots while a report runs. In Settings, choose what happens to active work when you close the window.</p>
-        </li>
-      </ul>
-    </section>
-
-    <section class="trust" id="trust" aria-labelledby="trust-title">
-      <header class="chapter">
-        <h2 id="trust-title">Security</h2>
-        <p>Gizmo stores chats on this computer. Your model provider can receive messages, file excerpts and tool results needed for a task.</p>
-      </header>
-      <div class="trust-row">
-        <figure class="home">
-          <figcaption><code>~/.orion</code></figcaption>
-          <dl>
-            <dt>sessions/</dt><dd>your messages</dd>
-            <dt>memory/</dt><dd>what it remembers about you</dd>
-            <dt>skills/</dt><dd>workflows it can reuse</dd>
-            <dt>schedule.json</dt><dd>what runs, and when</dd>
-            <dt>logs/</dt><dd>what happened, never what was said</dd>
-          </dl>
-        </figure>
-        <ul class="cells two">
-          <li>
-            <h3>Local storage</h3>
-            <p>New installations keep your messages, memories, schedules and settings in <code>~/.orion</code>. Existing installations keep their data. The interface never receives stored API keys.</p>
-          </li>
-          <li>
-            <h3>Signed, verified updates</h3>
-            <p>Gizmo verifies the Ed25519 signature on the release manifest and checks every downloaded file against its SHA-256 hash.</p>
-          </li>
-          <li>
-            <h3>Updates between launches</h3>
-            <p>New versions install side by side and start on the next launch. Choose a stable or beta release in Settings.</p>
-          </li>
-          <li>
-            <h3>Diagnostics without your content</h3>
-            <p>Logs and debug packs exclude messages, page content, tool arguments, cookies and credentials.</p>
-          </li>
-        </ul>
-      </div>
-    </section>
-
-    <section class="get" id="install" aria-labelledby="install-title">
-      <header class="chapter">
-        <h2 id="install-title">Install</h2>
-        <p>Choose your operating system and copy the command.</p>
-      </header>
-      <div class="install large" data-install>
-        <div class="install-bar">
-          <div class="tabs" role="tablist" aria-label="Your operating system">
-            <button type="button" role="tab" data-os="windows" aria-selected="true">Windows</button>
-            <button type="button" role="tab" data-os="macos" aria-selected="false">macOS</button>
-            <button type="button" role="tab" data-os="linux" aria-selected="false">Linux</button>
-          </div>
-          <span class="detected" data-detected hidden>this computer</span>
-          <button type="button" class="copy" data-copy aria-label="Copy the install command"><span aria-live="polite">Copy</span></button>
-        </div>
-        <div class="command" role="tabpanel">
-          <span class="prompt" data-prompt aria-hidden="true">PS&gt;</span>
-          <code data-command>irm https://agent.ascii.computer/install.ps1 | iex</code>
-        </div>
-        <p class="command-note"><span data-note>Run in PowerShell. Windows asks for administrator access once to install Gizmo in Program Files.</span></p>
-      </div>
-      <div class="cells two details">
-        <div>
-          <h3>What the installer does</h3>
-          <ol>
-            <li data-os-only="macos linux" hidden>Checks for Node.js 24 or newer and tells you how to install it if needed.</li>
-            <li data-os-only="windows">Uses the Node.js included in Gizmo&rsquo;s signed desktop runtime.</li>
-            <li>Checks the release signature and each file&rsquo;s SHA-256 hash. Setup stops on any mismatch.</li>
-            <li data-os-only="windows">Verifies the runtime, installs Gizmo in Program Files, checks that it starts and adds shortcuts to your Start Menu and Desktop.</li>
-            <li data-os-only="macos linux" hidden>Adds a <code>gizmo</code> command to <code>~/.local/bin</code> and keeps earlier commands available.</li>
-          </ol>
-          <p class="fine">Inspect <a href="install.ps1">install.ps1</a>, <a href="install.sh">install.sh</a> and <a href="install.mjs">install.mjs</a> before running setup. Set <code>GIZMO_CHANNEL=beta</code> for the beta channel.<span data-os-only="windows"> For a per-user install, set <code>$env:GIZMO_PER_USER = '1'</code> first.</span></p>
-        </div>
-        <div>
-          <h3>Platforms</h3>
-          <dl class="platforms">
-            <dt>Windows 10 and 11, x64</dt><dd>The full desktop app, with Start Menu and Desktop shortcuts.</dd>
-            <dt>macOS and Linux</dt><dd>The terminal interface. The desktop app runs with an Electron you provide (<code>GIZMO_ELECTRON_PATH</code>).</dd>
-            <dt>Models</dt><dd>Any OpenAI-compatible API, or your Codex or Claude Code sign-in.</dd>
-          </dl>
-          <p class="fine">Check for updates in Settings or run the install command again. Run <code>gizmo uninstall</code> to review what Gizmo will remove. Your data stays unless you include <code>--data</code>.</p>
-        </div>
+        <noscript>
+          <p>Windows 10 or 11 (x64), in PowerShell</p>
+          <div class="command"><code>irm https://agent.ascii.computer<wbr>/install.ps1 | iex</code></div>
+          <p>macOS or Linux, in a terminal with Node.js 24 or newer</p>
+          <div class="command"><code>curl -q -fsSL https://agent.ascii.computer<wbr>/install.sh | bash</code></div>
+        </noscript>
+        <details class="setup">
+          <summary>Installation details</summary>
+          <p>Setup checks the signed release manifest and each file’s SHA-256 hash before installing. Read <a href="install.ps1">install.ps1</a>, <a href="install.sh">install.sh</a> or <a href="install.mjs">install.mjs</a> before you run it.</p>
+          <p data-os-only="windows">On Windows, setup uses the signed desktop runtime, installs to Program Files and adds Start Menu and Desktop shortcuts. To install for yourself without administrator access, set <code>$env:GIZMO_PER_USER = '1'</code> first.</p>
+          <p data-os-only="macos linux">On macOS and Linux, setup adds the <code>gizmo</code> command to <code>~/.local/bin</code>. For the desktop interface, provide your own Electron with <code>GIZMO_ELECTRON_PATH</code>.</p>
+          <p>Set <code>GIZMO_CHANNEL=beta</code> for beta releases. Run the command again to update. Run <code>gizmo uninstall</code> to review what will be removed. Your data stays unless you include <code>--data</code>.</p>
+        </details>
       </div>
     </section>
   </main>
 
-  <footer class="footer">
-    <div class="footer-row">
-      <p class="brand"><img class="mark" src="favicon.png" width="20" height="20" alt=""><span class="wordmark">Gizmo</span></p>
-      <nav aria-label="Footer">
-        <a href="#top">Top</a>
-        <a href="#demo">Demo</a>
-        <a href="#install">Install</a>
-        <a href="content/channels/stable.json">Release manifest</a>
-      </nav>
-    </div>
+  <footer>
+    <a class="brand" href="#top"><img src="favicon.png" width="25" height="25" alt="">Gizmo</a>
+    <a href="https://letgizmo.work/">letgizmo.work</a>
+    <a href="https://agent.ascii.computer/">agent.ascii.computer</a>
+    <a href="/releases/stable.json">Release manifest</a>
+    <a href="#top">Back to top <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></a>
   </footer>
-
 </body>
 </html>

@@ -1,14 +1,17 @@
-# agent.ascii.computer
+# Let Gizmo Work
 
-The Gizmo website, its one-line installers and what the app updates from,
-all on GitHub Pages. Releases themselves are GitHub Releases.
+One Cloudflare Worker serves [letgizmo.work](https://letgizmo.work/) and
+[agent.ascii.computer](https://agent.ascii.computer/) from the same checkout.
+GitHub Pages publishes the installers and signed update files. Releases
+themselves are GitHub Releases.
 
 | URL | What | From |
 | --- | --- | --- |
-| `/` | the landing page | `site/public/index.html`, `styles.css`, `site.js` |
+| `/` | the landing page | `site/public/index.html`, `styles.css`, `site.js`, `install-command.js` |
+| `/media/` | the 24-second film and English captions | `site/public/media/` |
 | `/demo/` | interactive replay in the real renderer with sample data | `site/public/demo/` (built) |
-| `/install.ps1`, `/install.sh` | the one-line installers | `site/public/` |
-| `/install.mjs` | the bootstrap that verifies a release and runs its own installer | `site/public/` |
+| `/install.ps1`, `/install.sh` | the one-line installers | Pages, from `site/public/` on `master` |
+| `/install.mjs` | the bootstrap that verifies a release and runs its own installer | Pages, from `site/public/` on `master` |
 | `/releases/<channel>.json` | the signed release information copies from 27.1 read | the `release-state` branch |
 | `/content/` | the release tree copies up to 6.4 read (the bridge) | `release-state` and GitHub Releases |
 
@@ -27,27 +30,139 @@ to `/content/` while there is none (`src/update/release-envelope.js`;
 
 ## The page
 
-The site is static and makes no third-party requests. The demo frame loads
-lazily. Most of its download is Gizmo's own renderer. See
-[The installers](#the-installers) for when changes to `install.mjs` can go live.
+The page makes no third-party requests. To preview the site from the
+repository root, run `npx wrangler@4 dev --local --config site/worker/wrangler.jsonc`.
+Keep `dev.host` set to `localhost` so the production HTTPS redirect leaves the
+local preview alone. The installer and update paths need the Pages origin
+described below. For just the static page and demo, serve `site/public/` as
+the web root. The demo loads lazily. Most of its download is Gizmo's own renderer.
 
-The page uses the Gizmo brand: solid white (black on a dark system), near-
-black (near-white) text, hairline rules and the system UI typeface, with no
-web fonts. The one colour is the soft gradient glow behind the demo frame and
-the install command; buttons are solid ink. The colours are the custom
-properties at the top of `styles.css`. The desktop and website use the artwork in
-`design/orion.svg`. Run `node src/desktop/launch.js scripts/make-icon.js`
+**Watch the film** opens the local MP4 with native video controls. The film
+uses the two-eyed mark, the invoice replay with sample data and an original
+instrumental score. It loads on request. The link opens the MP4 directly
+without JavaScript. After playback, **Try the invoice demo** starts the
+corresponding task. Keep the WebVTT captions, the text alternative and the
+displayed duration in sync when replacing the film. The Worker handles
+[byte ranges](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)
+for video playback and seeking. Keep the film small because a range request
+reads the whole asset into memory. The desktop release archive leaves it out.
+
+The page follows the system colour scheme and uses system fonts. The colours
+are the custom properties at the top of `styles.css`. The desktop and website
+share the artwork in `design/orion.svg`. The page and link preview also share
+`site/public/bots.svg`. Run `node src/desktop/launch.js scripts/make-icon.js`
 to produce the app icons, `favicon.png` and the 1200 × 630 link preview in
 `og.png`, then `npm run build`.
 
+## Two addresses for one site
+
+Both addresses work directly. The demo, film, link preview, release link and
+install commands stay on the visitor's host. The footer links to both sites.
+Search engines get one canonical URL, `https://letgizmo.work/`. Only that exact
+HTTPS origin selects the new address in a command. The Worker also supplies
+matching commands without JavaScript. Previews and the static HTML fallback
+use `https://agent.ascii.computer`.
+
+The installer files are identical. Both scripts still download `install.mjs`
+from `agent.ascii.computer`, and installed copies check that domain for updates
+by default. A network that allows the older site can install and update
+without reaching `letgizmo.work`. Before retiring the older address, migrate
+the bootstrap, updater and release checks, and account for
+installed copies that still request the old URLs.
+
 ## Deploying the site
+
+[One Worker](worker/wrangler.jsonc) serves both addresses as Cloudflare
+[custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
+in the same account. It serves the page, demo and film from `site/public/`.
+[`.assetsignore`](public/.assetsignore) leaves out the three installers.
+Those, `/releases/` and `/content/` come from the
+[default Pages address](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages)
+at `https://cobysmckinney.github.io/orion/`. The browser stays on the public
+host. The Worker refuses redirects from Pages.
+
+This keeps installer changes on `master` and lets a release, pause or rollback
+take effect without a Worker deployment. It also keeps large downloads out
+of [Workers Static Assets](https://developers.cloudflare.com/workers/platform/limits/),
+which limits individual files to 25 MiB. Allow for site and update requests
+in the account's Workers quota.
+
+Run the checks from the repository root in a clean checkout of the revision
+to publish. The built demo is committed.
+
+```sh
+node --import=./test/helpers/machine-guard.js --test test/site-worker.test.js test/site.test.js test/build-inputs.test.js
+npx wrangler@4 deploy --config site/worker/wrangler.jsonc --dry-run
+```
+
+**First deployment only.** Plan a short maintenance window outside a release.
+Record the existing DNS and Worker settings for rollback. Lower the old
+record's TTL in advance. While DNS changes propagate, some clients may
+briefly lose access to installs and updates.
+
+1. Confirm both zones are active in Cloudflare. Check which Worker, if any,
+   currently serves `letgizmo.work`. Reuse its name in the configuration if
+   appropriate, or detach the old binding at cutover.
+2. Remove the old Pages CNAME for `agent.ascii.computer` and
+   [remove that custom domain from GitHub Pages](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site#removing-a-custom-domain).
+   Leave Pages and its Actions workflow enabled. Clear conflicting records
+   before attaching the Worker. Set up a [Single Redirect](https://developers.cloudflare.com/rules/url-forwarding/single-redirects/create-dashboard/)
+   for HTTP on each hostname. Use 301 to HTTPS and preserve the host, path
+   and query. Scope the rule to `agent.ascii.computer` in its zone so other
+   subdomains are unaffected.
+   The Worker also upgrades HTTP requests that reach its script. Static
+   assets can be served before the script runs.
+3. Check that the Pages files below return 200 directly. A 301 back to
+   `agent.ascii.computer` means the switch is unfinished. The Worker would
+   return 502 for these paths.
+
+```bash
+set -eo pipefail
+base=https://cobysmckinney.github.io/orion
+for path in install.ps1 install.sh install.mjs releases/stable.json releases/beta.json content/channels/stable.json content/channels/stable.json.sig; do
+  test "$(curl -q -sS -o /dev/null -w '%{http_code}' "$base/$path")" = 200
+done
+```
+
+**Every deployment.** Run `npx wrangler@4 deploy --config site/worker/wrangler.jsonc`
+when the page, demo, film or Worker changes. Check both homepages, film, demo
+and copied commands. Check that command-line clients get files without a
+browser challenge. HTTP should upgrade to HTTPS on the same host. HTTPS
+should return the same bytes as Pages without a redirect.
+
+```bash
+set -eo pipefail
+base=https://cobysmckinney.github.io/orion
+for host in letgizmo.work agent.ascii.computer; do
+  target=$(curl -q -sSI -o /dev/null -w '%{http_code} %{redirect_url}' "http://$host/install.sh")
+  test "$target" = "301 https://$host/install.sh"
+done
+for path in install.ps1 install.sh install.mjs releases/stable.json releases/beta.json content/channels/stable.json content/channels/stable.json.sig; do
+  expected=$(curl -q -fsSL --max-redirs 0 "$base/$path" | shasum -a 256)
+  for host in letgizmo.work agent.ascii.computer; do
+    echo "Checking $host/$path"
+    actual=$(curl -q -fsSL --max-redirs 0 "https://$host/$path" | shasum -a 256)
+    test "$actual" = "$expected"
+  done
+done
+```
+
+To undo a site change, redeploy the previous Worker version. To reverse the
+first cutover, detach the Worker domains and restore the previous bindings.
+Set the Pages custom domain back to `agent.ascii.computer`, restore its
+DNS-only CNAME to `cobysmckinney.github.io` and check HTTPS and the release
+files there. This restores the last Pages deployment from `master`. Restoring
+the Pages custom domain also re-enables its redirect, so do not leave the
+Worker serving installs and updates in that configuration.
+
+### Publishing the Pages origin
 
 `.github/workflows/pages.yml` builds the site and deploys it to GitHub Pages:
 `site/public` from `master`, plus `releases/<channel>.json` and the
 `/content/` bridge from the `release-state` branch
-(`scripts/release-pages.js`, which runs from `next`). So a change to the page
-goes live once it is on `master`. The workflow runs daily, after every release
-or management action, and on a push to `master` that changes `site/public/`.
+(`scripts/release-pages.js`, which runs from `next`). The workflow runs daily,
+after every release or management action, and on a push to `master` that
+changes `site/public/`.
 Use this command to deploy at once.
 
 ```
@@ -58,11 +173,6 @@ Without `-f dry_run=false` a run by hand only builds the site and keeps it as
 an artifact. Pages sets no security headers and serves the installers by their
 extension's type ([the GitHub Releases plan](../docs/github-releases-plan.md),
 4.4), and publishes at most 1 GB, so a site over 900 MB is refused.
-
-`agent.ascii.computer` is a CNAME to GitHub Pages, set as the custom domain
-in the repository's Pages settings (plan 4.2 and 6.2). Pages is its only host:
-the old release server, which served it and published releases until the
-cut-over, was deleted on 2026-12-13.
 
 ## Publishing a release
 
@@ -254,7 +364,7 @@ no `node_modules` yet when it runs).
 Releases published before the shared installer (6.1.1 and earlier have no
 source archive; the nightlies between #566 and #545 have no
 `src/update/install-release.js`) are refused with a message, and nothing is
-changed. The bootstrap is deployed from `master` with the site and may be
+changed. The bootstrap ships with the website and may be
 older or newer than the release it runs, so `installRelease`'s options and
 result are a contract (`INSTALLER_CONTRACT` in
 `src/update/install-release.js`): add to them, never change what one means.
@@ -306,13 +416,15 @@ details of the computer it ran on.
   It expects only the three sample builds and the recursive deletion warning.
   To exercise the recorder and its privacy checks without replacing the
   saved demo, run `npm run site:record -- --check` on Windows.
-- New scenario: add it to `site/demo/scenarios.js` and a task button (the
-  `.tasks` row above the demo frame) in `site/public/index.html`, then record
+- For a new scenario, add it to `site/demo/scenarios.js` and add a task button
+  to the `.tasks` row below the demo frame in `site/public/index.html`, then record
   and build.
 
-The host page drives the demo with `postMessage` (same origin only): `visible`
-starts the first scenario once, `run` types a scenario's request into the
-composer. The demo takes keyboard focus only after the visitor clicks or types
+The host page drives the demo with same-origin `postMessage` calls.
+`visible` starts the first scenario once. `run` types a scenario's request
+into the composer. The page starts with Research on a wide screen and
+Scheduling on a narrow one. With reduced motion, it waits for the visitor
+to choose a task. The demo takes keyboard focus only after the visitor clicks or types
 in it (`site/demo/focus-gate.js`; the driver's own typing does not count), so
 it never scrolls the page or steals focus. Requests that match no
 recording get a short reply listing the ones that do, and anything else the

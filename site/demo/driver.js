@@ -40,9 +40,13 @@ export function startDriver() {
       // Keep earlier examples and drafts available in History. The sample
       // request belongs to Gizmo even when a visitor has opened a bot.
       const current = document.getElementById('input');
+      const chatId = document.querySelector('[data-bot-id=main].selected')?.dataset.chatId;
+      const chats = window.orion.chats;
+      // A second example can start after Enter but before the first reply
+      // renders. Don't send the example as an update to the running task.
       if (!current || current.disabled || current.value || document.querySelector('#messages .turn') ||
-          !document.querySelector('[data-bot-id=main].selected')) {
-        const { id } = await window.orion.chats.create();
+          !chatId || (await chats.taskState(chatId)).taskId) {
+        const { id } = await chats.create();
         if (!await until(() => composerReady() && document.querySelector(`[data-chat-id="${id}"].selected`))) return;
       }
       const input = document.getElementById('input');

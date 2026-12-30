@@ -1,65 +1,46 @@
-// Keep both copies of the install command and the selected platform in sync.
-const COMMANDS = {
-  windows: { prompt: 'PS>', command: 'irm https://agent.ascii.computer/install.ps1 | iex',
-    note: 'Run in PowerShell. Windows asks for administrator access once to install Gizmo in Program Files.' },
-  macos: { prompt: '$', command: 'curl -q -fsSL https://agent.ascii.computer/install.sh | bash',
-    note: 'Run in Terminal. Requires Node.js 24 or newer. Adds the gizmo command.' },
-  linux: { prompt: '$', command: 'curl -q -fsSL https://agent.ascii.computer/install.sh | bash',
-    note: 'Run in a terminal. Requires Node.js 24 or newer. Adds the gizmo command.' },
+import { detectOs, installCommand } from './install-command.js';
+
+const NOTES = {
+  windows: 'Run in PowerShell on Windows 10 or 11 (x64). Installing for everyone requires administrator access.',
+  macos: 'Run in Terminal with Node.js 24 or newer. Adds the gizmo command.',
+  linux: 'Run in a terminal with Node.js 24 or newer. Adds the gizmo command.',
 };
 
-function detectOs() {
-  const platform = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
-  const agent = navigator.userAgent.toLowerCase();
-  if (platform.includes('win') || agent.includes('windows')) return 'windows';
-  if (platform.includes('mac') || /mac os|macintosh/.test(agent)) return /iphone|ipad/.test(agent) ? null : 'macos';
-  if (platform.includes('linux') || agent.includes('linux')) return agent.includes('android') ? null : 'linux';
-  return null;
-}
-
-const detected = detectOs();
+const detected = detectOs(navigator);
+const installer = document.querySelector('[data-install]');
+const tabs = [...installer.querySelectorAll('[role=tab]')];
+const panel = installer.querySelector('[role=tabpanel]');
+const code = installer.querySelector('[data-command]');
+const copy = installer.querySelector('[data-copy]');
 
 function showOs(os) {
-  const entry = COMMANDS[os];
-  const path = entry.command.lastIndexOf('/');
-  for (const card of document.querySelectorAll('[data-install]')) {
-    const panel = card.querySelector('[role=tabpanel]');
-    panel.id = card.classList.contains('large') ? 'install-command' : 'quick-command';
-    for (const tab of card.querySelectorAll('[data-os]')) {
-      const selected = tab.dataset.os === os;
-      tab.id = panel.id + '-' + tab.dataset.os;
-      tab.tabIndex = selected ? 0 : -1;
-      tab.setAttribute('aria-controls', panel.id);
-      tab.setAttribute('aria-selected', String(selected));
-      if (selected) panel.setAttribute('aria-labelledby', tab.id);
-    }
-    card.querySelector('[data-prompt]').textContent = entry.prompt;
-    // Prefer a break before the script name to splitting the host on phones.
-    card.querySelector('[data-command]').replaceChildren(entry.command.slice(0, path), document.createElement('wbr'), entry.command.slice(path));
-    showCopyResult(card.querySelector('[data-copy]'));
-    card.querySelector('[data-note]').textContent = entry.note;
-    const badge = card.querySelector('[data-detected]');
-    badge.hidden = os !== detected;
+  const command = installCommand(os, location.origin);
+  for (const tab of tabs) {
+    const selected = tab.id === os;
+    tab.tabIndex = selected ? 0 : -1;
+    tab.setAttribute('aria-selected', String(selected));
+    if (selected) panel.setAttribute('aria-labelledby', tab.id);
   }
+  // Prefer a break before the script name to splitting the host on phones.
+  const path = command.lastIndexOf('/');
+  code.replaceChildren(command.slice(0, path), document.createElement('wbr'), command.slice(path));
+  installer.querySelector('[data-note]').textContent = NOTES[os];
   for (const item of document.querySelectorAll('[data-os-only]')) item.hidden = !item.dataset.osOnly.split(' ').includes(os);
+  showCopyResult();
 }
 
-for (const tab of document.querySelectorAll('[data-install] [data-os]')) tab.addEventListener('click', () => showOs(tab.dataset.os));
-// Arrow keys move between the tabs of one list.
-for (const list of document.querySelectorAll('[data-install] [role=tablist]')) {
-  list.addEventListener('keydown', event => {
-    const tabs = [...list.querySelectorAll('[role=tab]')];
-    const index = tabs.indexOf(document.activeElement);
-    const destination = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1 }[event.key];
-    if (index < 0 || !Number.isInteger(destination)) return;
-    event.preventDefault();
-    const next = tabs[(destination + tabs.length) % tabs.length];
-    next.focus(); showOs(next.dataset.os);
-  });
-}
-showOs(detected ?? 'windows');
+for (const tab of tabs) tab.addEventListener('click', () => showOs(tab.id));
+installer.querySelector('[role=tablist]').addEventListener('keydown', event => {
+  const index = tabs.indexOf(event.target);
+  const destination = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1 }[event.key];
+  if (index < 0 || !Number.isInteger(destination)) return;
+  event.preventDefault();
+  const next = tabs[(destination + tabs.length) % tabs.length];
+  next.focus();
+  showOs(next.id);
+});
 
-async function copyCommand(code, command) {
+async function copyCommand(command) {
   try { await navigator.clipboard.writeText(command); return true; } catch { /* select it for manual copying */ }
   if (code.textContent !== command) return false;
   const selection = getSelection();
@@ -70,22 +51,64 @@ async function copyCommand(code, command) {
   return false;
 }
 
-function showCopyResult(button, result) {
-  clearTimeout(button.resetTimer);
-  button.classList.toggle('copied', result === 'Copied');
-  button.querySelector('span').textContent = result ?? 'Copy';
-  button.setAttribute('aria-label', result ?? 'Copy the install command');
-  if (result) button.resetTimer = setTimeout(() => showCopyResult(button), 1800);
+let resetCopy;
+function showCopyResult(result) {
+  clearTimeout(resetCopy);
+  copy.classList.toggle('copied', result === 'Copied');
+  copy.querySelector('span').textContent = result ?? 'Copy';
+  copy.setAttribute('aria-label', result ?? 'Copy the install command');
+  if (result) resetCopy = setTimeout(showCopyResult, 2000);
 }
 
-for (const button of document.querySelectorAll('[data-copy]')) {
-  button.addEventListener('click', async () => {
-    const code = button.closest('[data-install]').querySelector('[data-command]');
-    const command = code.textContent;
-    const done = await copyCommand(code, command);
-    if (code.textContent === command) showCopyResult(button, done ? 'Copied' : (detected === 'macos' ? 'Press ⌘C' : 'Press Ctrl+C'));
-  });
+copy.addEventListener('click', async () => {
+  const command = code.textContent;
+  const done = await copyCommand(command);
+  if (code.textContent !== command) return;
+  const shortcut = detected === 'macos' ? 'Press ⌘C' : 'Press Ctrl+C';
+  showCopyResult(done ? 'Copied' : detected ? shortcut : 'Copy manually');
+});
+showOs(detected ?? 'windows');
+installer.hidden = false;
+
+// --- The film ----------------------------------------------------------------
+// The link also works without JavaScript. Only load the MP4 after a click.
+const watch = document.querySelector('.watch');
+const dialog = document.querySelector('.film');
+const film = dialog.querySelector('video');
+const filmError = dialog.querySelector('[data-film-error]');
+const tryInvoices = dialog.querySelector('.try-invoices');
+watch.addEventListener('click', event => {
+  if (!dialog.showModal || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  dialog.showModal();
+  filmError.hidden = true;
+  tryInvoices.hidden = true;
+  film.src = watch.href;
+  // A browser can require a second gesture on the native play control.
+  film.play().catch(() => {});
+});
+film.addEventListener('error', () => { if (dialog.open) filmError.hidden = false; });
+film.addEventListener('ended', () => { tryInvoices.hidden = false; });
+tryInvoices.addEventListener('click', () => {
+  dialog.close();
+  runTask(document.querySelector('[data-scenario="invoices"]'));
+});
+dialog.querySelector('button').addEventListener('click', () => dialog.close());
+dialog.addEventListener('click', event => {
+  if (event.target === dialog) dialog.close();
+});
+dialog.addEventListener('close', () => {
+  film.pause();
+  film.removeAttribute('src');
+  film.load();
+});
+
+// Existing links to the old Security section should still reveal the answer.
+function openPrivacyAnswer() {
+  if (location.hash === '#trust') document.getElementById('trust').open = true;
 }
+addEventListener('hashchange', openPrivacyAnswer);
+openPrivacyAnswer();
 
 // --- The live demo ------------------------------------------------------------
 const frame = document.querySelector('[data-frame]');
@@ -97,27 +120,46 @@ const markRunning = running => { for (const task of tasks) task.setAttribute('ar
 let demoLoaded = false, demoVisible = false, demoStarted = false, pendingTask;
 function wake() {
   if (!demoLoaded || !demoVisible || demoStarted) return;
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  // A short conversation fits a phone better than the four-column comparison.
+  if (frame.clientWidth < 540) return runTask(tasks.find(task => task.dataset.scenario === 'schedule'));
   post({ type: 'visible' });
   markRunning(tasks[0]);
   demoStarted = true;
 }
 function runTask(task) {
-  markRunning(task);
   demoStarted = true;
-  if (demoLoaded) post({ type: 'run', scenario: task.dataset.scenario });
-  else {
-    pendingTask = task;
-    demo.loading = 'eager';
-  }
+  pendingTask = task;
+  if (!demoLoaded) demo.loading = 'eager';
+  playPendingTask();
 }
-demo.addEventListener('load', () => {
+function playPendingTask() {
+  // The film can end while the demo is still typing a different example.
+  // The driver ignores requests until it has finished typing.
+  if (!demoLoaded || !pendingTask || pendingTask.disabled) return;
+  markRunning(pendingTask);
+  post({ type: 'run', scenario: pendingTask.dataset.scenario });
+  pendingTask = null;
+}
+function demoReady() {
   demoLoaded = true;
-  if (pendingTask) { runTask(pendingTask); pendingTask = null; }
+  playPendingTask();
   wake();
+}
+demo.addEventListener('load', demoReady);
+// The cached frame can finish before this deferred script arrives.
+if (demo.contentDocument?.readyState === 'complete' && demo.contentDocument.URL !== 'about:blank') demoReady();
+new IntersectionObserver(([entry]) => {
+  demoVisible = entry.isIntersecting;
+  wake();
+}).observe(frame);
+for (const task of tasks) task.addEventListener('click', () => {
+  runTask(task);
+  frame.scrollIntoView({ block: 'nearest' });
 });
-new IntersectionObserver(entries => { demoVisible = entries.some(entry => entry.isIntersecting); wake(); }, { threshold: .35 }).observe(frame);
-for (const task of tasks) task.addEventListener('click', () => runTask(task));
 addEventListener('message', event => {
   if (event.origin !== location.origin || event.source !== demo.contentWindow || event.data?.source !== 'edith-demo') return;
-  if (event.data.type === 'busy') for (const task of tasks) task.disabled = Boolean(event.data.busy);
+  if (event.data.type !== 'busy') return;
+  for (const task of tasks) task.disabled = Boolean(event.data.busy);
+  if (!event.data.busy) playPendingTask();
 });
