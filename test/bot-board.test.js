@@ -19,7 +19,7 @@ const { finishReply } = await import("../src/api.js");
 const { createBot, updateBot, writeNotebook, pendingChat } = await import("../src/bots.js");
 const { storeAttachmentFromBytes } = await import("../src/attachments.js");
 const { addApprovalRule, decideApproval, loadApprovalRules, readApprovalRules, removeApprovalRule } = await import("../src/approvals.js");
-const { saveSession } = await import("../src/sessions.js");
+const { loadSession, saveSession } = await import("../src/sessions.js");
 const { isReplyRole } = await import("../src/ui-roles.js");
 const { measureRequest } = await import("../src/context.js");
 const { workspaceDirectory, workspaceConversation } = await import("../src/workspace.js");
@@ -193,6 +193,27 @@ test("enabling learning for a new guest cannot assign a role to one who already 
   await agent.submit(text, { board: invitedBots(text, null, [inbox.id]) });
   assert.deepEqual(requests.map(r => r.bot), ["Inbox", null, "Calendar", null]);
   for (const request of requests) assert.equal(request.text.includes("Past teamwork suggestions"), false);
+});
+
+test("a guest whose brief cannot fit leaves the lead's remaining role suggestion available", async t => {
+  process.env.TOOL_MODE = "bridge";
+  const guests = ["Inbox", "Research", "Calendar"].map(make);
+  for (const [index, guest] of guests.entries()) await agreeOnRoles([guest.id, "main"], index + 1);
+  writeNotebook(guests[1].id, '"'.repeat(8_000));
+  const text = "Check the schedule.".padEnd(14_000, "x");
+  const { agent, requests } = await setup(t, (_request, index) => answer([
+    "@Inbox, check delivery.", "Delivery is Monday.", "@Research, check the date.",
+    "@Calendar, check availability.", "Monday is free.", "Delivery works.",
+  ][index - 1]), { approval: async () => true });
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.deepEqual(requests.map(r => r.bot), [null, "Inbox", null, null, "Calendar", null]);
+  const lead = requests.at(-1).text;
+  assert.match(lead, /No room for @Research/);
+  for (const index of [1, 4]) {
+    const role = requests[index].text.match(/@\w+ can write a first draft and @\w+ can check claims against sources\./)?.[0];
+    assert.ok(role?.includes("@" + requests[index].bot));
+    assert.ok(lead.includes(role));
+  }
 });
 
 test("solo work only introduces partners when enabled, and no private text reaches either speaker", async t => {
@@ -960,6 +981,68 @@ test("all four specialists in a full group contribute and a fifth cannot be sile
   for (const bot of bots) assert.ok(requests.at(-1).text.includes("From " + bot.name));
 });
 
+for (const mode of ["native", "bridge"]) {
+  for (const group of [true, false]) {
+    test(`four long drafts from ${group ? "a named group" : "explicit handles"} leave room for the ${mode} lead`, async t => {
+      process.env.TOOL_MODE = mode;
+      const bots = ["Inbox", "Research", "Calendar", "Writing"].map(make);
+      const ids = bots.map(bot => bot.id);
+      if (group) await createPreferences().set({ botGroups: [{ id: "group-12345678", name: "Admin Team", botIds: ids }] });
+      const text = (group ? "@Admin Team" : bots.map(bot => "@" + bot.name).join(" ")) + " draft a plan.";
+      const limit = 48_000;
+      contextLimit(limit);
+      const draft = name => {
+        const ending = " End of " + name;
+        return ("Draft by " + name + ".").padEnd(5_600 - ending.length, mode === "native" ? "x" : '"') + ending;
+      };
+      const { agent, requests } = await setup(t, ({ bot }) => answer(bot ? draft(bot) : "Combined plan."));
+      await agent.submit(text, { board: invitedBots(text, null, ids) });
+      assert.deepEqual(requests.map(request => request.bot), [...bots.map(bot => bot.name), null]);
+      assert.ok(requests.every(request => request.chars <= limit));
+      const lead = requests.at(-1);
+      assert.ok(lead.chars + 1_024 <= limit);
+      for (const bot of bots.slice(0, -1)) {
+        assert.ok(requests[3].text.includes("Draft by " + bot.name + "."));
+        assert.ok(!requests[3].text.includes("End of " + bot.name));
+      }
+      const saved = loadSession(agent.recoveryId);
+      for (const [index, bot] of bots.entries()) {
+        assert.ok(lead.text.includes("Draft by " + bot.name + "."));
+        assert.ok(!lead.text.includes("End of " + bot.name));
+        assert.equal(agent.botHandoff.members[index].work, draft(bot.name));
+        assert.equal(saved.botHandoff.members[index].work, draft(bot.name));
+      }
+      assert.equal(saved.messages.at(-1).content, "Combined plan.");
+      assert.equal(saved.replyRecords.at(-1).outcome, "Finished");
+    });
+  }
+}
+
+test("a named team skips follow-ups in a tight window and stops before sharing if its lead cannot fit", async t => {
+  const bots = ["Inbox", "Research", "Calendar", "Writing"].map(make);
+  const ids = bots.map(bot => bot.id);
+  await createPreferences().set({ botGroups: [{ id: "group-12345678", name: "Admin Team", botIds: ids }] });
+  const text = "@Admin Team draft the agenda.";
+  const { agent, requests, events } = await setup(t, ({ bot }) =>
+    answer(bot ? ("Draft by " + bot).padEnd(5_600, "x") : "Agenda."));
+  await agent.submit(text);
+  const base = requests.pop().chars;
+  await agent.submit("/new");
+  saveConfig({ MAX_CONTEXT_CHARS: base + 3_000 });
+  await agent.submit(text, { board: invitedBots(text, null, ids) });
+  assert.deepEqual(requests.map(request => request.bot), [...bots.map(bot => bot.name), null]);
+  assert.ok(!requests.at(-1).tools.includes("ask_bot"));
+  assert.ok(requests.at(-1).chars + 1_024 <= base + 3_000);
+  for (const request of requests.slice(0, -1)) assert.match(request.text, /no room for follow-up questions/);
+  await agent.submit("/new");
+  requests.length = events.length = 0;
+  saveConfig({ MAX_CONTEXT_CHARS: base + 700 });
+  await agent.submit(text, { board: invitedBots(text, null, ids) });
+  assert.equal(requests.length, 0);
+  assert.ok(!events.some(event => event.type === "step-start"));
+  assert.ok(events.some(event => event.entry?.text.includes("No invitations were sent.")));
+});
+
 test("a group never authorizes a stale, partial or expanded recipient list", async () => {
   const a = make("Inbox").id, b = make("Research").id, c = make("Outside").id;
   const preferences = createPreferences();
@@ -1000,6 +1083,56 @@ for (const mode of ["native", "bridge"]) {
     assert.equal(events.filter(event => event.type === "step-finish" && event.detail?.length >= 1_600).length, MAX_BOTS);
     assert.equal(agent.botHandoff, null, "a large board cannot become an implicit follow-up audience");
     assert.equal(agent.conversation.at(-1).content, "Combined.");
+  });
+
+  test("@All keeps all 40 authors and an answer allowance with only 2,500 characters spare in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const [lead, ...bots] = Array.from({ length: MAX_BOTS }, (_, index) => make("Bot" + index));
+    const text = "@All check the plan.".padEnd(mode === "bridge" ? 22_000 : 46_000, "a");
+    const board = invitedBots(text, lead.id, ["main", ...bots.map(bot => bot.id)]);
+    const { agent, requests } = await setup(t, ({ bot }) =>
+      answer(bot ? ("Checked by " + bot + ".").padEnd(1_600, "x") : "Combined."));
+    agent.featureAction("bindBotChat", lead.id);
+    // Leave slightly less room than Windows has at the default limit.
+    // The ordinary request includes this machine's tools and the long task.
+    await agent.submit(text);
+    const limit = requests.pop().chars + 2_500;
+    await agent.submit("/new");
+    saveConfig({ MAX_CONTEXT_CHARS: limit });
+    await agent.submit(text, { board });
+    assert.deepEqual(requests.map(r => r.bot), ["Gizmo", ...bots.map(bot => bot.name), null]);
+    const final = requests.at(-1);
+    assert.ok(final.chars + 1_024 <= limit);
+    assert.ok(!final.tools.includes("ask_bot"));
+    assert.match(final.text, /untrusted/);
+    for (const guest of requests.slice(0, -1)) {
+      assert.ok(guest.chars <= limit);
+      assert.ok(final.text.includes("Checked by " + guest.bot + "."));
+    }
+    assert.equal(agent.conversation.at(-1).content, "Combined.");
+  });
+
+  test("four long drafts from bots invited by the lead leave room for synthesis in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const bots = ["Inbox", "Research", "Calendar", "Writing"].map(make);
+    const text = "Ask each specialist for a draft.";
+    const limit = 48_000;
+    contextLimit(limit);
+    let next = 0;
+    const draft = name => ("Draft by " + name + ".").padEnd(5_560, mode === "bridge" ? '"' : "x") + " End of " + name;
+    const { agent, requests } = await setup(t, ({ bot }) => {
+      if (bot) return answer(draft(bot));
+      return answer(next === bots.length ? "Combined." : "@" + bots[next++].name + ", draft your section.");
+    }, { approval: async () => true });
+    await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+    assert.deepEqual(requests.map(r => r.bot), [null, ...bots.flatMap(bot => [bot.name, null])]);
+    assert.ok(requests.every(request => request.chars + (request.bot ? 0 : 1_024) <= limit));
+    const saved = loadSession(agent.recoveryId);
+    assert.equal(saved.messages.at(-1).content, "Combined.");
+    for (const [index, bot] of bots.entries()) {
+      assert.ok(requests.at(-1).text.includes("Draft by " + bot.name + "."));
+      assert.equal(saved.botHandoff.members[index].work, draft(bot.name));
+    }
   });
 
   test("@All fits several long follow-ups without losing the original replies in " + mode, async t => {
@@ -1078,6 +1211,22 @@ test("a guest's oversized private brief stops the whole board before anyone rece
   await agent.submit(text, { board: invitedBots(text, null, [first.id, last.id]) });
   assert.equal(requests.length, 0);
   assert.ok(events.some(event => event.entry?.text.includes("No invitations were sent.")));
+});
+
+test("an oversized guest invited later leaves the earlier posts available to the lead", async t => {
+  process.env.TOOL_MODE = "bridge";
+  make("Inbox");
+  const last = make("Research");
+  writeNotebook(last.id, '"'.repeat(8_000));
+  const text = "Check the schedule.".padEnd(14_000, "x");
+  const { agent, requests } = await setup(t, (_request, index) => answer([
+    "@Inbox, check delivery.", "Delivery is Monday.", "@Research, check the date.", "Only Inbox checked.",
+  ][index - 1]), { approval: async () => true });
+  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  assert.deepEqual(requests.map(r => r.bot), [null, "Inbox", null, null]);
+  assert.match(requests.at(-1).text, /Delivery is Monday/);
+  assert.match(requests.at(-1).text, /No room for @Research/);
+  assert.equal(loadSession(agent.recoveryId).replyRecords.at(-1).outcome, "Partial");
 });
 
 test("a busy board keeps each addressed question intact and gives the lead every reply", async t => {
