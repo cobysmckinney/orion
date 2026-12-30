@@ -45,7 +45,7 @@ const methods = { text: 'utf8-lines', csv: 'utf8-rfc4180', tsv: 'utf8-rfc4180', 
 export function isBinaryDocument(path) {
   return ['pdf', 'docx', 'xlsx', 'pptx'].includes(formats.get(extname(path).toLowerCase()));
 }
-function cachedParse(sha, format, signal, parseNow) {
+function cachedParse(sha, format, signal, parseNow, onStart) {
   const key = cacheKey(sha, format);
   const cached = parsedCache.get(key);
   if (cached) {
@@ -57,13 +57,17 @@ function cachedParse(sha, format, signal, parseNow) {
   // finishes. Only share within the same cancellation scope. Every caller
   // still checks its own file, deadline and handle.
   const pending = pendingPdfs.get(key);
-  if (pending && pending.signal === signal) return pending.promise;
-  const result = parseNow();
+  if (pending && pending.signal === signal) {
+    pending.starts.push(onStart);
+    return pending.promise;
+  }
+  const starts = [onStart];
+  const result = parseNow(() => { for (const started of starts) started(); });
   if (result && typeof result.then === 'function') {
     const promise = result.then(parsed => remember(key, parsed)).finally(() => {
       if (pendingPdfs.get(key)?.promise === promise) pendingPdfs.delete(key);
     });
-    pendingPdfs.set(key, { signal, promise });
+    pendingPdfs.set(key, { signal, promise, starts });
     return promise;
   }
   return remember(key, result);
@@ -462,8 +466,6 @@ export function readDocumentPage({ document, args, excerpt, start, count }) {
 function readSource(document, args, signal, excerpt, start, count) {
   const { path, format } = document;
   let deadline = Date.now() + (format === 'pdf' ? PDF_TIME_MS : TIME_MS);
-  // Starting the PDF reader does not count as reading.
-  const onStart = ms => { deadline += ms; };
   const extract = ({ bytes, sha, cached }) => {
     if (excerpt && sha !== document.sha) throw new Error('Source changed since extraction; extract again.');
     const finish = parsed => {
@@ -472,7 +474,11 @@ function readSource(document, args, signal, excerpt, start, count) {
       return excerpt ? laterPage(args.handle, path, sha, format, parsed, start, count, itemOffset(args.offset))
         : openedResult(args, path, sha, format, parsed, signal, deadline);
     };
-    const parsed = cachedParse(sha, format, signal, () => cached ?? parse(bytes, format, signal, deadline, onStart));
+    // Waiting for the PDF reader to start does not count as reading, also
+    // for a query that shares another's parse.
+    const asked = Date.now();
+    const onStart = () => { deadline += Date.now() - asked; };
+    const parsed = cachedParse(sha, format, signal, started => cached ?? parse(bytes, format, signal, deadline, started), onStart);
     return typeof parsed?.then === 'function' ? parsed.then(finish) : finish(parsed);
   };
   return format === 'pdf' ? loadPdf(document, signal, deadline).then(extract) : extract(load(path, signal, deadline));

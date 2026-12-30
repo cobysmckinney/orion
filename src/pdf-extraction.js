@@ -100,7 +100,8 @@ function release(reader) {
 // workerUrl: tests run noncooperative fixture workers through the same
 // limits; tool callers never control it. Only the file reader hands over
 // ownership of a dedicated buffer. Never transfer a caller's Buffer pool.
-// timeoutMs runs from when the worker is ready; onStart gets the time that took.
+// timeoutMs runs from when the worker is ready; onStart is called then if it
+// had to start.
 export function runPdfWorker(bytes, signal, timeoutMs,
   { workerUrl = PDF_WORKER, transfer = false, checkPages = false, startMs = START_MS, onStart } = {}) {
   if (signal?.aborted) return Promise.reject(new Error('Extraction cancelled.'));
@@ -137,12 +138,11 @@ export function runPdfWorker(bytes, signal, timeoutMs,
       finish(null, result);
     };
     const limit = (ms, message) => setTimeout(() => finish(new Error(message)), ms);
-    const began = Date.now();
     const started = () => {
       reader.ready = true;
       clearTimeout(timer);
       timer = limit(timeoutMs, 'Extraction time limit exceeded.');
-      onStart?.(Date.now() - began);
+      onStart?.();
     };
     let timer = reader.ready ? limit(timeoutMs, 'Extraction time limit exceeded.')
       : limit(startMs, 'The PDF reader took too long to start. Try again.');
@@ -158,7 +158,7 @@ export function runPdfWorker(bytes, signal, timeoutMs,
   });
 }
 
-// The caller moves its deadline by the time onStart reports, and checks it.
+// The caller moves its deadline when onStart is called, and checks it after.
 export async function parsePdf(bytes, check, signal, deadline, onStart) {
   check();
   if (Buffer.from(bytes.subarray(0, 5)).toString('latin1') !== '%PDF-') throw new Error('Malformed PDF.');
