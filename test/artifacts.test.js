@@ -226,7 +226,7 @@ test("a deck is written as a clean package, and its preview reads back what was 
   assert.deepEqual(imageInfo(image), { type: "png", mime: "image/png", width: 160, height: 90 });
   const written = await writeDeck(deck, { title: "Quarterly review", images: new Map([["shot.png", { bytes: image, ...imageInfo(image) }]]) });
   assert.deepEqual([written.slides, written.charts, written.tables, written.images], [8, 2, 1, 1]);
-  // No folder entries: Office writes none, and the strict ZIP reader refuses a package it cannot account for.
+  // Keep the saved package compatible with older readers that refuse folder entries.
   const zip = zipParts(written.bytes, () => {});
   assert.equal(zip.names.some((name) => name.endsWith("/")), false);
   assert.equal(Object.values((await JSZip.loadAsync(written.bytes)).files).some((entry) => entry.dir), false);
