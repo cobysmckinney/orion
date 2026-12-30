@@ -525,6 +525,34 @@ test("a pending review can only replace the active memory it was shown", async (
 });
 
 for (const mode of ["auto", "suggest"]) {
+  test(`a full review cannot replace or recreate an omitted memory in ${mode} mode`, async () => {
+    const { deleteMemory } = await import("../src/memory.js");
+    saveMemory({ ...meetingDay, provenance: "user-explicit" });
+    const learner = createLearner({ readConfig: () => ({ minToolCalls: 1, mode, dailyLimit: 10 }) });
+    const info = { outcome: "Finished", toolLog: Array.from({ length: 60 }, () =>
+      call("run_shell", false, { command: 'Check "queue". '.repeat(20) })) };
+    // Leave at most one character for the sole memory, even if the instructions change.
+    const digest = buildDigest(info, { maxChars: MIN_CONTEXT_CHARS - requestChars(reflectionPrompt("")) });
+    info.userText = "x".repeat(Math.max(0, MIN_CONTEXT_CHARS - requestChars(reflectionPrompt(digest)) - 1));
+    for (const proposal of [reschedule(meetingDay.name), reschedule("new-day"), { action: "save_memory", memory: meetingDay }]) {
+      const request = Promise.withResolvers();
+      const reply = Promise.withResolvers();
+      let activity;
+      learner.onRequestFinished({ kind: "turn", outcome: info.outcome, info, reviewBudget: () => MIN_CONTEXT_CHARS,
+        callModel: prompt => { request.resolve(prompt); return reply.promise; }, activity: text => { activity = text; } });
+      const prompt = await request.promise;
+      assert.ok([MIN_CONTEXT_CHARS - 1, MIN_CONTEXT_CHARS].includes(requestChars(prompt)));
+      assert.doesNotMatch(prompt, /meeting-day|Meeting day|Tuesday/);
+      if (!proposal.memory.replaces) deleteMemory(meetingDay.name);
+      reply.resolve({ text: JSON.stringify(proposal) });
+      await learner.idle();
+      assert.equal(readMemory(meetingDay.name)?.content, proposal.memory.replaces ? "Tuesday" : undefined);
+      assert.equal(readMemory("new-day"), null);
+      assert.deepEqual(listSuggestions(), []);
+      assert.match(activity, /rejected.*stale/);
+    }
+  });
+
   test(`a pending review cannot reuse a name removed by Forget or Undo in ${mode} mode`, async () => {
     const { deleteMemory } = await import("../src/memory.js");
     const { undoLearnedMemory } = await import("../src/learning/memory-undo.js");
