@@ -1149,16 +1149,31 @@ test("ssh arguments are an array with a validated address after --", () => {
   assert.throws(() => remote.sshArguments({ name: "x", address: "ok.example", user: "a b", transport: "ssh" }, "id"), /Invalid user/);
 });
 
-test("runSsh spawns ssh without a shell and reports exit codes and auth failures", async () => {
+test("runSsh distinguishes explicit connection failures from an uncertain exit 255", async () => {
   const calls = [];
+  const replies = new Map([
+    ["denied.example", ["", "Permission denied (publickey).\n"]],
+    ["account.example", ["", "ops@account.example: Permission denied (publickey,keyboard-interactive).\r\n"]],
+    ["key.example", ["", "Host key verification failed.\n"]],
+    ["refused.example", ["", "ssh: connect to host refused.example port 22: Connection refused\n"]],
+    ["dns.example", ["", "ssh: Could not resolve hostname dns.example: Name or service not known\n"]],
+    ["lost.example", ["Report saved\n", "Connection to lost.example closed by remote host.\n"]],
+    ["silent.example", ["", "client_loop: send disconnect: Broken pipe\n"]],
+    ["empty.example", ["", ""]],
+    ["conflict.example", ["Report saved\n", "Permission denied (publickey).\n"]],
+    ["mixed.example", ["", "Report saved\nPermission denied (publickey).\n"]],
+    ["nested.example", ["", "ssh: connect to host other.example port 22: Connection refused\n"]],
+  ]);
   const fakeSpawn = (exe, args, options) => {
     calls.push({ exe, args, options });
     const child = new EventEmitter();
     child.stdout = new PassThrough(); child.stderr = new PassThrough();
     child.kill = () => {};
     setImmediate(() => {
-      if (args.at(-2) === "denied.example") { child.stderr.end("Permission denied (publickey).\n"); child.stdout.end(); child.emit("close", 255); }
-      else { child.stdout.end("edith-ok\n"); child.stderr.end(); child.emit("close", 0); }
+      const reply = replies.get(args.at(-2));
+      child.stdout.end(reply ? reply[0] : "edith-ok\n");
+      child.stderr.end(reply?.[1]);
+      child.emit("close", reply ? 255 : 0);
     });
     return child;
   };
@@ -1172,6 +1187,31 @@ test("runSsh spawns ssh without a shell and reports exit codes and auth failures
   const denied = await remote.runSsh({ ...sshHost("x"), address: "denied.example" }, "id", { spawnProcess: fakeSpawn });
   assert.equal(denied.exit_code, 255);
   assert.match(denied.error, /key authentication only/);
+  assert.equal(denied.outcome_unknown, undefined);
+
+  const list = [sshHost("lin01"), ...Array.from(replies.keys(), address => sshHost(address.split(".")[0], { address }))];
+  const ssh = (host, command, options) => remote.runSsh(host, command, { ...options, spawnProcess: fakeSpawn });
+  const writeOutput = entry => writeOutputFile({ ...entry, root: join(root, "outputs") });
+  const result = await remote.runRemote({ hosts: list.map(host => host.name), command: "echo report" }, { hosts: list, ssh, writeOutput });
+  const rows = Object.fromEntries(result.results.map(row => [row.host, row]));
+  assert.equal(rows.lin01.ok, true);
+  assert.equal(rows.lost.output_head, "Report saved\n");
+  assert.match(rows.lost.stderr_tail, /closed by remote host/);
+  for (const row of [rows.lost, rows.silent, rows.empty, rows.conflict, rows.mixed, rows.nested]) {
+    assert.equal(row.exit_code, 255);
+    assert.equal(row.outcome_unknown, true, row.host);
+    assert.equal(row.connect_failed, undefined, row.host);
+    assert.doesNotMatch(row.error, /key authentication only/);
+  }
+  for (const row of [rows.denied, rows.account, rows.key, rows.refused, rows.dns]) {
+    assert.equal(row.connect_failed, true, row.host);
+    assert.equal(row.outcome_unknown, undefined, row.host);
+  }
+  assert.equal(result.outcome_unknown, true);
+  assert.match(result.error_summary, /Check those hosts before retrying/);
+  const full = readFileSync(result.full_output_path, "utf8");
+  assert.match(full, /lost \(ssh, outcome unknown, exit 255,.*\nerror: .*\nReport saved/);
+  assert.match(full, /denied \(ssh, failed, exit 255,/);
 });
 
 test("Windows SSH hosts run pwsh, fall back to powershell only when pwsh is missing, and remember it", async () => {
