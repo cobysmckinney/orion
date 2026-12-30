@@ -259,6 +259,8 @@ Version 6.4 can’t run event triggers, reply watches or read-only briefing foll
 
 The terminal and desktop app both run the scheduler. Turn off **Run scheduled tasks** in **Settings → Behavior** or set `SCHEDULER_ENABLED=0` to pause all schedules. **Run now** is unavailable while scheduling is off. You can still message your bots. After travel, calendar schedules follow your current time zone and skip any slot that has already run.
 
+Gizmo can check one reply watch or **Ping me** trigger while another task is running. Tasks that use a model, including **Run a task** triggers, still run one at a time. If a run starts at least 30 seconds after its scheduled time or **Run now** request, the activity log shows how long it waited. This includes time asleep or offline.
+
 On Windows and macOS, installed copies of Gizmo start at sign-in in the notification area or menu bar. A startup block in Windows still applies. The desktop scheduler can use Gizmo’s browser and show notifications. The icon’s menu lets you open Gizmo, pause scheduling or quit.
 
 On Windows and macOS, closing the window keeps Gizmo in the tray or menu bar when you have active or scheduled work and choose to keep working. **Quit** asks before interrupting a running chat or scheduled task. Open Gizmo from the tray icon, a shortcut or a notification to pick up where you left off.
