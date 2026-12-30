@@ -423,6 +423,135 @@ test("unrelated foreground work delays a promised check without spending the las
   assert.deepEqual(followUps(chats.historyChats(bot.id)[0]), [answer().message]);
 });
 
+for (const reserved of [false, true]) {
+  const outcome = reserved ? "is never retried after reservation" : "resumes when the scheduler never reserved it";
+  test(`a promised assignment ${outcome}, even across a restart`, async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const bot = make("Planner", mission, true);
+    const launches = [];
+    const before = await desktop(t, (_input, count) => count === 1
+      ? later("launch slides", before.now() + 10 * MINUTE) : doMission(), {
+      runMission: async (owner, _task, reserve) => {
+        if (reserved && await reserve()) launches.push(owner.id);
+        return undefined;
+      },
+    });
+    await before.tick(6);
+    await before.tick(11);
+    assert.equal(before.calls.length, 2);
+    const checks = before.store.read().checks;
+    assert.equal(checks.length, 2, "the scheduled revisit counts toward the daily request limit");
+    assert.equal(checks[1].next, reserved ? undefined : before.now() + 30 * MINUTE);
+    assert.equal(Boolean(checks[1].action), reserved);
+    assert.deepEqual(before.notices, []);
+    before.service.close();
+    await before.chats.quitAll();
+
+    t.mock.timers.setTime(before.now());
+    const after = await desktop(t, () => doMission(), { runMission: async (owner, _task, reserve) => {
+      if (!await reserve()) return false;
+      launches.push(owner.id);
+      return true;
+    } });
+    await after.tick(29);
+    assert.equal(after.calls.length, 0);
+    await after.tick(1);
+    await after.tick(300);
+    assert.equal(after.calls.length, reserved ? 0 : 1);
+    assert.equal(after.store.read().checks.filter(item => item.action).length, 1);
+    assert.deepEqual(launches, [bot.id]);
+  });
+}
+
+test("two empty PDF polls take priority without retiring an unrelated automatic assignment", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const bot = make("Planner", mission, true);
+  const other = make("Mailroom", DEFAULT_MISSION, true);
+  const rule = await armEventTask(eventDefinition(eventTarget({ source: "file", botId: other.id, folder: other.workspace }), {
+    source: "file", action: "notify", name: "Incoming PDFs", filter: ".pdf",
+  }));
+  const { startScheduler, runJobHere } = await import("../src/scheduler.js");
+  const runs = [], notices = [];
+  let polls = 0;
+  const scheduler = startScheduler({ intervalMs: 3_600_000, onCheck: () => polls++, notify: notice => notices.push(notice),
+    runJob: job => {
+      runs.push(job.id);
+      if (job.id === rule.id) return runJobHere(job.id, { notify: notice => notices.push(notice) });
+      return { outcome: "Finished" };
+    } });
+  t.after(async () => { scheduler.stop(); await scheduler.idle(); });
+  const env = await desktop(t, () => doMission(), { runMission: scheduler.startMission });
+  const advance = async minutes => { t.mock.timers.tick(minutes * MINUTE); await env.tick(minutes); };
+  await advance(6);
+  await advance(31);
+  assert.equal(polls, 2);
+  assert.deepEqual(runs, [rule.id, rule.id]);
+  assert.deepEqual(notices, []);
+  assert.deepEqual(env.notices, []);
+  updateJobs(jobs => jobs.map(row => row.id === rule.id ? { ...row, enabled: false, next_run_at: null } : row));
+  await advance(31);
+  await advance(240);
+  assert.deepEqual(runs, [rule.id, rule.id, bot.id]);
+  assert.equal(env.calls.length, 3);
+  assert.equal(env.store.read().checks.filter(item => item.action).length, 1);
+});
+
+test("a busy scheduler defers an assignment but a failed worker launch spends its reservation", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const bot = make("Planner", mission, true);
+  const other = addJob({ name: "Inventory", schedule: "every 6h", prompt: "Count items." });
+  const { startScheduler } = await import("../src/scheduler.js");
+  const began = Promise.withResolvers(), release = Promise.withResolvers();
+  const runs = [];
+  const scheduler = startScheduler({ intervalMs: 3_600_000, runJob: async job => {
+    runs.push(job.id);
+    if (job.id !== other.id) throw new Error("The worker did not start.");
+    began.resolve();
+    await release.promise;
+    return { outcome: "Finished" };
+  } });
+  t.after(async () => { scheduler.stop(); await scheduler.idle(); });
+  const env = await desktop(t, (_input, count) => count === 1
+    ? later("launch slides", env.now() + 10 * MINUTE) : doMission(), { runMission: scheduler.startMission });
+  await env.tick(6);
+  queueJobRun(other.id);
+  const busy = scheduler.tick();
+  try {
+    await Promise.race([began.promise, busy]);
+    await env.tick(11);
+    assert.deepEqual(runs, [other.id]);
+  } finally { release.resolve(); await busy; }
+  await env.tick(31);
+  await env.tick(300);
+  assert.deepEqual(runs, [other.id, bot.id]);
+  assert.equal(readJobs().find(row => row.id === bot.id).last_status, "Failed to start");
+  assert.equal(env.store.read().checks.at(-1).action, true);
+  assert.equal(env.calls.length, 3);
+});
+
+test("scheduler deferrals respect the rolling request budget and the original assignment deadline", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const bot = make("Planner", mission, true);
+  const env = await desktop(t, (_input, count) => count === 17
+    ? later("launch slides", env.now() + 10 * MINUTE) : doMission(), { runMission: async () => undefined });
+  await env.tick(6);
+  for (let index = 0; index < 16; index++) await env.tick(31);
+  assert.equal(env.calls.length, 16);
+  const checks = env.store.read().checks;
+  assert.equal(withinLimits(checks, checks[0].owner, env.now()), false);
+  assert.equal(actionAvailable(checks, checks[0].owner, env.now()), true);
+  await env.tick((checks[0].at + DAY - env.now()) / MINUTE);
+  assert.equal(env.calls.length, 17);
+  assert.equal(env.store.read().checks.at(-1).next, env.now() + 10 * MINUTE, "the bot can still choose a later time");
+  await env.tick(11);
+  assert.equal(env.calls.length, 17, "only the first request has aged out of the rolling limit");
+  await env.tick(20);
+  assert.equal(env.calls.length, 18);
+  assert.equal(env.store.read().checks.at(-1).observed, Date.parse(bot.created_at));
+  await env.tick(13 * DAY / MINUTE);
+  assert.equal(env.calls.length, 18);
+});
+
 test("an interruption at the final write leaves the message pending for a fresh decision", async t => {
   const actual = outreachStore();
   let interrupted = false;

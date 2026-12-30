@@ -13,6 +13,7 @@ const MAX_REQUESTS = 16;
 const MAX_MESSAGES = 4;
 const MAX_ACTIONS = 2;
 const INTERRUPTED_RETRY = 5 * MINUTE;
+const BUSY_RETRY = 30 * MINUTE;
 const parse = jsonObjectParser("Invalid follow-up history.");
 const stamp = value => typeof value === "string" && /^[\w-]{43}$/.test(value);
 const time = value => Number.isSafeInteger(value) && value >= 0;
@@ -165,6 +166,12 @@ export async function finishOpportunity(store, { entry, attempts }, decision, po
   await store.updateAsync(current => {
     const item = current.checks.findLast(row => row.key === entry.key);
     if (!item || item.at !== entry.at || !item.pending) return;
+    if (decision?.action === "mission") {
+      // The scheduler yielded to other work before reserving this action.
+      // Keep the request in the daily budget without spending a revisit.
+      item.next = entry.at + BUSY_RETRY;
+      return current;
+    }
     if (sending) {
       const digest = fingerprint(decision.message.toLowerCase().replace(/\s+/g, " "));
       if (!current.checks.some(row => row.sent === digest && row.owner === entry.owner)) {
@@ -180,7 +187,7 @@ export async function finishOpportunity(store, { entry, attempts }, decision, po
       item.next = decision.next;
     } else if (!decision && attempts === 1) {
       // A busy model or a transport failure gets one later chance.
-      item.next = entry.at + 30 * MINUTE;
+      item.next = entry.at + BUSY_RETRY;
     }
     return current;
   }, options);
