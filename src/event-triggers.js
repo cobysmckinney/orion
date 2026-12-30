@@ -2,7 +2,7 @@
 // batch under the schedule lock before the first notification or model call.
 // A crashed action may need review, but it must never replay automatically.
 import { randomUUID } from "node:crypto";
-import { addJobAsync, checkJobName, checkJobPrompt, findJob, readJobs, resumeSlot, updateJobsAsync } from "./schedule.js";
+import { addJobAsync, checkJobName, checkJobPrompt, findJob, jobWorkspaceMissing, readJobs, resumeSlot, updateJobsAsync } from "./schedule.js";
 import { sameWatch, headerText, InboxUnavailable } from "./reply-watch.js";
 import { checkEventOptions, eventLabel, isEventTask, mailSource } from "./event-task.js";
 import { BotComputerChanged, eventSnapshot, verifyTarget } from "./event-sources.js";
@@ -200,6 +200,10 @@ export async function checkEventTask(job, deps = {}) {
     if (!sameTrigger(entry, job) || !canRun()) return entry;
     try { verifyTarget(job.event, job.ownerBotId ?? null, jobs, deps); }
     catch (error) { batch.gap = problemFor(job.event.source, error); }
+    // The source can be available while the task's working folder is not.
+    // Leave the cursor and read-only marker intact so a later check can
+    // claim the same matches. A pause would discard them on resume.
+    if (!batch.gap && batch.items.length && job.event.action === "run" && jobWorkspaceMissing(entry, jobs)) return entry;
     // Drop the read-only marker in the same write that claims the batch.
     // A crash after this point can leave an action or notification pending.
     const { event_check, ...claimed } = entry;
@@ -220,6 +224,7 @@ export async function checkEventTask(job, deps = {}) {
     const jobs = readJobs();
     if (!canRun() || !sameTrigger(jobs.find(entry => entry.id === job.id), committed)) throw new Error("Trigger changed. No action was taken.");
     verifyTarget(committed.event, committed.ownerBotId ?? null, jobs, deps);
+    if (jobWorkspaceMissing(committed, jobs)) throw new Error("The task’s working folder is unavailable. No action was taken.");
   }
   const outputs = new Set();
   function observe(tool, result) {

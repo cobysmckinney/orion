@@ -65,10 +65,41 @@ test("an authenticated search refuses automatic redirects and releases an unused
   assert.equal(cancelled, true);
 });
 
-test("web_search applies max_results after filtering even when the provider ignores the count", async (t) => {
-  const results = ["invalid", "https://first.example/", "https://second.example/"].map(url => ({ url, title: "Fixture" }));
-  t.mock.method(globalThis, "fetch", async () => Response.json({ web: { results } }));
-  const result = await webSearchTool({ query: "fixture", max_results: 1 }, { config });
-  assert.equal(result.count, 1);
-  assert.deepEqual(result.results.map(item => item.url), ["https://first.example/"]);
+const first = { url: "https://first.example/", title: "First" };
+const second = { url: "https://second.example/", title: "Second" };
+const duplicate = { ...first, title: "Duplicate" };
+for (const [providerConfig, details] of [
+  [config, { description: "<b>Original</b>", age: "Today" }],
+  [{ SEARCH_PROVIDER: "searxng", SEARCH_URL: "https://search.example/" }, { content: "Original", publishedDate: "Today" }],
+  [{ SEARCH_PROVIDER: "tavily", SEARCH_KEY_PROVIDER: "tavily", SEARCH_API_KEY: "fixture-only" }, { content: "Original", published_date: "Today" }],
+]) {
+  const provider = providerConfig.SEARCH_PROVIDER;
+  for (const [scenario, results, expected] of [
+    ["filters before applying max_results", [{ url: "invalid" }, first, second], [first]],
+    ["ignores a trailing null row", [first, null], [first]],
+    ["keeps the first result for a repeated URL", [{ ...first, ...details }, duplicate, second], [{ ...first, snippet: "Original", date: "Today" }, second]],
+    ["skips malformed rows and normalizes equivalent URLs", [
+      null, { url: ["https://array.example/"] }, { url: "https://bad host/" }, { url: "https://user@private.example/" },
+      { ...first, url: " HTTPS://FIRST.EXAMPLE:443 " }, duplicate, second,
+    ], [first, second]],
+  ]) {
+    test(`web_search ${scenario} for ${provider}`, async (t) => {
+      const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(provider === "brave" ? { web: { results } } : { results }));
+      const result = await webSearchTool({ query: "fixture", max_results: expected.length }, { config: providerConfig });
+      assert.equal(result.error, undefined);
+      assert.equal(result.count, expected.length);
+      assert.deepEqual(result.results, expected.map(item => ({ snippet: "", ...item })));
+      assert.equal(fetch.mock.callCount(), 1);
+    });
+  }
+}
+
+test("web_search counts distinct DuckDuckGo destinations after unwrapping redirect links", async (t) => {
+  const link = (href, title) => `<div class="result"><a class="result__a" href="${href}">${title}</a></div>`;
+  const html = link("invalid", "Broken") + link(first.url, first.title) + link(`//duckduckgo.com/l/?uddg=${encodeURIComponent(first.url)}`, "Duplicate") +
+    link(second.url, second.title) + link("https://third.example/", "Third");
+  t.mock.method(globalThis, "fetch", async () => new Response(html));
+  const result = await webSearchTool({ query: "fixture", max_results: 2 }, { config: {} });
+  assert.equal(result.count, 2);
+  assert.deepEqual(result.results, [first, second].map(item => ({ ...item, snippet: "" })));
 });

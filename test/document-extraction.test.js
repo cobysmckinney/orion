@@ -138,6 +138,46 @@ test('CSV and TSV exports keep descriptive column names through paging and searc
   }
 });
 
+test('CSV and TSV searches include each multiline heading without moving the first data item', () => {
+  for (const [extension, delimiter] of [['csv', ','], ['tsv', '\t']]) {
+    const headings = ['ID', '"Invoice\nnumber"', '"Invoice\nnumber"'].join(delimiter);
+    const path = source('headings.' + extension, headings + '\n' + ['1', 'paid', 'paid'].join(delimiter));
+    const query = 'invoice number';
+    const result = TOOL_REGISTRY.extract_document({ path, query });
+    assert.equal(result.total_matches, 2);
+    assert.equal(result.total_items, 1);
+    assert.deepEqual(result.matches, [2, 3].map(column_index => ({
+      start: 1, location: { row: 1, start_line: 1, end_line: 3, in: 'header', column_index },
+      occurrences: 1, snippet: 'Invoice number',
+    })));
+    const capped = TOOL_REGISTRY.extract_document({ path, query, max_items: 1 });
+    assert.deepEqual(capped.matches, result.matches.slice(0, 1));
+    assert.equal(capped.total_matches, 2);
+    assert.match(capped.note, /first 1 of 2/);
+    const paid = TOOL_REGISTRY.extract_document({ path, query: 'paid' });
+    assert.deepEqual(paid.matches.map(match => match.start), [1, 1]);
+    const page = TOOL_REGISTRY.read_document_excerpt({ handle: paid.handle, start: paid.matches[0].start });
+    assert.deepEqual(page.items, [{ row: 2, start_line: 4, end_line: 4, cells: ['1', 'paid', 'paid'] }]);
+  }
+});
+
+test('a first record is searchable even without a separate header or any data rows', async () => {
+  const path = source('first-record.csv', 'Alex,London\n');
+  const context = { signal: new AbortController().signal };
+  assert.deepEqual((await TOOL_REGISTRY.extract_document({ path }, context)).warnings, []);
+  const only = await TOOL_REGISTRY.extract_document({ path, query: 'alex' }, context);
+  assert.equal(only.total_matches, 1);
+  assert.equal(only.total_items, 0);
+  assert.equal(only.complete, true);
+  assert.doesNotMatch(only.note, /No match/);
+  const page = await TOOL_REGISTRY.read_document_excerpt({ handle: only.handle, start: only.matches[0].start }, context);
+  assert.deepEqual(page.header, ['Alex', 'London']);
+  assert.deepEqual(page.items, []);
+  writeFileSync(path, 'Alex,London\nJordan,London\n');
+  const both = await TOOL_REGISTRY.extract_document({ path, query: 'london' }, context);
+  assert.deepEqual(both.matches.map(match => [match.location.row, match.start]), [[1, 1], [2, 1]]);
+});
+
 test('wide header cannot bypass bounded tool output', () => {
   const result = TOOL_REGISTRY.extract_document({ path: source('wide.csv', `${'h'.repeat(8_000)},${'z'.repeat(8_000)}\n1,2`) });
   assert(result.error || JSON.stringify(result).length <= 12_500);

@@ -1,5 +1,6 @@
 import { MAX_TOOL_RESULT_CHARS } from "./constants.js";
 import { appendTail } from "./desktop/step-progress.js";
+import { nextLineBreak } from "./core/text-lines.js";
 
 // What a failed call did, in the words dispatch, recovery, the context
 // summary and the task record read (src/task-evidence.js). Build such a
@@ -11,9 +12,55 @@ import { appendTail } from "./desktop/step-progress.js";
 export const notExecuted = (error, details = {}) => ({ error, ...details, not_executed: true });
 export const outcomeUnknown = (error, details = {}) => ({ error, ...details, outcome_unknown: true });
 
-// A tool result counts as failed when it carries an error or a non-zero exit code.
-export function isToolFailure(result) {
-  return Boolean(result?.error || (typeof result?.exit_code === "number" && result.exit_code !== 0));
+// A partial report may only lack a citation. Judge the worker's changes
+// from the host receipts, ignoring attempts it successfully redid.
+export function unsettledChange(change) {
+  return change?.retried !== true && change?.state !== "verified" && change?.state !== "submitted";
+}
+
+// A completed read can report that a condition was not met. Only the
+// feature that owns a wait knows which calls can return such a receipt.
+const waits = new Map();
+export function declareToolWaits(entries = {}) {
+  for (const [name, check] of Object.entries(entries)) waits.set(name, check);
+}
+
+// One interpretation of a receipt for the task record, dispatch and UI.
+// A submitted action may still need verification. An error by itself says
+// less than an explicit account of whether the action ran.
+export function toolResultState(result, tool) {
+  if (result?.not_executed || result?.denied) return "not_executed";
+  if (result?.outcome_unknown || result?.cancelled || result?.timeout || result?.interrupted || result?.result_omitted) return "outcome_unknown";
+  const failed = result?.error || result?.ok === false || (typeof result?.exit_code === "number" && result.exit_code !== 0);
+  if (!failed && result?.ok === true && typeof result.satisfied === "boolean") {
+    const wait = waits.get(tool?.name)?.(tool?.args, result);
+    if (wait === "unmet" || wait === "waiting") return wait;
+  }
+  if (result?.timed_out) return "outcome_unknown";
+  if (result?.action === "agent_report") {
+    const changes = Array.isArray(result.changes) ? result.changes.filter(unsettledChange) : [];
+    if ((Number.isInteger(result.blocked_retries) && result.blocked_retries > 0) ||
+        changes.some(change => change?.state === "outcome_unknown")) return "outcome_unknown";
+    if (changes.length || ["failed", "stopped", "blocked"].includes(result.status)) return "failed";
+  }
+  return failed ? "failed" : "submitted";
+}
+
+export function failedToolState(state) {
+  return state !== "submitted" && state !== "unmet" && state !== "waiting";
+}
+
+export function isToolFailure(result, tool) {
+  return failedToolState(toolResultState(result, tool));
+}
+
+// What to say about a failure that carries no error text. Empty when its
+// exit code already says it.
+export function failureStateText(result) {
+  const state = toolResultState(result);
+  if (state === "not_executed") return "not executed";
+  if (state === "outcome_unknown") return "outcome unknown";
+  return result?.exit_code ? "" : "failed";
 }
 
 // Never slice serialized JSON or alter revisions, paths, exit status or errors.
@@ -28,13 +75,15 @@ export function isToolFailure(result) {
 //   items       a list with start (extract_document, list_files)
 // A tool that returns pages in one of these forms needs no code here.
 function shortenLinePage(result, field, length) {
-  let content = result[field].slice(0, length);
-  const lastNewline = content.lastIndexOf("\n");
-  if (lastNewline >= 0) content = content.slice(0, lastNewline + 1);
-  // Avoid exposing half a CRLF terminator in a single overlong line.
-  else if (content.endsWith("\r")) content = content.slice(0, -1);
-  const completeLines = (content.match(/\n/g) || []).length;
-  result[field] = content;
+  const text = result[field];
+  let end = 0, completeLines = 0;
+  for (let next; (next = nextLineBreak(text, end, length)) !== -1;) {
+    end = next;
+    completeLines++;
+  }
+  // A prefix of one overlong line must not expose half a CRLF.
+  if (!end) end = text[length - 1] === "\r" && text[length] === "\n" ? length - 1 : length;
+  result[field] = text.slice(0, end);
   result.returned_lines = completeLines;
   if (completeLines) result.next_start = result.start_line + completeLines;
   else delete result.next_start;
@@ -239,7 +288,7 @@ function fitDetail(text, limit, tail = false) {
 }
 
 function failedHostLine(row) {
-  const status = row.outcome_unknown ? "outcome unknown" : row.timed_out ? "timed out" : row.cancelled ? "cancelled"
+  const status = row.not_executed ? "not executed" : row.outcome_unknown ? "outcome unknown" : row.timed_out ? "timed out" : row.cancelled ? "cancelled"
     : row.exit_code ? `exit ${row.exit_code}` : "failed";
   const message = fitDetail(String(row.error ?? "").trim().replace(/\s+/g, " "), 300);
   const output = row.stderr_tail || row.output_tail || row.output_head || "";
@@ -249,17 +298,19 @@ function failedHostLine(row) {
 
 // Shared by expanded steps and the error that stays in terminal scrollback.
 // Reserve the receipt and failed hosts before sharing space between streams.
-// Other kinds of failure keep their own detail and terminal wording.
+// Other kinds of failure keep their own detail and terminal wording. So does
+// a subagent's report, even when a long one was saved to a file.
 export function commandFailureDetail(result, limit = MAX_TOOL_DETAIL_CHARS) {
+  if (result.action === "agent_report") return null;
   const hosts = Array.isArray(result.results)
-    ? result.results.filter(row => row?.host && (row.ok === false || isToolFailure(row) || row.outcome_unknown)) : [];
+    ? result.results.filter(row => row?.host && isToolFailure(row)) : [];
   const streams = ["stdout", "stderr"].filter(name => typeof result[name] === "string" && result[name].trim());
   const exit = typeof result.exit_code === "number" ? `Exit ${result.exit_code}` : "";
   const saved = result.full_output_path
     ? `Saved output${result.full_output_truncated ? " (incomplete)" : ""} — ${result.full_output_path}`
     : result.full_output_error ? `Could not save output — ${result.full_output_error}` : "";
   if (!hosts.length && !streams.length && !exit && !saved) return null;
-  const title = [exit, result.error].filter(Boolean).join(" · ");
+  const title = [exit, result.error || result.error_summary || failureStateText(result)].filter(Boolean).join(" · ");
   const lines = [fitDetail(title, Math.floor(limit / 3)), fitDetail(saved, Math.floor(limit / 2), true)];
   for (const row of hosts) lines.push(failedHostLine(row));
   let text = lines.filter(Boolean).join("\n");
@@ -293,10 +344,6 @@ function resultDetailText(result) {
 }
 
 export function toolResultDetail(result, limit = MAX_TOOL_DETAIL_CHARS) {
-  if (isToolFailure(result)) {
-    const detail = commandFailureDetail(result, limit);
-    if (detail !== null) return detail;
-  }
   const text = resultDetailText(result);
   return text.length > limit ? `${text.slice(0, limit)}\n… (${(text.length - limit).toLocaleString("en-US")} more characters)` : text;
 }

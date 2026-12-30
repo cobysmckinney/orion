@@ -387,6 +387,19 @@ function decodePayload(text) {
   try { return JSON.parse(Buffer.from(text, "base64").toString("utf8")); } catch { return null; }
 }
 
+// A marker ends the stream, but only a command exit code confirms completion.
+// The host itself can report an error after the command has already made
+// changes. An acknowledged Stop can come with or without an exit code, but
+// contradicts itself when Gizmo never asked for one.
+function decodeCommandReply(payload, stopRequested) {
+  const reply = decodePayload(payload);
+  if (reply?.error) return typeof reply.error === "string" ? { error: reply.error } : null;
+  if (reply?.stopped !== undefined && typeof reply.stopped !== "boolean") return null;
+  if (reply?.stopped && !stopRequested) return null;
+  if (reply?.stopped && reply.exit_code === null) return reply;
+  return Number.isSafeInteger(reply?.exit_code) ? reply : null;
+}
+
 // Splits one output stream of the host into per-request text. Text that
 // arrives while no request is waiting (late output from background
 // processes) is dropped and counted: the next result says that it arrived.
@@ -908,6 +921,7 @@ export class PowerShellSession {
       const live = liveShellOutput(onOutput);
       const startedAt = Date.now();
       let reply = null;
+      let sent = false;
       let stdoutDone = false;
       let stderrDone = false;
       let stopReason = null;
@@ -944,23 +958,24 @@ export class PowerShellSession {
           shell: this.#options.label,
           session: "persistent",
           cwd: reply?.cwd ?? this.#cwd,
-          exit_code: Number.isInteger(reply?.exit_code) ? reply.exit_code : null,
+          exit_code: reply?.exit_code ?? null,
           stdout: "",
           stderr: "",
           duration_ms: Date.now() - startedAt,
         };
         capture.applyTo(result, { header: fullOutputHeader(result) });
         const notes = [];
-        if (stopReason) {
+        if (!sent) {
+          result.not_executed = true;
+          result.error = "The PowerShell session ended before the command could be sent. Nothing ran.";
+        } else if (stopReason) {
           reportStop(result, reply, stopReason, timeoutMs, endingSession);
         } else if (lost) {
-          result.outcome_unknown = true;
           result.error = "The PowerShell session was lost during this command. Its outcome is unknown.";
-        } else if (!reply) {
-          result.error = "The PowerShell session did not report a result for this command.";
-        } else if (reply.error) {
-          result.error = String(reply.error);
+        } else if (result.exit_code === null) {
+          result.error = reply?.error ?? "The PowerShell session did not report a valid exit code. The command's outcome is unknown.";
         }
+        if (sent && result.exit_code === null) result.outcome_unknown = true;
         if (idleChars) {
           result.background_output = true;
           notes.push(backgroundOutputNote(idleChars));
@@ -1009,19 +1024,18 @@ export class PowerShellSession {
       host.stdout.expect({
         id,
         onText: (text) => { capture.append("stdout", text); live("stdout", text); },
-        onMarker: (payload) => { reply = decodePayload(payload); stdoutDone = true; checkDone(); },
+        onMarker: (payload) => { reply = decodeCommandReply(payload, stopReason !== null); stdoutDone = true; checkDone(); },
       });
       host.stderr.expect({
         id,
         onText: (text) => { capture.append("stderr", text); live("stderr", text); },
         onMarker: () => { stderrDone = true; checkDone(); },
       });
-      host.onExit = () => { if (this.#host === host) this.#host = null; finish(endingSession || !stdoutDone); };
+      host.onExit = () => { if (this.#host === host) this.#host = null; finish(endingSession || !reply); };
       signal?.addEventListener("abort", onAbort, { once: true });
       timer = setTimeout(() => requestStop("timed_out"), timeoutMs);
-      if (!this.#send(host, { op: "run", id, script: buildSessionScript(command, cwd) })) {
-        abandon();
-      }
+      sent = this.#send(host, { op: "run", id, script: buildSessionScript(command, cwd) });
+      if (!sent) abandon();
     });
   }
 

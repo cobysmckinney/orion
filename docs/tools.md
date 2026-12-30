@@ -8,11 +8,15 @@ Gizmo loads the browser, bots, connected apps, Microsoft Graph and Windows admin
 
 ### read_file(path, start_line, max_lines)
 
-Reads and pages local text. Returns the SHA-256 revision of the complete raw file and its line endings (LF, CRLF, mixed, none), even on paged reads. Content keeps its original line terminators. While lines remain, `next_start` is the `start_line` of the next page. UTF-16 and windows-1252 files are read as text; a PDF or Office file gets a pointer to `extract_document`.
+Reads and pages local text. Returns the SHA-256 revision of the complete raw file and its line endings (LF, CRLF, CR, mixed, none), even on paged reads. Content keeps its original line terminators. While lines remain, `next_start` is the `start_line` of the next page. UTF-16 and windows-1252 files are read as text. A PDF or Office file gets a pointer to `extract_document`.
+
+You can stop a read while Gizmo prepares the first page. Later pages can reuse the line index while the file’s identity, size and timestamps stay the same. If the revision changes between pages, start again to read a consistent copy.
 
 ### list_files(path, sort, start, max_items)
 
 Lists a folder: each entry's name, type (file, dir, link, other), `size_bytes` for files and modified time. `sort` is name (default), modified (newest first) or size (largest first). At most `max_items` entries are returned (200 by default, 500 at most); while more remain, `next_start` is the start of the next page.
+
+When sorting by size or modification time, later pages can reuse the same listing for up to 30 seconds. Keep the same sort and pass `next_start` as `start` to continue. Request the first page again to see fresh sizes and dates.
 
 Results of the file tools name their file as `path`, always absolute. Every paged result (`read_file`, `list_files`, `extract_document`, `read_document_excerpt`, `web_fetch`) carries `next_start` while more remains: pass it back as that tool's `start`.
 
@@ -94,11 +98,15 @@ To find a phrase in one call, give `query` (up to 200 characters). Matching igno
 
 Without a query, each page holds up to about 40,000 characters of items before the model’s result limit is applied. `max_items` can cap the number of items. Follow `next_start` when more follows. An item too large to send in one piece comes as slices of its JSON text (`item_json`). Pass `next_offset` as `offset` along with `next_start` as `start` to continue inside it. A spreadsheet comes one row per item, `{sheet, row, cells}` with cells by column letter and formulas as `{formula, cached_value}`. The method and warnings are on the first page only.
 
+Excel extraction includes hidden values. For a visible total, skip rows marked `hidden` or `sheet_hidden` and any cells whose column letters appear in the row’s `hidden_columns`. Search results keep the row and sheet flags and mark hits in hidden columns with `column_hidden`.
+
 PDF pages without extractable text may be blank or scanned. Gizmo reports their page numbers and does not run OCR. Graphics and unsupported Office structures can leave a document partially read or prevent extraction. The PDF worker limits its V8 heap and time. Total process memory is outside that limit. PDF reads check for cancellation between chunks. Other file reads and ZIP inflation cannot be interrupted.
 
 ### batch_begin, batch_interpret, batch_read, batch_report
 
 Exact accounting of CSV rows by ID (up to 100 rows, 20 per page); source and method revisions are rechecked. Counts keep proposed apart from applied and verified. A `batch_link` ties one `edit_file` (its exact file destination), browser or `graph_request` call to a proposed row under normal approval, receipt and read-back; uncertain writes are not retried. `batch_export` writes the results as a CSV file. This is not a graphical batch.
+
+The results CSV starts with the source ID column, followed by `decision`, `label` and `effect`. If the ID column has one of those exact names, only the matching result header changes to `result_decision`, `result_label` or `result_effect`. You can reuse the original `id_column` when starting a batch from that export.
 
 ## Artifacts
 
@@ -170,9 +178,9 @@ gizmo: tool_name({"arg": "val"})
 
 Gizmo also accepts `orion:`, `wingman:`, `edith:` and `tool:` from earlier conversations. It parses the directive, runs the tool locally and returns the result as a user-role host-result message. The endpoint only has to pass the text through; it does not need to support function declarations. A reply may open with a short note and must end with its directives, one per line: read-only ones run together, state-changing ones run in the order written. The note streams to the conversation; the directives are hidden. Fenced or inline-code directives, empty `()` arguments and pretty-printed JSON are accepted. A directive in any other position is rejected with a correction the model retries within the same turn; nothing runs. The request explains that Gizmo, on your computer, performs each operation, with a worked example, and repeats a short reminder at the end of every request. If the model still declines because it runs in the cloud before any operation has run, Gizmo explains once more within the same turn and lets it answer again.
 
-**Native mode** uses the API's tool_calls and role=tool results, which the provider or proxy must support. Calls run one after another in the order returned, with a matching result for every accepted call even on cancellation. A call with invalid JSON or arguments that break the schema gets an error result the model can correct.
+**Native mode** uses the API's tool_calls and role=tool results, which the provider or proxy must support. Independent reads can run together. Results stay in call order, with a matching result for every accepted call even on cancellation. A call with invalid JSON or arguments that break the schema gets an error result the model can correct.
 
-In both modes, when a state-changing operation fails (or is denied), the rest of that reply's operations are not run and are reported as not executed, since they were planned on the assumption it succeeded. Host-only effect metadata is removed from all tool definitions sent to the provider.
+In both modes, a failed, denied or uncertain operation stops later changes in the same reply. Independent reads can still run after a failed read. A browser wait can finish with its condition still unmet. This also stops later changes, and Gizmo can keep waiting for a download in progress. After a failed or uncertain change, Gizmo skips the rest of the reply's operations and reports each one as not executed. A helper's unresolved changes count too. A missing citation alone does not stop the sequence. Gizmo removes host-only effect metadata from tool definitions before sending them to the provider.
 
 ## Custom tools
 

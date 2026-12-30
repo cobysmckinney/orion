@@ -148,3 +148,41 @@ test("a failed host with no error text keeps its own stderr or output tail", () 
   assert.match(detail, /app2.*Database offline/);
   assert.match(detail, /Disk is full/);
 });
+
+test("failure evidence names an unknown or unstarted outcome when no error text does", () => {
+  const shell = { name: "run_shell", args: {} };
+  const unknown = toolStepDetail(shell, { exit_code: 0, stdout: "copied 3 files", outcome_unknown: true });
+  assert.match(unknown, /^Exit 0 · outcome unknown/);
+  assert.match(unknown, /copied 3 files/);
+  assert.match(toolStepDetail(shell, { exit_code: null, stdout: "", full_output_path: "/fixture/log.txt", not_executed: true }),
+    /^not executed\nSaved output — \/fixture\/log\.txt$/);
+  assert.match(toolStepDetail(shell, { exit_code: 3, stderr: "disk full" }), /^Exit 3\n\nstderr\ndisk full$/);
+
+  const remote = toolStepDetail({ name: "run_remote", args: {} }, {
+    outcome_unknown: true, error_summary: "The outcome is unknown on one or more hosts.",
+    results: [
+      { host: "web01", ok: true, exit_code: 0, output_head: "done" },
+      { host: "web02", outcome_unknown: true, error: "SSH ended without an exit code." },
+      { host: "web03", ok: false, not_executed: true, cancelled: true, error: "Not started." },
+    ],
+  });
+  assert.match(remote, /^The outcome is unknown on one or more hosts\./);
+  assert.match(remote, /web02 · outcome unknown · SSH ended/);
+  assert.match(remote, /web03 · not executed · Not started/);
+  assert.doesNotMatch(remote, /web01/);
+});
+
+test("an unsettled subagent report keeps its own detail, even when saved to a file", () => {
+  const report = { action: "agent_report", status: "stopped", summary: "Two of five folders were checked.", full_output_path: "/fixture/report.txt" };
+  const tool = { name: "delegate_task", args: {} };
+  assert.equal(toolStepSummary(tool, report), "stopped · Two of five folders were checked.");
+  assert.match(toolStepDetail(tool, report), /Two of five folders were checked/);
+});
+
+test("a command that failed after a late Stop shows both the receipt and its failure", () => {
+  const receipt = "The shell did not acknowledge Stop. The command completed with exit code 9.";
+  const detail = toolStepDetail({ name: "run_shell", args: {} }, {
+    exit_code: 9, stdout: "", stderr: "disk full", stop_requested: "cancel", stop_acknowledged: false, warnings: [receipt],
+  });
+  assert.equal(detail, `${receipt}\n\nExit 9\n\nstderr\ndisk full`);
+});

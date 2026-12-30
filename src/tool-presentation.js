@@ -18,7 +18,7 @@
 // Everything is plain text, never HTML: the renderer inserts it as text. A
 // presentation never sees more than the result the user's step already
 // holds, and none of this reaches diagnostics.
-import { isToolFailure, toolResultDetail, MAX_TOOL_DETAIL_CHARS } from "./tool-results.js";
+import { commandFailureDetail, failureStateText, isToolFailure, toolResultDetail, toolResultState, MAX_TOOL_DETAIL_CHARS } from "./tool-results.js";
 import { oneLine } from "./plain-text.js";
 
 const presentations = new Map();
@@ -166,11 +166,15 @@ export function toolStepLabel(tool) {
 
 function genericSummary(result, failed) {
   if (result?.action === "agent_report") {
-    const detail = firstLine(result.summary) || firstLine(result.gaps?.[0]);
+    const detail = failed && result.status === "partial"
+      ? (toolResultState(result) === "outcome_unknown" ? "outcome unknown" : "change failed or did not run")
+      : firstLine(result.summary) || firstLine(result.gaps?.[0]);
     return detail ? `${result.status} · ${detail}` : String(result.status ?? "done");
   }
   if (failed) {
     if (result?.error) return firstLine(result.error);
+    const state = failureStateText(result);
+    if (state) return state;
     return `exit ${result?.exit_code} · ${firstLine(result?.stderr) || firstLine(result?.stdout) || "command failed"}`;
   }
   if (typeof result?.exit_code === "number") return firstLine(result.stdout) || "exit 0";
@@ -187,7 +191,7 @@ function genericSummary(result, failed) {
 
 // One line for a step row. Failures lead with the error or stderr, since
 // that is what explains them.
-export function toolStepSummary(tool, result, failed = false) {
+export function toolStepSummary(tool, result, failed = isToolFailure(result, tool)) {
   if (!failed && result && typeof result === "object" && result.action !== "agent_report") {
     const entry = presentationOf(String(tool?.name ?? ""));
     try {
@@ -198,20 +202,28 @@ export function toolStepSummary(tool, result, failed = false) {
   return genericSummary(result, failed);
 }
 
-// The step's expanded detail, capped like toolResultDetail.
-export function toolStepDetail(tool, result, limit = MAX_TOOL_DETAIL_CHARS) {
-  if (result && typeof result === "object" && !isToolFailure(result)) {
+function stepDetailText(tool, result, limit) {
+  if (isToolFailure(result, tool)) {
+    const evidence = commandFailureDetail(result, limit);
+    if (evidence !== null) return evidence;
+  }
+  if (result && typeof result === "object" && !result.error) {
     const entry = presentationOf(String(tool?.name ?? ""));
     try {
       const text = typeof entry?.detail === "function" ? String(entry.detail(result, tool?.args ?? {}) ?? "") : "";
       if (text) return text.length > limit ? `${text.slice(0, limit)}\n… (${(text.length - limit).toLocaleString("en-US")} more characters)` : text;
     } catch { /* falls back to the generic detail */ }
   }
-  // A completed command can carry a late Stop receipt, even at exit zero.
+  return toolResultDetail(result, limit);
+}
+
+// The step's expanded detail, capped like toolResultDetail.
+export function toolStepDetail(tool, result, limit = MAX_TOOL_DETAIL_CHARS) {
+  // A completed command can carry a late Stop receipt, whatever its exit code.
   const receipt = result?.stop_requested && result.warnings?.[0];
   if (typeof receipt === "string") {
     const remaining = limit - receipt.length - 2;
-    return remaining > 0 ? `${receipt}\n\n${toolResultDetail(result, remaining)}` : receipt.slice(0, limit);
+    return remaining > 0 ? `${receipt}\n\n${stepDetailText(tool, result, remaining)}` : receipt.slice(0, limit);
   }
-  return toolResultDetail(result, limit);
+  return stepDetailText(tool, result, limit);
 }
