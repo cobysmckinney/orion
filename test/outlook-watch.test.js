@@ -34,6 +34,7 @@ function mailbox() {
   const start = Date.now();
   const account = { username: 'me@example.org', tenant: 'test', cloud: 'Global', signed_in_at: new Date(start).toISOString() };
   const box = { start, now: start, account, reads: [], alerts: [], messages: [mail('old', start - minute)], persistent: true };
+  box.profile = { mail: 'alias@example.org', userPrincipalName: account.username };
   const connection = { session: {
     status: () => ({ signedIn: !!box.account, account: box.account, persistent: box.persistent }),
     accessToken: async ({ expectedAccount }) => {
@@ -44,8 +45,8 @@ function mailbox() {
   const fetch = async (url, options) => {
     const { pathname, searchParams } = new URL(url);
     box.reads.push({ pathname, searchParams, options });
+    if (pathname.endsWith('/me')) return Response.json(box.profile);
     if (box.fail) return Response.json({ error: { message: 'Mailbox unavailable' } }, { status: box.fail });
-    if (pathname.endsWith('/me')) return Response.json({ mail: 'alias@example.org', userPrincipalName: account.username });
     if (pathname.endsWith('/sentitems')) return Response.json({ id: 'sent' });
     if (box.page) return Response.json(box.page(searchParams));
     const page = searchParams.get('$skiptoken');
@@ -146,14 +147,96 @@ test('Outlook stops on a repeated page and never follows an unrelated continuati
   }
 });
 
-test('a malformed Outlook continuation cannot turn a partial check into a no-reply report', async () => {
+test('an unusable Outlook continuation cannot turn a partial check into a no-reply report', async t => {
+  const longLink = 'https://graph.microsoft.com/v1.0/me/messages?$skiptoken=private-continuation'.padEnd(4001, 'a');
+  for (const link of [{ invalid: true }, longLink]) {
+    const box = mailbox();
+    const job = await box.create({ mode: 'deadline' });
+    const send = t.mock.method(box.deps, 'send');
+    box.page = () => ({ value: box.messages, '@odata.nextLink': link });
+    const result = await box.check(job.id, 62);
+    assert.equal(result.outcome, 'Partial');
+    assert.doesNotMatch(result.reply, /No incoming|reply arrived|private-continuation/);
+    assert.equal(send.mock.callCount(), 1, 'the watch never tries to reuse the bad link');
+    assert.equal(findJob(job.id).outlook.checked, box.start);
+    assert.equal(findJob(job.id).outlook.closed, 'Check failed');
+  }
+});
+
+function messagePages(...pages) {
+  return query => {
+    const index = Number(query.get('$skiptoken'));
+    const next = 'https://graph.microsoft.com/v1.0/me/messages?$skiptoken=' + (index + 1);
+    return { value: pages[index], ...(index + 1 < pages.length && { '@odata.nextLink': next }) };
+  };
+}
+
+test('a duplicate ID across Outlook pages or a far-future timestamp cannot seed a watch', async () => {
   const box = mailbox();
-  const job = await box.create({ mode: 'deadline' });
-  box.page = () => ({ value: box.messages, '@odata.nextLink': { invalid: true } });
-  const result = await box.check(job.id, 62);
-  assert.equal(result.outcome, 'Partial');
-  assert.doesNotMatch(result.reply, /No incoming|reply arrived/);
+  const { rows } = await box.picker.threads();
+  const save = () => box.picker.watch(rows[0].choice, null, 'reply', 5, box.start + 60 * minute);
+  box.page = messagePages(box.messages, box.messages);
+  await assert.rejects(save(), /whole Outlook thread/);
+  box.page = messagePages([...box.messages, mail('future', box.now + 90_001)]);
+  await assert.rejects(save(), /whole Outlook thread/);
+  assert.deepEqual(readJobs(), []);
+});
+
+test('a watch saved with an earlier duplicate Outlook baseline cannot claim a result', async () => {
+  const box = mailbox();
+  const job = await box.create();
+  const reads = box.reads.length;
+  updateJobs(jobs => jobs.map(entry => ({ ...entry, outlook: { ...entry.outlook,
+    baseline: [...entry.outlook.baseline, ...entry.outlook.baseline] } })));
+  assert.equal((await box.check(job.id, 62)).outcome, 'Partial');
+  assert.equal(box.reads.length, reads);
   assert.equal(findJob(job.id).outlook.closed, 'Check failed');
+});
+
+for (const issue of ['missing baseline', 'missing baseline with reply', 'duplicate across pages', 'future receipt']) {
+  test('an inconsistent Outlook thread pauses before expiry and fails at the deadline · ' + issue, async () => {
+    const box = mailbox();
+    box.messages.push(mail('second', box.start - 1));
+    const job = await box.create({ mode: 'both' });
+    const [first, second] = box.messages;
+    for (const elapsed of [5, 62]) {
+      if (issue === 'missing baseline') box.page = messagePages([first]);
+      if (issue === 'missing baseline with reply') box.page = messagePages([first, mail('new', box.start + 1)]);
+      if (issue === 'duplicate across pages') box.page = messagePages([first], [first], [second]);
+      if (issue === 'future receipt') box.page = messagePages([first, second, mail('future', box.start + (elapsed + 35) * minute)]);
+      const result = await box.check(job.id, elapsed);
+      assert.equal(result.outcome, 'Partial');
+      assert.doesNotMatch(result.reply, /No incoming|reply arrived|https:/);
+      const saved = findJob(job.id);
+      assert.equal(saved.enabled, false);
+      assert.equal(saved.next_run_at, null);
+      assert.equal(saved.outlook.checked, job.outlook.checked);
+      assert.deepEqual(saved.outlook.baseline, job.outlook.baseline);
+      assert.equal(saved.outlook.closed, elapsed === 5 ? null : 'Check failed');
+      if (elapsed === 5) setJobEnabled(job.id, true, undefined, box.now);
+    }
+  });
+}
+
+test('Outlook accepts reordered pages and small clock differences without moving the deadline', async () => {
+  const box = mailbox();
+  box.messages.push(mail('second', box.start + 90_000));
+  const job = await box.create({ mode: 'both' });
+  const [first, second] = box.messages;
+  box.page = messagePages([second], [first]);
+  assert.equal((await box.check(job.id, 5)).quiet, true);
+  assert.equal(findJob(job.id).outlook.checked, box.now);
+  box.page = messagePages([second], [first, mail('too-late', job.outlook.deadline + 1)]);
+  assert.match((await box.check(job.id, 62)).reply, /No incoming reply/);
+  assert.equal(findJob(job.id).outlook.closed, 'Deadline reached');
+});
+
+test('an Outlook reply up to 90 seconds ahead of the poll can still match before the deadline', async () => {
+  const box = mailbox();
+  const job = await box.create();
+  box.messages.push(mail('reply', box.start + 5 * minute + 90_000));
+  assert.match((await box.check(job.id, 5)).reply, /reply arrived/);
+  assert.equal(findJob(job.id).outlook.closed, 'Reply received');
 });
 
 test('ten unchanged checks make no reports, a new incoming reply alerts once across restarts', async () => {
@@ -462,6 +545,7 @@ test('an Outlook brief link can highlight only a unique matching conversation fr
 test('an Outlook trigger binds the saved account and checks only fresh Inbox headers, once per matching ID', async () => {
   const { armEventTask, eventDefinition } = await import('../src/event-triggers.js');
   const { eventTarget } = await import('../src/event-sources.js');
+  const { messageStamp } = await import('../src/reply-watch.js');
   const { runJobHere } = await import('../src/scheduler.js');
   const box = mailbox();
   const target = eventTarget({ source: 'outlook' }, box.deps);
@@ -472,17 +556,28 @@ test('an Outlook trigger binds the saved account and checks only fresh Inbox hea
   const run = () => runJobHere(job.id, { eventSources: box.deps, notify: notice => box.alerts.push(notice) });
   box.now += minute;
   box.messages.push(mail('my-draft', box.now, { isDraft: true }), mail('other', box.now, { subject: 'other' }),
-    mail('my-mail', box.now, { sender: email(box.account.username) }), mail('new-arrival', box.now));
+    mail('my-mail', box.now, { sender: email(box.account.username) }),
+    mail('my-alias', box.now, { sender: email(' ALIAS@example.org ') }),
+    mail('missing-from', box.now, { from: undefined, sender: email(fields.sender) }),
+    mail('other-from', box.now, { from: email('someone@example.org'), sender: email(fields.sender) }),
+    mail('new-arrival', box.now, { from: email('OTHER@example.org'), sender: email('delegate@example.org') }));
   const result = await run();
   assert.match(result.reply, /other@example.org.*O'Brien contract/);
   assert.equal(result.notice.message, 'A new Outlook message matched.');
+  assert.deepEqual(findJob(job.id).event.seen, [messageStamp('existing'), messageStamp('new-arrival')]);
+  assert.equal(findJob(job.id).enabled, true);
   assert.equal((await run()).quiet, true);
   assert.equal(box.alerts.length, 1);
   assert.doesNotMatch(JSON.stringify(box.alerts), /new-arrival|@|O'Brien|test-token/);
-  assert.doesNotMatch(readFileSync(SCHEDULE_PATH, 'utf8'), /new-arrival|test-token|private-conversation-id/);
+  assert.doesNotMatch(readFileSync(SCHEDULE_PATH, 'utf8'), /new-arrival|test-token|private-conversation-id|alias@example/);
+  assert.equal(box.reads.filter(read => read.pathname === '/v1.0/me').length, 3);
   for (const { pathname, searchParams, options } of box.reads) {
-    assert.equal(pathname, '/v1.0/me/mailFolders/inbox/messages');
     assert.equal(options.method, 'GET');
+    if (pathname === '/v1.0/me') {
+      assert.equal(searchParams.get('$select'), 'mail,userPrincipalName');
+      continue;
+    }
+    assert.equal(pathname, '/v1.0/me/mailFolders/inbox/messages');
     assert.match(searchParams.get('$filter'), /^receivedDateTime ge \d{4}-/);
     assert.doesNotMatch(searchParams.get('$select'), /body|attachment/i);
     assert.match(JSON.stringify(options.headers), /ImmutableId/);
@@ -492,6 +587,31 @@ test('an Outlook trigger binds the saved account and checks only fresh Inbox hea
   assert.equal((await run()).outcome, 'Partial');
   assert.equal(findJob(job.id).enabled, false);
   assert.equal(box.reads.length, calls);
+});
+
+test('an Outlook trigger excludes all current self addresses even without a From filter and needs a valid profile', async () => {
+  const { armEventTask, checkEventTask, eventDefinition } = await import('../src/event-triggers.js');
+  const { eventTarget } = await import('../src/event-sources.js');
+  const box = mailbox();
+  const job = await armEventTask(eventDefinition(eventTarget({ source: 'outlook' }, box.deps),
+    { source: 'outlook', action: 'notify', name: 'Inbox' }), box.deps);
+  box.now += minute;
+  box.profile = { mail: ' New-Alias@example.org ', userPrincipalName: 'principal@example.org' };
+  box.messages.push(mail('self', box.now, { from: email(box.account.username) }),
+    mail('own-mail', box.now, { from: email('new-alias@example.org') }),
+    mail('own-upn', box.now, { sender: email('PRINCIPAL@example.org') }),
+    mail('absent', box.now, { from: null }));
+  assert.equal((await checkEventTask(job, box.deps)).quiet, true);
+  const saved = findJob(job.id);
+  assert.deepEqual(saved.event.seen, []);
+  assert.equal(saved.event.checked, box.now);
+  box.now += minute;
+  box.profile = { mail: null };
+  box.messages.push(mail('unverified', box.now));
+  assert.equal((await checkEventTask(saved, box.deps)).outcome, 'Partial');
+  assert.equal(findJob(job.id).enabled, false);
+  assert.equal(findJob(job.id).event.checked, saved.event.checked);
+  assert.equal(box.reads.at(-1).pathname, '/v1.0/me');
 });
 
 test('an incomplete Outlook event window cannot start a task, leak data or advance the cursor', async () => {
@@ -528,7 +648,9 @@ test('temporary Outlook failure retries the same window while access denial paus
   box.now += 5 * minute;
   box.fail = null;
   assert.match((await run()).reply, /other@example.org/);
-  assert.equal(box.reads.at(-1).searchParams.get('$filter'), box.reads.at(-2).searchParams.get('$filter'));
+  const inboxReads = box.reads.filter(read => read.pathname.endsWith('/inbox/messages'));
+  assert.equal(inboxReads.length, 3);
+  assert.equal(inboxReads.at(-1).searchParams.get('$filter'), inboxReads.at(-2).searchParams.get('$filter'));
   assert.equal((await run()).quiet, true);
   box.fail = 403;
   assert.equal((await run()).outcome, 'Partial');

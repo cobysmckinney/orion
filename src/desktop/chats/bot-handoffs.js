@@ -1,7 +1,7 @@
 // A source is the last completed reply in one open chat. An idle chat
 // never needs to be opened, searched or started to offer a handoff.
 import { MAIN_BOT_IDENTITY, MAX_INVITES } from "../../bot-mentions.js";
-import { directContribution } from "../../bot-handoff.js";
+import { directContribution, retryMembers } from "../../bot-handoff.js";
 import { replyProse } from "../../agent/history-view.js";
 import { isRealUserMessage } from "../../context.js";
 
@@ -16,9 +16,9 @@ export function handoffSummary(chat) {
   const handoff = available(chat);
   if (!handoff) return {};
   const { replyId, authorId, direct, members, team } = handoff;
-  const retryIds = handoff.retryAfter && members.filter(member => member.retryRequest).map(member => member.id);
+  const retryIds = retryMembers(handoff).map(member => member.id);
   return { handoff: { replyId, authorId, direct, team,
-    ...(retryIds?.length && { retryIds }),
+    ...(retryIds.length && { retryIds }),
     members: members.map(({ id, name, handle }) => ({ id, name, handle })) } };
 }
 
@@ -33,14 +33,14 @@ function directAnswer(messages, sentAt) {
   return messages[end - 1];
 }
 
-// The desktop Retry button sends bare /continue. A previously shared
-// edit can go back to its recipients, with fresh permission. If sharing
+// The desktop Retry button sends bare /continue. The same contributors
+// can return, with fresh permission to share their own work. If sharing
 // never happened, the lead can still consult the earlier contributors.
 // Never make the rest of the roster available through a command.
 function retryBoard(chat, bots) {
   const last = available(chat);
   if (!last?.retryAfter) return null;
-  const previous = last.members.filter(member => member.retryRequest);
+  const previous = retryMembers(last);
   const text = "Try again.";
   const board = previous.length ? bots.continuingBots(text, chat.botId, previous) : bots.invitationOptions(text, chat.botId);
   if (!board) return null;

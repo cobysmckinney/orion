@@ -694,6 +694,37 @@ test("End session leaves a specialist's staged file, browser notes and live task
   assert.ok((await manager.close(id)).sessionId);
 });
 
+for (const pending of ["task", "attachment", "note"]) {
+  test(`deleting a bot closes its chat even with a pending ${pending}`, async t => {
+    const { createBot, deleteBot } = await import("../src/bots.js");
+    const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+    const { stageAttachmentFromBytes } = await import("../src/attachments.js");
+    const bot = createBot({ name: "Travel", mission: "Plan trips." });
+    const gate = Promise.withResolvers();
+    const { manager } = await managerWith(async (_, signal) => {
+      await abortable(gate.promise, signal);
+      return final("Booked.");
+    }, { bots: botChatDirectory });
+    t.after(async () => { gate.resolve(); await manager.quitAll(); deleteBot(bot.id); });
+    const { id } = manager.openBot(bot.id);
+    await manager.whenStarted(id);
+    const chat = manager.get(id);
+    let task;
+    if (pending === "task") {
+      task = manager.submit(id, "Check the dates").done;
+      await until(() => chat.agent.busy, "task started");
+    } else if (pending === "attachment") {
+      stageAttachmentFromBytes(chat.staged, "plan.txt", Buffer.from("Travel"));
+    } else {
+      await manager.handBackNote(id, "Flight delayed");
+    }
+    assert.equal((await manager.closeBot(bot.id)).closed, true);
+    await task;
+    assert.equal(chat.agent.busy, false);
+    assert.throws(() => manager.get(id), /closed/);
+  });
+}
+
 test("ending an empty specialist session after clearing it cannot bring back the old task", async t => {
   const { createBot, deleteBot } = await import("../src/bots.js");
   const { botChatDirectory } = await import("../src/desktop/bots-data.js");
