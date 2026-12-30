@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createAppService } from "../../src/apps/service.js";
 import { linear } from "../../src/apps/work-projects.js";
 
-export function linearFixture() {
+export function linearFixture(store) {
   const states = [{ id: "state-open", name: "Open" }, { id: "state-done", name: "Done" }, { id: "state-other", name: "In progress" }];
   const account = { app: "linear", ref: "saved-linear", account: "Delivery team", scheduled: true };
   const box = {
@@ -12,7 +12,7 @@ export function linearFixture() {
     issue: { id: "stable-linear-issue", identifier: "ENG-42", title: "Private title", state: states[1],
       team: { states: { nodes: states, pageInfo: { hasNextPage: false } } } },
   };
-  const accounts = {
+  const accounts = store ?? {
     current: id => id === "linear" && account,
     list: () => new Map([["linear", account]]),
     load: async () => {

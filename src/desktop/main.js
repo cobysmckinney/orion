@@ -847,6 +847,7 @@ function installConnectionHandlers() {
   handle('apps-refresh', apps.refresh);
   handle('apps-disconnect', apps.disconnect);
   handle('apps-scheduled', apps.allowScheduled);
+  handle('apps-bot-access', apps.botAccess);
 }
 
 // Where a native page (a browser tab, an artifact) is drawn: an area inside

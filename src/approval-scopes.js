@@ -6,7 +6,8 @@ import { isAbsolute } from "node:path";
 import { BOT_GRANTS_PATH } from "./constants.js";
 import { defineStore, jsonObjectParser } from "./core/store.js";
 import { botKnowledge } from "./bot-knowledge.js";
-import { isBotId, isBotJob } from "./bot-tasks.js";
+import { isBotJob } from "./bot-tasks.js";
+import { grantOwner as profile, sameOwner, validDate, validOwner } from "./grant-owner.js";
 import { MAIN_BOT_IDENTITY } from "./bot-mentions.js";
 import { readJobs } from "./schedule.js";
 import { plainLine } from "./approval-wording.js";
@@ -18,12 +19,9 @@ const FILE_TOOLS = new Set(["edit_file", "make_directory", "delete_path", "move_
 const idPattern = /^[a-f0-9]{16}$/;
 const digest = value => createHash("sha256").update(canonicalJson(value)).digest("hex");
 const grantId = () => randomBytes(8).toString("hex");
-const validOwner = id => id === MAIN || isBotId(id);
-const validDate = value => typeof value === "string" && value.length === 24 && Number.isFinite(Date.parse(value));
 const validPath = path => typeof path === "string" && path.length <= 2048 && isAbsolute(path) &&
   plainLine(path, 2048) === path && !/[*?]/.test(path);
 const validId = id => typeof id === "string" && idPattern.test(id);
-const sameOwner = (a, b) => a.owner === b?.owner && a.created === b.created;
 
 // Do not store shell input (including literals, credentials, or script
 // text) in the new store. A matching call has to reproduce the pinned
@@ -60,15 +58,6 @@ const botGrants = defineStore({
     return data;
   },
 });
-
-function profile(id, jobs) {
-  if (id === MAIN) return { owner: MAIN, created: null, name: MAIN_BOT_IDENTITY.name };
-  if (!isBotId(id)) return null;
-  const matches = (jobs ?? readJobs()).filter(job => job.id === id && isBotJob(job));
-  const bot = matches.length === 1 && matches[0];
-  if (!validDate(bot?.created_at)) return null;
-  return { owner: id, created: bot.created_at, name: plainLine(bot.name, 100) || id };
-}
 
 // An in-memory grant follows the live task object, including linked turns
 // and its helpers. A saved conversation (even with the same task id) cannot

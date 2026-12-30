@@ -1,0 +1,1 @@
+Choose which bots can use Google Workspace and token-based apps in Settings, Accounts. Review affected tasks before saving. Helpers and Gmail watches follow the same choice, and scheduled reads still need separate permission.

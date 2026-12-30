@@ -116,14 +116,23 @@ are 5, 15, 30, 60, 240 and 1440 minutes. A job's `watch` view contains
 `closed` outcome, `gap` or Outlook `link`. Only main resolves the conversation
 and compares the saved identifiers. The window supplies no Graph path.
 
+`gmail.threads(subject, hint, botId)` also binds the choice to that owner.
+Main checks the bot’s Google account access, scheduled reads and Gmail
+permissions on selection, before saving and throughout every check.
+
 ### Event triggers
 
 `events.source(botId, source, taskId, pickFolder)` returns a display label,
 working folder, whether the bot has its own browser and a single-use
 choice valid for ten minutes. Main binds the
-bot and its folder to the selected directory, saved Outlook or Gmail
-account, or task belonging to that bot. The native picker can choose
+bot and its folder to the selected directory, saved Outlook, Gmail or
+Linear account, or task belonging to that bot. The native picker can choose
 another directory. Canceling it returns null.
+
+`events.linearStatuses(choice, issue)` checks the chosen bot’s scheduled
+Linear access and returns the issue key, status names and a new choice.
+Main binds that choice to the account, issue and status IDs. It rechecks
+the owner's access before saving, on each poll and before dispatch.
 
 `events.create(choice, fields)` takes a name, source, response and optional
 filters, condition and interval. A run also takes an instruction and an
@@ -726,13 +735,14 @@ the user's terminal. The window receives no access token, code verifier or refre
 <!-- BEGIN GENERATED ipc connections: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Resolves to | Notes |
 | --- | --- | --- |
-| `apps.status()` | `{ apps, storage, googleScopes, taniumCac, pending }` | Local app directory and account labels. Poll until pending is null. No tokens or client credentials. |
-| `apps.connect(app, token, remember, scheduled)` | `connections.apps.status()` result | Checks the supplied token with a built-in app before saving. Scheduled reads require secure storage. |
-| `apps.google(scopes, remember, scheduled)` | `connections.apps.status()` result | Starts the main-process client file chooser and Google consent for the selected app IDs. |
-| `apps.tanium(host, key, remember, scheduled, api?, c2c?)` | `connections.apps.status()` result | Verifies Gateway (default), Gateway with a Windows CAC (session only, optional cached C2C counts), or Server REST. The API and HTTPS host are fixed at sign-in. No key, hostname or certificate details return to the renderer. |
+| `apps.status()` | `{ apps, bots, tasks, storage, googleScopes, taniumCac, pending }` | Local app directory, account labels and bot access. A null botIds includes future bots. Poll until pending is null. No tokens or client credentials. |
+| `apps.connect(app, token, remember, scheduled, botIds?)` | `connections.apps.status()` result | Checks the supplied token with a built-in app before saving. Scheduled reads require secure storage. |
+| `apps.google(scopes, remember, scheduled, botIds?)` | `connections.apps.status()` result | Starts the main-process client file chooser and Google consent for the selected app IDs. |
+| `apps.tanium(host, key, remember, scheduled, api?, c2c?, botIds?)` | `connections.apps.status()` result | Verifies Gateway (default), Gateway with a Windows CAC (session only, optional cached C2C counts), or Server REST. The API and HTTPS host are fixed at sign-in. No key, hostname or certificate details return to the renderer. |
 | `apps.cancel()` | `connections.apps.status()` result | Cancels a sign-in or a connection check. |
 | `apps.refresh(app)` | `connections.apps.status()` result | Checks the saved sign-in. |
 | `apps.disconnect(app)` | `connections.apps.status()` result | Removes access locally. |
+| `apps.botAccess(app, botIds, revision)` | `connections.apps.status()` result | Save all bots (null) or a nonempty selection after reviewing this account, its bots and scheduled tasks. Main validates the revision and owner identities. |
 | `apps.scheduled(app, allow)` | `connections.apps.status()` result | Allows or stops scheduled reads of a saved account. |
 | `status()` | `{ microsoft }` | See the view below. Poll it (the page uses 700 ms) while `phase` is not `idle`. |
 | `signIn(options)` | `status()` result | `{ cloud: 'Global'\|'USGov'\|'USGovDedicated', tenant?, method?: 'browser'\|'device_code', grantedOnly? }`; the previous identifier for the dedicated cloud is also accepted. Starts the sign-in and resolves at once with `phase: 'signing-in'`. The client id and permissions are never taken from the renderer. |
@@ -1252,7 +1262,7 @@ in main.
 | `taskHistory.reset(id, revision)` | `task-history-reset` | `id`: a bot id (`/^[a-f0-9]{8}$/`); `revision`: text of at most 64 characters, not blank | Invalid task history. |
 | `outlook.threads(subject, hint = '')` | `outlook-threads` | `subject`: text of at most 120 characters; `hint`: text of at most 2048 characters (default `''`) | Invalid Outlook subject. |
 | `outlook.watch(choice, botId, mode, minutes, deadline)` | `outlook-watch` | `choice`: text of at most 64 characters, not blank; `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `mode`: `'reply'`, `'deadline'` or `'both'`; `minutes`: `5`, `15`, `30`, `60`, `240` or `1440`; `deadline`: a safe integer, at least 1 | Invalid Outlook watch. |
-| `gmail.threads(subject, hint = '')` | `gmail-threads` | `subject`: text of at most 120 characters; `hint`: text of at most 2048 characters (default `''`) | Invalid Gmail subject. |
+| `gmail.threads(subject, hint = '', botId)` | `gmail-threads` | `subject`: text of at most 120 characters; `hint`: text of at most 2048 characters (default `''`); `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | Invalid Gmail search. |
 | `gmail.watch(choice, botId, mode, minutes, deadline)` | `gmail-watch` | `choice`: text of at most 64 characters, not blank; `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `mode`: `'reply'`, `'deadline'` or `'both'`; `minutes`: `5`, `15`, `30`, `60`, `240` or `1440`; `deadline`: a safe integer, at least 1 | Invalid Gmail watch. |
 | `createScheduledTask(fields)` | `schedule-create` | none | |
 | `scheduleAction(id, action, payload = null)` | `schedule-action` | `id`: text; `action`: text | Invalid scheduled task action. |
@@ -1294,12 +1304,13 @@ in main.
 | `updates.retry(restore?)` | `update-retry` | `restore`: `{ chatId, text, mode?, review? }`: a chat id (`/^chat-[0-9a-f]{12}$/`), text of at most 100000 characters, optional mode (queue or side) and review (files or destination), or `null` (default `null`) | Invalid restart request. |
 | `updates.dismissFallback()` | `update-dismiss-fallback` | none | |
 | `connections.apps.status()` | `apps-status` | none | |
-| `connections.apps.connect(app, token, remember, scheduled)` | `apps-connect` | `app`: text of 1 to 26 characters, not blank; `token`: text of 6 to 8192 characters, not blank; `remember`: a boolean; `scheduled`: a boolean | Invalid app connection. |
-| `connections.apps.google(scopes, remember, scheduled)` | `apps-google` | `scopes`: a list of 1 to 20 distinct app permission IDs; `remember`: a boolean; `scheduled`: a boolean | Invalid Google access request. |
-| `connections.apps.tanium(host, key, remember, scheduled, api?, c2c?)` | `apps-tanium` | `host`: text of 4 to 320 characters, not blank; `key`: text of 6 to 8192 characters, not blank; `remember`: a boolean; `scheduled`: a boolean; `api`: `'gateway'`, `'gateway-cac'` or `'server'` (optional); `c2c`: a boolean (optional) | Invalid Tanium connection. |
+| `connections.apps.connect(app, token, remember, scheduled, botIds?)` | `apps-connect` | `app`: text of 1 to 26 characters, not blank; `token`: text of 6 to 8192 characters, not blank; `remember`: a boolean; `scheduled`: a boolean; `botIds`: `null` or up to 41 distinct bot ids (including `main` for Gizmo) (optional) | Invalid app connection. |
+| `connections.apps.google(scopes, remember, scheduled, botIds?)` | `apps-google` | `scopes`: a list of 1 to 20 distinct app permission IDs; `remember`: a boolean; `scheduled`: a boolean; `botIds`: `null` or up to 41 distinct bot ids (including `main` for Gizmo) (optional) | Invalid Google access request. |
+| `connections.apps.tanium(host, key, remember, scheduled, api?, c2c?, botIds?)` | `apps-tanium` | `host`: text of 4 to 320 characters, not blank; `key`: text of 6 to 8192 characters, not blank; `remember`: a boolean; `scheduled`: a boolean; `api`: `'gateway'`, `'gateway-cac'` or `'server'` (optional); `c2c`: a boolean (optional); `botIds`: `null` or up to 41 distinct bot ids (including `main` for Gizmo) (optional) | Invalid Tanium connection. |
 | `connections.apps.cancel()` | `apps-cancel` | none | |
 | `connections.apps.refresh(app)` | `apps-refresh` | `app`: text of 1 to 26 characters, not blank | Invalid app. |
 | `connections.apps.disconnect(app)` | `apps-disconnect` | `app`: text of 1 to 26 characters, not blank | Invalid app. |
+| `connections.apps.botAccess(app, botIds, revision)` | `apps-bot-access` | `app`: text of 1 to 26 characters, not blank; `botIds`: `null` or up to 41 distinct bot ids (including `main` for Gizmo); `revision`: text of 64 to 64 characters | Invalid bot access. |
 | `connections.apps.scheduled(app, allow)` | `apps-scheduled` | `app`: text of 1 to 26 characters, not blank; `allow`: a boolean | Invalid app access. |
 | `connections.status()` | `connections` | none | |
 | `connections.signIn(options)` | `connection-sign-in` | `options`: `{ cloud, tenant?, method?, grantedOnly? }`: cloud `Global`, `USGov`, `USGovDedicated` or `USGovDoD`; tenant text of at most 253 characters; method `browser` or `device_code`; grantedOnly a boolean (default `{}`) | Invalid sign-in request. |

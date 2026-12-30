@@ -73,7 +73,7 @@ async function mailbox({ remember = true, scheduled = true, granted = ['gmail'] 
   const now = () => box.now;
   const picker = gmailPicker({ service: box.service, now });
   async function create({ mode = 'reply', botId = null, until = 62 } = {}) {
-    const { rows } = await picker.threads(title);
+    const { rows } = await picker.threads(title, '', botId);
     return picker.watch(rows[0].choice, botId, mode, 5, start + until * minute);
   }
   const run = (id, elapsed, snapshot = findJob(id), extra = {}) => {
@@ -1329,4 +1329,83 @@ test('a Gmail outage preserves the window, recovers once and raises one review a
   assert.equal((await run()).quiet, true);
   assert.equal(box.notices.length, 2);
   assert.doesNotMatch(JSON.stringify(box.notices), /private|missed|@example/);
+});
+
+const selectBots = (box, ids) => box.service.setBotAccess('google', ids, box.service.directory().apps[0].connection.accessRevision);
+
+test('a recoverable Gmail picker error rechecks just the selected bot before offering another search', async () => {
+  const box = await mailbox();
+  const inbox = createBot({ name: 'Inbox', mission: 'Watch mail.' });
+  const finance = createBot({ name: 'Finance', mission: 'Check invoices.' });
+  await selectBots(box, [inbox.id]);
+  box.failure = 503;
+  const result = await box.picker.threads('', '', inbox.id);
+  assert.deepEqual(result.rows, []);
+  assert.ok(result.warning);
+  box.beforeResponse = () => selectBots(box, [finance.id]);
+  await assert.rejects(box.picker.threads('', '', inbox.id), /Google Workspace/);
+  box.beforeResponse = null;
+  box.failure = null;
+  assert.equal((await box.picker.threads('', '', finance.id)).rows.length, 1);
+});
+
+test('Gmail picker, saved reply watch and final notification use the same bot grant', async () => {
+  const box = await mailbox();
+  const inbox = createBot({ name: 'Inbox', mission: 'Watch mail.' });
+  const finance = createBot({ name: 'Finance', mission: 'Check invoices.' });
+  await selectBots(box, [inbox.id]);
+  await assert.rejects(box.picker.threads('', '', finance.id), /Google Workspace/);
+  await assert.rejects(box.picker.threads(), /Google Workspace/);
+  assert.equal(box.calls.length, 0);
+  const { rows } = await box.picker.threads('', '', inbox.id);
+  const count = box.calls.length;
+  await assert.rejects(box.picker.watch(rows[0].choice, finance.id, 'reply', 5, box.now + 30 * minute), /this bot/);
+  assert.equal(box.calls.length, count);
+  const job = await box.picker.watch(rows[0].choice, inbox.id, 'reply', 5, box.now + 30 * minute);
+  box.messages.push(message('new-reply', box.start + 1));
+  const result = await box.run(job.id, 5, job, { update: async edit => {
+    await selectBots(box, [finance.id]);
+    return updateJobs(edit);
+  } });
+  assert.equal(result.outcome, 'Partial');
+  assert.doesNotMatch(result.reply, /incoming reply arrived|private-thread/);
+  assert.equal(findJob(job.id).gmail.checked, job.gmail.checked);
+  assert.equal(findJob(job.id).enabled, false);
+  assert.equal((await box.picker.threads('', '', finance.id)).rows.length, 1);
+});
+
+test('removing only the saved owner during a Gmail inbox listing stops headers and matching, leaving the other bot working', async () => {
+  const { armEventTask, eventDefinition } = await import('../src/event-triggers.js');
+  const { eventTarget, verifyTarget } = await import('../src/event-sources.js');
+  const { runJobHere } = await import('../src/scheduler.js');
+  const box = await mailbox();
+  const inbox = createBot({ name: 'Inbox', mission: 'Check for mail.' });
+  const finance = createBot({ name: 'Finance', mission: 'Check invoices.' });
+  const deps = { service: box.service, now: () => box.now };
+  await selectBots(box, [inbox.id, finance.id]);
+  assert.throws(() => eventTarget({ source: 'gmail' }, deps), /Google Workspace/);
+  const arm = bot => armEventTask(eventDefinition(eventTarget({ source: 'gmail', botId: bot.id }, deps),
+    { name: bot.name + ' mail', source: 'gmail', action: 'notify', filter: 'invoice' }), deps);
+  const first = await arm(inbox);
+  const other = await arm(finance);
+  const run = job => runJobHere(job.id, { eventSources: deps, notify: notice => box.notices.push(notice) });
+  box.now += minute;
+  box.messages.push(message('late-message', box.now));
+  const count = box.calls.length;
+  box.beforeResponse = async () => {
+    box.beforeResponse = null;
+    await selectBots(box, [finance.id]);
+  };
+  const result = await run(first);
+  assert.equal(box.calls.length, count + 1, 'no header requests after the inbox listing');
+  assert.match(box.calls.at(-1).url.pathname, /\/messages$/);
+  assert.equal(result.outcome, 'Partial');
+  assert.doesNotMatch(result.reply, /invoice|sales@example|late-message/i);
+  assert.doesNotMatch(JSON.stringify(box.notices), /message matched|invoice|late-message/i);
+  assert.equal(findJob(first.id).enabled, false);
+  assert.equal(findJob(first.id).event.checked, first.event.checked);
+  assert.throws(() => verifyTarget(first.event, inbox.id, readJobs(), deps), /Google Workspace/);
+  assert.throws(() => eventTarget({ source: 'gmail', botId: inbox.id }, deps), /Google Workspace/);
+  assert.match((await run(other)).reply, /sales@example.org.*New invoice/);
+  assert.equal(findJob(other.id).enabled, true);
 });

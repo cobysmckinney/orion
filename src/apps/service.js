@@ -3,6 +3,7 @@
 // that the user connected. It cannot provide transport settings or secrets.
 import { AppProblem, appProblem, appRequest, appToken } from "./request.js";
 import { directoryEntry } from "./directory.js";
+import { accessRoster, canUseAccount, selectBots } from "./access.js";
 
 const inputNames = ["query", "id", "parent"];
 const itemId = /^[a-zA-Z0-9_@.+:=-]{1,256}$/;
@@ -61,63 +62,76 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     return app;
   }
 
-  function checkCurrent(id, ref, { unattended, guard }) {
+  function checkCurrent(id, ref, { unattended, botId = null, settings = false }) {
     const current = accounts.current(id);
-    if (!current || current.removing) throw disconnected();
+    if (!current || current.removing || (!settings && !canUseAccount(current, botId))) throw disconnected();
     if (ref && ref !== current.ref) throw new AppProblem("The app account changed. Try again.", "changed");
     if (unattended && !current.scheduled) throw new AppProblem("Allow scheduled reads for this app in Settings, Accounts.", "disabled");
-    guard?.(current);
     return current;
   }
 
   function directory() {
-    const records = accounts.list();
+    const roster = accessRoster();
+    const choices = new Map();
+    const records = accounts.list({ choices });
     return {
-      storage: accounts.storage,
+      storage: accounts.storage, bots: roster.bots, tasks: roster.tasks,
       apps: catalog.map(app => {
         const record = records.get(app.id);
         return {
           ...directoryEntry(app, grantsFor(app, record)), setup: app.setup, help: app.help,
+          ...(!record && choices.get(app.id) && { botIds: roster.selected(choices.get(app.id)) }),
           connection: record ? {
             account: publicLabel(record.account), checkedAt: record.checkedAt, removing: Boolean(record.removing),
             session: Boolean(record.session), scheduled: Boolean(record.scheduled), granted: record.granted ?? [],
+            botIds: roster.selected(record.botAccess), accessRevision: roster.revision(record),
           } : null,
         };
       }),
     };
   }
 
-  function connected({ app: requested, unattended = false } = {}) {
+  function connected({ app: requested, unattended = false, botId = null } = {}) {
     const records = accounts.list();
     const choices = requested ? [find(requested)] : catalog;
     return choices.flatMap(app => {
       const record = records.get(app.id);
-      if (!record || record.removing || (unattended && !record.scheduled)) return [];
+      if (!record || record.removing || (unattended && !record.scheduled) || !canUseAccount(record, botId)) return [];
       return [{ app: app.id, name: app.name, actions: availableActions(app, record) }];
     });
   }
 
-  async function connect(id, credential, { remember, scheduled, signal } = {}) {
+  async function connect(id, credential, { remember, scheduled, signal, botIds } = {}) {
     const app = find(id);
     if (typeof remember !== "boolean" || typeof scheduled !== "boolean" || (!remember && scheduled)) throw invalid();
     if (accounts.current(id)) throw new AppProblem("Disconnect the existing account before connecting another.", "changed");
+    const botAccess = botIds == null ? botIds : selectBots(botIds);
     if (app.credential) credential = await app.credential(credential, { remember, scheduled, signal });
     else if (id !== "google") credential = { accessToken: appToken(credential) };
     const request = appRequest(app, credential, { signal, fetchImpl });
     const label = publicLabel(await app.check(request, grantsFor(app, credential)));
     if (label.includes(credential.accessToken)) throw invalid();
-    await accounts.connect(id, credential, label, { remember, scheduled, signal });
+    await accounts.connect(id, credential, label, { remember, scheduled, signal, botAccess });
+  }
+
+  function setBotAccess(id, botIds, revision) {
+    return accounts.setBotAccess(find(id).id, record => {
+      const roster = accessRoster();
+      if (revision !== roster.revision(record)) {
+        throw new AppProblem("The account, bots or tasks changed. Review access again.", "changed");
+      }
+      return selectBots(botIds, roster.jobs);
+    });
   }
 
   // Concurrent calendar and mail checks may need the same renewal. Read
   // the published credential again after a preceding check has finished.
-  async function renewGoogle(record, connection) {
-    const { signal, guard } = connection;
-    const current = checkCurrent(record.app, record.ref, connection);
+  async function renewGoogle(signal, verify) {
+    const current = verify();
     const previous = await accounts.load(current);
     // A watch can lose scheduled access in the renewal queue or while
     // the keyring is opening. Recheck before sending a refresh request.
-    if (guard) checkCurrent(record.app, record.ref, connection);
+    verify();
     let next;
     try { next = await googleAccess(previous, { signal, fetchImpl }); }
     catch (error) {
@@ -133,14 +147,24 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     return next;
   }
 
-  async function withConnection(app, connection, run) {
-    const { signal, scope, gmailInbox } = connection;
-    const record = checkCurrent(app.id, null, connection);
+  async function withConnection(app, access, run) {
+    const { signal, scope, guard, gmailInbox } = access;
+    const record = checkCurrent(app.id, null, access);
+    const verify = () => {
+      signal?.throwIfAborted();
+      const current = checkCurrent(app.id, record.ref, access);
+      if (scope && !grantsFor(app, current).includes(scope)) {
+        throw new AppProblem("Review this app’s permissions in Settings, Accounts.", "permissions");
+      }
+      guard?.(current);
+      return current;
+    };
+    guard?.(record);
     signal?.throwIfAborted();
     let credential;
     if (app.id === "google") {
-      const access = () => renewGoogle(record, connection);
-      refreshing = refreshing ? refreshing.then(access, access) : access();
+      const renew = () => renewGoogle(signal, verify);
+      refreshing = refreshing ? refreshing.then(renew, renew) : renew();
       const pending = refreshing;
       try { credential = await pending; }
       finally { if (refreshing === pending) refreshing = null; }
@@ -150,11 +174,14 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     }
     const request = appRequest(app, credential, { signal, fetchImpl, gmailInbox });
     const result = await run(async options => {
-      checkCurrent(app.id, record.ref, connection);
-      return request(options);
+      verify();
+      const response = await request(options);
+      // The Gmail watch checks once per GET and again before exposing
+      // any headers. Avoid rereading the account twice between GETs.
+      if (!guard || scope !== "gmail") verify();
+      return response;
     }, record);
-    signal?.throwIfAborted();
-    checkCurrent(app.id, record.ref, connection);
+    verify();
     return result;
   }
 
@@ -169,61 +196,63 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     return { ref: record.ref, address: record.account };
   }
 
-  function gmailAccount(expected) {
-    return gmailBinding(checkCurrent("google", expected?.ref, { unattended: true }), expected);
+  function gmailAccount(expected, botId = null) {
+    return gmailBinding(checkCurrent("google", expected?.ref, { unattended: true, botId }), expected);
   }
 
   // No generic request interface or additional action for app_read. Recheck
   // the binding and scheduled grant after renewal, on every GET and on return.
-  async function gmailHeaders(account, selection, { signal, check } = {}) {
+  async function gmailHeaders(account, selection, { signal, check, botId = null } = {}) {
     if (!account?.ref) throw invalid();
     const app = find("google");
     const guard = record => { gmailBinding(record, account); check?.(); };
     const gmailInbox = selection.threadId === undefined && selection.inboxSince !== undefined;
-    return withConnection(app, { signal, unattended: true, scope: "gmail", guard, gmailInbox },
+    return withConnection(app, { signal, unattended: true, scope: "gmail", botId, guard, gmailInbox },
       request => app.gmailHeaders(request, selection));
   }
 
-  // The saved sign-in, not a display name or a new connection for the
-  // same person, owns a Linear watch. Use the actual task owner's grants.
-  function linearAccount(botId, ref) {
-    const record = checkCurrent("linear", ref, { unattended: true, botId });
-    if (!record.ref || record.session || record.scheduled !== true ||
-        !connected({ app: "linear", unattended: true, botId }).some(app => app.actions.some(action => action.name === "get_issue"))) {
+  // The owner check and the Linear watch must use the same account record.
+  function linearBinding(record, ref) {
+    if (!record.ref || (ref && record.ref !== ref) || record.session || record.scheduled !== true ||
+        !availableActions(find("linear"), record).some(action => action.name === "get_issue")) {
       throw new AppProblem("Check this bot’s scheduled Linear access.", "disabled");
     }
     return { ref: record.ref, label: publicLabel(record.account) };
   }
 
+  function linearAccount(botId, ref) {
+    return linearBinding(checkCurrent("linear", ref, { unattended: true, botId }), ref);
+  }
+
   async function linearIssue(botId, ref, id, { choices, signal, check } = {}) {
     if (!ref) throw invalid();
     const app = find("linear");
-    const guard = () => { linearAccount(botId, ref); check?.(); };
+    const guard = record => { linearBinding(record, ref); check?.(); };
     return withConnection(app, { signal, unattended: true, botId, guard },
       request => app.watchIssue(request, id, choices));
   }
 
   async function check(id, signal) {
     const app = find(id);
-    return withConnection(app, { signal }, async (request, record) => {
+    return withConnection(app, { signal, settings: true }, async (request, record) => {
       const label = publicLabel(await app.check(request, grantsFor(app, record)));
       signal?.throwIfAborted();
       await accounts.checked(record, label);
     });
   }
 
-  async function read(args, { signal, unattended = false } = {}) {
+  async function read(args, { signal, unattended = false, botId = null } = {}) {
     try {
       if (!args || typeof args !== "object" || Array.isArray(args)) throw invalid();
       const app = find(args.app);
       if (typeof args.action !== "string" || !Object.hasOwn(app.actions, args.action)) throw invalid();
       const action = app.actions[args.action];
       const input = inputsFor(action, args);
-      const record = checkCurrent(app.id, null, { unattended });
+      const record = checkCurrent(app.id, null, { unattended, botId });
       if (action.scope && !grantsFor(app, record).includes(action.scope)) {
         throw new AppProblem("This app does not have the requested access. Review its permissions in Settings, Accounts.", "permissions");
       }
-      const data = await withConnection(app, { signal, unattended, scope: action.scope }, request => action.run(input, request));
+      const data = await withConnection(app, { signal, unattended, botId, scope: action.scope }, request => action.run(input, request));
       if (data == null || data.error) throw new AppProblem("The app could not read this item. Check the account and permissions.");
       return { app: app.id, action: args.action, checked_at: new Date().toISOString(), data };
     } catch (error) {
@@ -234,7 +263,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
   }
 
   return {
-    directory, connected, connect, read, check, gmailAccount, gmailHeaders, linearAccount, linearIssue,
+    directory, connected, connect, read, check, gmailAccount, gmailHeaders, linearAccount, linearIssue, setBotAccess,
     allowScheduled: (id, allow) => accounts.allowScheduled(find(id).id, allow),
     disconnect: id => accounts.disconnect(find(id).id),
   };

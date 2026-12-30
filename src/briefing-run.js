@@ -4,6 +4,8 @@
 import { sharedGraphConnection } from "./graph/connection.js";
 import { cloudNamed } from "./graph/clouds.js";
 import { graphPageFilter } from "./graph/briefing-links.js";
+import { ownerOf } from "./bot-tasks.js";
+import { MAIN_BOT_IDENTITY } from "./bot-mentions.js";
 import { appService } from "./apps/index.js";
 import { googleRetryReason } from "./apps/google-oauth.js";
 import { batchRequests, isGraphBatch, normalizeMethod, parseGraphPath } from "./graph/policy.js";
@@ -220,12 +222,12 @@ function googleRecovery(checks) {
   return retry ? `${retry} Wait a little, then choose Run now to try again.` : inAccounts("Check Google Workspace access");
 }
 
-function googleSource(connection) {
+function googleSource(connection, owner) {
   let account;
   try { account = connection(); }
   catch { account = { problem: true }; }
   function missing(source) {
-    if (!account || account.removing) return { status: "unconfigured" };
+    if (!account || account.removing || (account.botIds && !account.botIds.includes(owner))) return { status: "unconfigured" };
     if (account.problem) return { status: "unavailable", reason: "sign-in" };
     if (!account.scheduled || account.session) return { status: "unavailable", reason: "disabled" };
     return account.granted?.includes(googleChecks[source])
@@ -262,11 +264,12 @@ const unavailable = {
   instruction: "The configured source is unavailable in this version. Do not use another account.", observe() {},
 };
 
-export function createBriefingRun({ briefSource = "microsoft" }, { now = () => new Date(), onItems,
+export function createBriefingRun(job, { now = () => new Date(), onItems,
   connection = () => sharedGraphConnection().session.status(),
   google = () => appService.directory().apps.find(app => app.id === "google")?.connection } = {}) {
+  const { briefSource = "microsoft" } = job;
   const provider = briefSource === "microsoft" ? microsoftSource(connection)
-    : briefSource === "google" ? googleSource(google) : unavailable;
+    : briefSource === "google" ? googleSource(google, ownerOf(job) ?? MAIN_BOT_IDENTITY.id) : unavailable;
   const checks = new Map();
   function record(source, key, check, items, parent) {
     const existed = checks.delete(key);

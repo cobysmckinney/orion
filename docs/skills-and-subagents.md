@@ -48,7 +48,7 @@ The eight Gizmo names are reserved. If you already have a personal file with one
 
 Open **Apps & skills → Skills**, check the bot beside **Skills for** and turn on a skill. Expand the row to see an example. **Try in chat** drafts the command for you to edit and send. If the bot already has a draft or files, the command waits above the draft. Send or clear the draft, then choose **Use command**. Use **In use** to see enabled skills. Turn a switch off to remove the workflow from future requests. Previous messages keep their contents.
 
-All 23 optional skills start off for each bot. Enabling one adds it to that bot’s **Skills** page under **Optional skills in use**. There is no download or sign-in. A personal file with the same name takes precedence. Rename that file if you want the bundled version. [Connected apps](connected-apps.md) have independent sign-ins shared across bots.
+All 23 optional skills start off for each bot. Enabling one adds it to that bot’s **Skills** page under **Optional skills in use**. There is no download or sign-in. A personal file with the same name takes precedence. Rename that file if you want the bundled version. [Connected apps](connected-apps.md) have independent sign-ins. You choose which bots can use Google Workspace and token-based apps.
 
 If a saved prompt names one of the six retired workflows, update it before the next run. The old names don’t turn on a replacement. For inbox triage, enable **Inbox catch-up** and use `/skills run mail-digest Show unanswered requests from today.` For web research, data entry or a weekly review, try **Compare sources**, **Fill web forms** or **Plan the week**. For a team’s ticket queue or troubleshooting checklist, use `/learn` with the team’s own procedure.
 

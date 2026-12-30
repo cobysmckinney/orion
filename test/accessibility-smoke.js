@@ -2825,6 +2825,23 @@ async function checkSignedInAccounts() {
     await check('settings: signed-in accounts', {
       from: 'place-back', required: ['#settings-connection-microsoft button', '#settings-connection-github button'],
     });
+    const row = '#settings-connection-google';
+    await click(row + ' .app-row');
+    await click(row + ' .account-access button');
+    await click(row + ' .account-bots label:nth-of-type(2) input');
+    await until("document.querySelectorAll('.account-choices input').length === 3", 'Gizmo and both specialists are offered');
+    assert.ok(await js("document.querySelector('.account-access .wrap-row button').disabled"));
+    await click('.account-choices label:nth-child(2) input');
+    await until("document.querySelector('.account-impact')?.textContent.includes('Research brief')", 'review names the affected task');
+    assert.doesNotMatch(await js("document.querySelector('.account-impact').textContent"), /Inbox summary/);
+    assert.deepEqual(await js("window.a11yDemo.accountCalls"), []);
+    await check('settings: review selected bot access', { from: 'place-back', required: [
+      '.account-bots input[type=radio]:checked', '.account-choices input:checked', '.account-access .wrap-row button',
+    ] });
+    await click('.account-access .wrap-row button');
+    await until("document.querySelector('.account-access')?.textContent.includes('Inbox') && !document.querySelector('.account-choices')",
+      'access saved for Inbox only');
+    assert.deepEqual(await js("window.a11yDemo.accountCalls"), [['botAccess', 'google', ['aaaaaaaa'], 'a'.repeat(64)]]);
   } finally { await js("window.a11yDemo.restoreAccounts()"); }
 }
 

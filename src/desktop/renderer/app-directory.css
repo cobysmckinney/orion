@@ -46,6 +46,11 @@
 .app-permissions label { cursor: pointer; display: flex; gap: 8px; align-items: flex-start; color: var(--ink); }
 .app-permissions input { appearance: auto; width: 16px; height: 16px; min-height: 0; flex-shrink: 0; margin-top: 3px; }
 .app-permissions small { display: block; font-size: var(--t-small); color: var(--muted); }
+.account-access, .account-impact { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.account-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 6px 12px; padding-left: 24px; }
+.account-choices span { min-width: 0; overflow-wrap: anywhere; }
+.account-impact:not(:empty) { padding: 10px 12px; background: var(--panel); border-radius: var(--radius); color: var(--ink); }
+.account-impact ul { margin: 4px 0 0; padding-left: 20px; }
 .apps-page .directory-tabs { margin-bottom: 16px; gap: 7px; }
 .directory-tabs button {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px;

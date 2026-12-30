@@ -156,6 +156,52 @@ test("the Linear picker rejects stale choices, redirected IDs, incomplete reads 
   assert.deepEqual(tasksOf(owner.id), []);
 });
 
+test("the Linear picker, account review and late responses use the saved trigger owner", async () => {
+  const { createAppAccounts } = await import("../src/apps/accounts.js");
+  const secrets = new Map();
+  const vault = { get: key => secrets.get(key), put: (key, value) => secrets.set(key, value), remove: key => secrets.delete(key) };
+  const accounts = createAppAccounts({ vault });
+  await accounts.connect("linear", { accessToken: "fixture-only" }, "Delivery team", { remember: true, scheduled: true });
+  const box = linearFixture(createAppAccounts({ vault }));
+  const picker = eventPicker(box);
+  const owner = make("Engineering"), other = make("Dispatch");
+  const select = ids => box.service.setBotAccess("linear", ids, box.service.directory().apps[0].connection.accessRevision);
+  const lookup = async bot => picker.linearStatuses((await picker.source(bot.id, "linear")).choice, "ENG-42");
+  const save = choice => picker.create(choice, linearFields);
+  await select([owner.id]);
+  await assert.rejects(picker.source(null, "linear"), /scheduled reads/);
+  await assert.rejects(lookup(other), /scheduled reads/);
+  assert.deepEqual(box.calls, []);
+  const { choice } = await lookup(owner);
+  await select([other.id]);
+  await assert.rejects(save(choice), /scheduled reads/);
+  assert.deepEqual(box.calls, ["ENG-42"]);
+  await select([owner.id, other.id]);
+  box.issue.state = box.states[0];
+  const first = await save(choice);
+  const second = await save((await lookup(other)).choice);
+  const action = await picker.create((await lookup(owner)).choice, { ...linearFields, action: "run", prompt: "Check delivery." });
+  const tasks = box.service.directory().tasks;
+  for (const job of [first, second, action]) {
+    assert.deepEqual(tasks.find(row => row.id === job.id),
+      { id: job.id, owner: job.ownerBotId, name: job.name, requires: "linear" });
+  }
+  box.restart();
+  box.issue.state = box.states[1];
+  box.beforeResponse = async () => {
+    box.beforeResponse = null;
+    await select([other.id]);
+  };
+  const run = job => runJobHere(job.id, { eventSources: box, createAgent: () => assert.fail("A ping needs no model.") });
+  const result = await run(first);
+  assert.equal(result.outcome, "Partial");
+  assert.doesNotMatch(result.reply, /ENG-42|Done|private/i);
+  assert.equal(findJob(first.id).enabled, false);
+  assert.deepEqual(findJob(first.id).event.seen, first.event.seen);
+  assert.match((await run(second)).reply, /ENG-42.*Done/);
+  assert.equal((await run(second)).quiet, true);
+});
+
 test("an existing action cannot silently inherit a different browser profile", async () => {
   const owner = make("Accounting");
   const picker = eventPicker({ chooseFolder: () => folder });

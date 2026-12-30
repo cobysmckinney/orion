@@ -103,6 +103,28 @@ window.a11yDemo = {
     const { connections } = api;
     const microsoft = connections.status;
     const github = connections.github.status;
+    const apps = { ...connections.apps };
+    const calls = window.a11yDemo.accountCalls = [];
+    let connection = { account: 'work@example.invalid', scheduled: true, granted: ['gmail', 'calendar'],
+      checkedAt: new Date().toISOString(), botIds: null, accessRevision: 'a'.repeat(64) };
+    connections.apps.status = async () => {
+      const data = await apps.status();
+      return { ...data, demo: false,
+        bots: [{ id: 'main', name: 'Gizmo' }, { id: 'aaaaaaaa', name: 'Inbox' }, { id: 'bbbbbbbb', name: 'Research' }],
+        tasks: [{ id: 'cccccccc', name: 'Research brief', owner: 'bbbbbbbb', requires: 'google' },
+          { id: 'dddddddd', name: 'Inbox summary', owner: 'aaaaaaaa' }],
+        apps: data.apps.map(app => app.id === 'google' ? { ...app, connection } : app) };
+    };
+    connections.apps.botAccess = async (id, botIds, revision) => {
+      calls.push(['botAccess', id, botIds, revision]);
+      connection = { ...connection, botIds, accessRevision: 'b'.repeat(64) };
+      return connections.apps.status();
+    };
+    for (const method of ['scheduled', 'disconnect', 'refresh']) connections.apps[method] = async (...args) => {
+      calls.push([method, ...args]);
+      if (method === 'disconnect') connection = null;
+      return connections.apps.status();
+    };
     connections.status = async () => ({ microsoft: {
       signedIn: true, saved: true, phase: 'idle', refreshHours: 4,
       account: { name: 'Avery Reed', username: 'avery.reed@regional-planning.example', cloud: 'Global', abilities: ['read your mail', 'read your calendar'] },
@@ -115,6 +137,7 @@ window.a11yDemo = {
     window.a11yDemo.restoreAccounts = () => {
       connections.status = microsoft;
       connections.github.status = github;
+      Object.assign(connections.apps, apps);
     };
   },
   // Resolve one edit at a time without writing a settings file.

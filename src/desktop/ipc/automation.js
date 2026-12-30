@@ -64,7 +64,7 @@ export default [
     invalid: 'Invalid Outlook watch.',
     notes: 'Confirm a selected thread and create a bounded read-only watch. Returns the updated schedule.',
   }),
-  method('gmail.threads', 'gmail-threads', { params: threadParams(), invalid: 'Invalid Gmail subject.' }),
+  method('gmail.threads', 'gmail-threads', { params: [...threadParams(), owner()], invalid: 'Invalid Gmail search.' }),
   method('gmail.watch', 'gmail-watch', { params: watchParams(), invalid: 'Invalid Gmail watch.' }),
   method('createScheduledTask', 'schedule-create', { params: [arg('fields')] }),
   // action payload: the task's fields for 'edit'; main re-validates them.

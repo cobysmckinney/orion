@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Button, ConfirmButton, FormError, SearchField, Toggle, useLoader, useOfferedFilter, usePoll, Select } from './ui.jsx';
 import { LoadError } from './LoadError.jsx';
 import { Icon } from './Icons.jsx';
+import { AccountBots, AccountImpact, ManageBots } from './AccountBots.jsx';
 import { AppMark } from './AppMarks.jsx';
 import { DirectoryPicker } from './DirectoryPicker.jsx';
 import { OptionalSkillRow } from './OptionalSkillRow.jsx';
@@ -28,6 +29,7 @@ function ConnectApp({ app, directory, run, busy, onError, taniumApi, onTaniumApi
   const host = useRef(null);
   const [remember, setRemember] = useState(Boolean(directory.storage) && app.id !== 'tanium');
   const [scheduled, setScheduled] = useState(false);
+  const [botIds, setBotIds] = useState(app.botIds ?? null);
   const [c2c, setC2c] = useState(false);
   const [selected, setSelected] = useState([]);
   const google = app.id === 'google';
@@ -43,16 +45,16 @@ function ConnectApp({ app, directory, run, busy, onError, taniumApi, onTaniumApi
   }
   function connect(event) {
     event.preventDefault();
-    if (busy) return;
-    if (google) return run(() => api.connections.apps.google(selected, remember, scheduled));
+    if (busy || botIds?.length === 0) return;
+    if (google) return run(() => api.connections.apps.google(selected, remember, scheduled, botIds));
     const value = token.current.value.trim();
     token.current.value = '';
     if (tanium) {
       const address = host.current.value.trim();
       host.current.value = '';
-      return run(() => api.connections.apps.tanium(address, value, remember, scheduled, taniumApi, c2c));
+      return run(() => api.connections.apps.tanium(address, value, remember, scheduled, taniumApi, c2c, botIds));
     }
-    run(() => api.connections.apps.connect(app.id, value, remember, scheduled));
+    run(() => api.connections.apps.connect(app.id, value, remember, scheduled, botIds));
   }
   return <form className="app-setup" onSubmit={connect} autoComplete="off">
     <div>
@@ -95,11 +97,13 @@ function ConnectApp({ app, directory, run, busy, onError, taniumApi, onTaniumApi
       ? <Toggle label="Remember on this computer" description={'Stored ' + directory.storage + '.'}
           checked={remember} onChange={value => { setRemember(value); if (!value) setScheduled(false); }} />
       : <p className="subtext">Secure storage is unavailable. This connection ends when you close Gizmo.</p>}
-    {!cac && remember && <Toggle label="Allow scheduled reads" description="Let scheduled tasks use this account when you’re away."
+    <AccountBots directory={directory} ids={botIds} onChange={setBotIds} disabled={busy} />
+    {!cac && remember && <Toggle label="Allow scheduled reads" description="Let the chosen bots read this account when you’re away."
       checked={scheduled} onChange={setScheduled} />}
-    <p className="subtext">Any bot can read this account in chat. Results go to your model provider.</p>
+    {remember && scheduled && <AccountImpact directory={directory} app={app} before={[]} after={botIds} />}
+    <p className="subtext">The chosen bots can read this account in chat. Results go to your model provider.</p>
     <div>
-      <Button type="submit" variant="primary" disabled={busy || (google && !selected.length)}>
+      <Button type="submit" variant="primary" disabled={busy || botIds?.length === 0 || (google && !selected.length)}>
         {google ? 'Choose client file and sign in' : cac ? 'Choose certificate and connect' : 'Check and connect'}
       </Button>
     </div>
@@ -114,7 +118,8 @@ function ManageApp({ app, directory, run, busy }) {
       <p>{connection.session ? 'Connected until Gizmo closes.' : 'Saved on this computer.'}
         {' '}Last checked {new Date(connection.checkedAt).toLocaleString()}.</p>
       {granted.length > 0 && <p>Allowed apps · {granted.join(', ')}</p>}
-      {!connection.session && <Toggle label="Allow scheduled reads" description="Let scheduled tasks use this account when you’re away."
+      <ManageBots key={connection.accessRevision} app={app} directory={directory} run={run} busy={busy} />
+      {!connection.session && <Toggle label="Allow scheduled reads" description="Let the chosen bots read this account when you’re away."
         disabled={busy} checked={connection.scheduled} onChange={value => run(() => api.connections.apps.scheduled(app.id, value))} />}
     </>}
     <div className="wrap-row">
@@ -269,7 +274,7 @@ export function AppDirectory({ nativeApps, onError, library }) {
     {data && !visible.length && !matching.length && <p role="status" className="settings-empty">{library ? 'No matches.' : 'No matching apps.'}
       <Button small variant="text" onClick={() => { choose(''); searchField.current?.focus(); }}>Show all</Button></p>}
     {library && visible.length > 0 && <div className="shared-apps spread">
-      <h2>Apps <span>Shared across bots</span></h2>
+      <h2>Apps <span>Access varies by account</span></h2>
       {split && <Button variant="text" small onClick={() => { choose('apps'); appsTab.current?.focus(); }}>View all {apps.length}</Button>}
     </div>}
     {rows(split ? visible.slice(0, 6) : visible)}
@@ -281,7 +286,7 @@ export function AppDirectory({ nativeApps, onError, library }) {
       </ul>
     }
     {split && <>
-      <div className="shared-apps"><h2>More apps <span>Shared across bots</span></h2></div>
+      <div className="shared-apps"><h2>More apps <span>Access varies by account</span></h2></div>
       {rows(visible.slice(6))}
     </>}
   </div>;

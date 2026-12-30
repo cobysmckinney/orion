@@ -7,37 +7,45 @@
 // signed in to (src/github/accounts.js). The same shape: signIn starts gh's
 // web sign-in and resolves at once; poll status() while it waits. No token
 // ever crosses the bridge.
+import { MAX_BOTS } from '../../bot-tasks.js';
 import { arg, methodsFor, v } from './declare.js';
 
 const connections = methodsFor('connections');
 const appId = arg('app', v.string({ min: 1, max: 26, nonBlank: true }));
 const access = [arg('remember', v.boolean()), arg('scheduled', v.boolean())];
+const botIds = v.nullOr(v.botInvites(MAX_BOTS + 1));
+const selection = arg('botIds', botIds, { optional: true });
 const appView = '`connections.apps.status()` result';
 
 export default [
   connections('apps.status', 'apps-status', {
-    returns: '`{ apps, storage, googleScopes, taniumCac, pending }`',
-    notes: 'Local app directory and account labels. Poll until pending is null. No tokens or client credentials.',
+    returns: '`{ apps, bots, tasks, storage, googleScopes, taniumCac, pending }`',
+    notes: 'Local app directory, account labels and bot access. A null botIds includes future bots. Poll until pending is null. No tokens or client credentials.',
   }),
   connections('apps.connect', 'apps-connect', {
-    params: [appId, arg('token', v.string({ min: 6, max: 8192, nonBlank: true })), ...access],
+    params: [appId, arg('token', v.string({ min: 6, max: 8192, nonBlank: true })), ...access, selection],
     invalid: 'Invalid app connection.', returns: appView,
     notes: 'Checks the supplied token with a built-in app before saving. Scheduled reads require secure storage.',
   }),
   connections('apps.google', 'apps-google', {
-    params: [arg('scopes', v.appScopes()), ...access], invalid: 'Invalid Google access request.', returns: appView,
+    params: [arg('scopes', v.appScopes()), ...access, selection], invalid: 'Invalid Google access request.', returns: appView,
     notes: 'Starts the main-process client file chooser and Google consent for the selected app IDs.',
   }),
   connections('apps.tanium', 'apps-tanium', {
     params: [arg('host', v.string({ min: 4, max: 320, nonBlank: true })), arg('key', v.string({ min: 6, max: 8192, nonBlank: true })),
       ...access, arg('api', v.oneOf('gateway', 'gateway-cac', 'server'), { optional: true }),
-      arg('c2c', v.boolean(), { optional: true })],
+      arg('c2c', v.boolean(), { optional: true }), selection],
     invalid: 'Invalid Tanium connection.', returns: appView,
     notes: 'Verifies Gateway (default), Gateway with a Windows CAC (session only, optional cached C2C counts), or Server REST. The API and HTTPS host are fixed at sign-in. No key, hostname or certificate details return to the renderer.',
   }),
   connections('apps.cancel', 'apps-cancel', { returns: appView, notes: 'Cancels a sign-in or a connection check.' }),
   connections('apps.refresh', 'apps-refresh', { params: [appId], invalid: 'Invalid app.', returns: appView, notes: 'Checks the saved sign-in.' }),
   connections('apps.disconnect', 'apps-disconnect', { params: [appId], invalid: 'Invalid app.', returns: appView, notes: 'Removes access locally.' }),
+  connections('apps.botAccess', 'apps-bot-access', {
+    params: [appId, arg('botIds', botIds), arg('revision', v.string({ min: 64, max: 64 }))],
+    invalid: 'Invalid bot access.', returns: appView,
+    notes: 'Save all bots (null) or a nonempty selection after reviewing this account, its bots and scheduled tasks. Main validates the revision and owner identities.',
+  }),
   connections('apps.scheduled', 'apps-scheduled', {
     params: [appId, arg('allow', v.boolean())], invalid: 'Invalid app access.', returns: appView, notes: 'Allows or stops scheduled reads of a saved account.',
   }),

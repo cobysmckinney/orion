@@ -594,7 +594,7 @@ export const DEMO_REFUSES = Object.freeze([
   ...['setChannel', 'install', 'turnOnAutomatic', 'restart', 'allowTrayRestart', 'retry', 'dismissFallback'].map(name => `updates.${name}`),
   ...['signIn', 'cancelSignIn', 'signOut', 'refresh'].map(name => `connections.${name}`),
   ...['signIn', 'cancelSignIn', 'switchAccount', 'signOut'].map(name => `connections.github.${name}`),
-  ...['connect', 'google', 'tanium', 'cancel', 'refresh', 'disconnect', 'scheduled'].map(name => `connections.apps.${name}`),
+  ...['connect', 'google', 'tanium', 'cancel', 'refresh', 'disconnect', 'scheduled', 'botAccess'].map(name => `connections.apps.${name}`),
   ...['download', 'cancel', 'remove', 'prepare', 'transcribe', 'cancelTranscription'].map(name => `dictation.${name}`),
 ]);
 

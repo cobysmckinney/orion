@@ -4251,7 +4251,8 @@ try {
   await js("document.querySelector('#settings-connection-tanium .app-row').click()");
   const tanium = '#settings-connection-tanium';
   await until(`!!document.querySelector('${tanium} input[type=password]')`);
-  assert.equal(await js(`document.querySelectorAll('${tanium} input:checked').length`), 0);
+  assert.equal(await js(`document.querySelectorAll('${tanium} input[type=checkbox]:checked').length`), 0);
+  assert.equal(await js(`document.querySelector('${tanium} input[type=radio]:checked').parentElement.textContent.startsWith('All bots')`), true);
   assert.equal(await js(`document.querySelector('${tanium} select').value`), 'gateway');
   assert.equal(await js(`document.querySelector('${tanium} option[value=gateway-cac]').disabled`), process.platform !== 'win32');
   // Exercise the session-only form even on Linux. Stand in for the native

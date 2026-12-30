@@ -6,7 +6,7 @@ Open **Apps & skills → Apps** and search by name or task. Select a row to see 
 - [GitHub](guide/getting-started.md#connect-github) uses your installed GitHub CLI and its accounts.
 - Google Workspace and the token-based apps below have read-only tools. Select the Google services you want or expand **What Gizmo can read** for a token-based app. Some services issue tokens that allow more than Gizmo uses. Choose the narrowest permissions that cover your task.
 
-Any bot can request data from a connected app in chat. The results can be sent to the model service handling the request and kept with the conversation. Use the account controls for credentials. Never paste tokens, client files or passwords into chat.
+By default all bots can request data from a connected app in chat. For Google Workspace and token-based apps you can limit access to specific bots. The results can be sent to the model service handling the request and kept with the conversation. Use the account controls for credentials. Never paste tokens, client files or passwords into chat.
 
 ## Google Workspace
 
@@ -93,11 +93,17 @@ If your organization collects **C2C Compliance Status** in Tanium Data Service, 
 
 The connector has no commands to deploy patches, restart computers, run custom queries or change the environment. The [Windows skills](skills-and-subagents.md#optional-skills) can also work from redacted information you provide without a Tanium account.
 
+## Choose which bots can use an account
+
+When connecting Google Workspace or a token-based app, choose **All bots** to include Gizmo and any bots you create later, or **Selected bots** to name the bots that can use the account. In a connected account, choose **Change bot access**. Review the bots and tasks affected, then choose **Save bot access**. The list distinguishes tasks with a known source from tasks that might use the account.
+
+The choice applies to connected-app tools in chat, helpers, scheduled tasks, Gmail watches and Linear status triggers. Renaming a bot keeps its access. Deleting it and creating a bot with the same name does not transfer access. A restricted connection is unavailable to older versions of Gizmo. Reconnecting a saved app starts with its previous bot selection. Microsoft 365, GitHub CLI and website sign-ins in the browser are separate.
+
 ## Storage and scheduled access
 
 **Remember on this computer** saves sign-in data using Windows account encryption, macOS Keychain or the Linux desktop keyring. Leave it off for a connection that lasts only until the current Gizmo process exits. If secure storage is unavailable, only a temporary connection is offered. Reconnect apps after moving to another computer. A Gizmo data export leaves these credentials behind even when you include model keys.
 
-Scheduled reads start off for Google Workspace and the token-based apps. For an unattended task, remember the account and turn on **Allow scheduled reads** for that app. This permits scheduled tasks across your bots to use its read operations. Turn it off to keep using the account only in chat. A locked or unavailable keyring may prevent a scheduled check.
+Scheduled reads start off for Google Workspace and the token-based apps. For an unattended task, remember the account and turn on **Allow scheduled reads** for that app. Only the bots you chose can use it. Service permissions, blocks and approval rules still apply. Turn it off to keep using the account only in chat. A locked or unavailable keyring may prevent a scheduled check.
 
 Use **Check now** to test access. If Google refreshed your sign-in while the keyring was locked, unlock it and choose **Check now** to finish removing the old credential.
 

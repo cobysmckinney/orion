@@ -47,8 +47,9 @@ export function ReplyWatch({ owner, onSave, onCancel, context, scheduler }) {
   const now = useMinute();
   const api = window.orion;
   const hint = !query && provider === origin.provider ? origin.hint : '';
-  const threads = useLoader(() => provider === 'gmail' ? api.gmail.threads(query, hint) : api.outlook.threads(query, hint),
-    null, JSON.stringify([provider, query, hint]));
+  const botId = owner.id === MAIN_BOT ? null : owner.id;
+  const threads = useLoader(() => provider === 'gmail' ? api.gmail.threads(query, hint, botId) : api.outlook.threads(query, hint),
+    null, JSON.stringify([provider, query, hint, botId]));
   const mailboxStatus = threads.data?.needsSignIn || (!threads.data && !query) || (provider === 'gmail' && threads.error);
   const chosen = choice ?? threads.data?.suggested ?? '';
   const selected = !threads.error && threads.data?.rows.find(row => row.choice === chosen);
@@ -70,7 +71,7 @@ export function ReplyWatch({ owner, onSave, onCancel, context, scheduler }) {
   async function save() {
     if (!selected || search.trim() !== query) throw new Error('Choose a conversation to watch.');
     if (problem) throw new Error(problem);
-    const args = [chosen, owner.id === MAIN_BOT ? null : owner.id, mode, minutes, deadline];
+    const args = [chosen, botId, mode, minutes, deadline];
     const view = await (provider === 'gmail' ? api.gmail.watch(...args) : api.outlook.watch(...args));
     onSave(view);
   }
