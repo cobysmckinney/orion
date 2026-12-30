@@ -2,6 +2,7 @@
 // ~/.edith/index/sessions.json (term counts per session file), refreshed
 // incrementally by file size and modification time, and ranked with BM25.
 // Snippets are read from the session file at query time and redacted.
+import { isDeepStrictEqual } from "node:util";
 import { loadSession, recallCandidates, sessionKeyHolds } from "../sessions.js";
 import { HOST_RESULT_PREFIX, isInternalUserMessage, startsWithMarker } from "../context.js";
 import { readIndex, writeIndex } from "./session-index-store.js";
@@ -187,22 +188,42 @@ function rankEntries(docs, terms, { k1 = 1.2, b = 0.75 } = {}) {
 
 // Look up whole indexed words, including plurals and compatibility forms.
 // Take the offset before normalization, which can change a word's length.
-function snippetOffset(text, terms) {
+function snippetOffset(text, matches) {
   for (const match of text.matchAll(/[\p{L}\p{M}\p{N}_]+/gu)) {
-    if (tokenize(match[0]).some((term) => terms.has(term))) return match.index;
+    if (tokenize(match[0]).some(matches)) return match.index;
   }
   return -1;
 }
 
-// Only a message that holds a term is redacted, and its snippet is cut from
-// the redacted text (#526): a long session is not redacted whole for one line.
-function snippets(id, terms, allowed) {
-  let texts;
+function currentMatch({ id, doc }, allowed) {
   try {
     const session = loadSession(id);
-    if (!allowed(session)) return null;
-    texts = rawMessageTexts(session.messages);
+    return allowed(session) && session.conversationId === doc.conversationId && sessionKeyHolds(id, doc.key) ? session : null;
   } catch { return null; }
+}
+
+// BM25 can favor a short early save. Keep its score for the conversation,
+// but read the latest match that carries the same messages in order. Try
+// newest first and bound the extra file reads even for a chat with many forks.
+const MAX_CONTINUATION_READS = 4;
+function continuedMatch(hit, session, matches, allowed, check) {
+  const newer = matches.filter(({ doc }) => doc.savedAt > hit.doc.savedAt)
+    .sort((a, b) => String(b.doc.savedAt).localeCompare(String(a.doc.savedAt)));
+  for (const candidate of newer.slice(0, MAX_CONTINUATION_READS)) {
+    check?.();
+    const next = currentMatch(candidate, allowed);
+    if (next && next.messages.length >= session.messages.length &&
+        session.messages.every((message, index) => isDeepStrictEqual(message, next.messages[index]))) {
+      return { ...candidate, session: next };
+    }
+  }
+  return { ...hit, session };
+}
+
+// Only a message that holds a term is redacted, and its snippet is cut from
+// the redacted text (#526): a long session is not redacted whole for one line.
+function snippets(messages, terms) {
+  const texts = rawMessageTexts(messages);
   const found = [];
   const wanted = new Set(terms);
   const mentions = (text) => { const lower = text.normalize("NFKC").toLowerCase(); return terms.some((term) => lower.includes(term)); };
@@ -213,7 +234,7 @@ function snippets(id, terms, allowed) {
       if (!roles.includes(entry.role) || !mentions(entry.text)) continue;
       const { role } = entry;
       const text = redactedText(entry);
-      const at = snippetOffset(text, wanted);
+      const at = snippetOffset(text, term => wanted.has(term));
       if (at < 0) continue;
       const start = Math.max(0, at - 100);
       found.push({ role, text: `${start ? "…" : ""}${text.slice(start, at + 200).replace(/\s+/g, " ").trim()}${at + 200 < text.length ? "…" : ""}` });
@@ -235,16 +256,21 @@ export function searchSessions(query, limit = 5, check, onIndex) {
   // cannot affect this bot's rankings or crowd its results out.
   const docs = Object.entries(index.docs).filter(([, doc]) => !doc.invalid && allowed(doc));
   const terms = [...new Set(tokenize(query))];
+  const ranked = rankEntries(docs, terms);
+  const matches = Map.groupBy(ranked, hit => hit.doc.conversationId);
   const seen = new Set();
   const results = [];
   const visible = recallFilter();
-  for (const { id, doc, score } of rankEntries(docs, terms)) {
+  for (const hit of ranked) {
     check?.();
-    if (seen.has(doc.conversationId)) continue;
-    const excerpts = snippets(id, terms, visible);
-    if (!excerpts || !sessionKeyHolds(id, doc.key)) continue;
+    if (seen.has(hit.doc.conversationId)) continue;
+    const original = currentMatch(hit, visible);
+    if (!original) continue;
+    const { id, doc, session } = continuedMatch(hit, original, matches.get(hit.doc.conversationId), visible, check);
+    const excerpts = snippets(session.messages, terms);
+    if (!sessionKeyHolds(id, doc.key)) continue;
     seen.add(doc.conversationId);
-    results.push({ session_id: id, title: doc.title, date: doc.savedAt, score: Number(score.toFixed(3)),
+    results.push({ session_id: id, title: doc.title, date: doc.savedAt, score: Number(hit.score.toFixed(3)),
       ...(doc.scheduled ? { scheduled: true } : {}), ...(doc.unresolved ? { unresolved: doc.unresolved } : {}), snippets: excerpts });
     if (results.length >= count) break;
   }
@@ -256,53 +282,78 @@ export function searchSessions(query, limit = 5, check, onIndex) {
 }
 
 // session_read: an excerpt of one saved session's messages, redacted and
-// bounded. Tool results are shortened to a summary line. Starts at offset
-// (a message index), else a little before the first message matching query,
-// else at the beginning; next_offset continues where the excerpt stopped.
+// bounded. next_offset pages between messages. Each shortened message can
+// also be read in pieces using its index and next_char_offset.
 const READ_MAX_CHARS = 12_000;
 const READ_MAX_MESSAGES = 30;
 const READ_MESSAGE_CHARS = 2_000;
 const READ_TOOL_CHARS = 300;
 const READ_CONTEXT_BEFORE = 2;
 
-const shorten = (text, limit) => {
-  const value = text.replace(/\s+/g, " ").trim();
-  return value.length > limit ? `${value.slice(0, limit)}… [${value.length} characters]` : value;
-};
-
 function firstMatch(texts, query) {
   const terms = [...new Set(tokenize(query))];
-  if (!terms.length) return -1;
-  return texts.findIndex(({ text }) => tokenize(text).some((word) => terms.some((term) => termMatches(term, word))));
+  if (!terms.length) return null;
+  const matches = word => terms.some(term => termMatches(term, word));
+  for (const [index, entry] of texts.entries()) {
+    const text = redactedText(entry);
+    const at = snippetOffset(text, matches);
+    if (at >= 0) return { index, at, text };
+  }
+  return null;
 }
 
-export function readSessionExcerpt(sessionId, { query, offset } = {}) {
+// Positions refer to the redacted text, before collapsing whitespace. Keep
+// a surrogate pair together when a page boundary falls in the middle.
+function boundary(text, at) {
+  return /[\uD800-\uDBFF]/.test(text[at - 1]) && /[\uDC00-\uDFFF]/.test(text[at]) ? at - 1 : at;
+}
+
+function messageExcerpt(entry, index, match, charOffset) {
+  const { role } = entry;
+  const text = match?.text ?? redactedText(entry);
+  const limit = role === "tool" ? READ_TOOL_CHARS : READ_MESSAGE_CHARS;
+  if (charOffset !== undefined && charOffset >= text.length) throw new Error("char_offset is past the end of the message.");
+  const from = match ? Math.max(0, Math.min(match.at - limit / 2, text.length - limit)) : charOffset ?? 0;
+  const start = boundary(text, from);
+  const end = boundary(text, Math.min(text.length, start + limit));
+  const value = text.slice(start, end).replace(/\s+/g, " ").trim();
+  const more = end < text.length;
+  return { index, role, text: `${start ? "…" : ""}${value}${more ? `… [${text.length} characters]` : ""}`,
+    ...(start || more ? { char_offset: start } : {}), ...(more ? { next_char_offset: end } : {}) };
+}
+
+export function readSessionExcerpt(sessionId, { query, offset, char_offset: charOffset } = {}) {
   if (typeof sessionId !== "string" || !sessionId) throw new Error("session_id is required (from session_search).");
   if (query !== undefined && (typeof query !== "string" || query.length > 500)) throw new Error("query must be at most 500 characters.");
   if (offset !== undefined && (!Number.isInteger(offset) || offset < 0)) throw new Error("offset must be a message index (0 or more).");
+  if (charOffset !== undefined && (!Number.isSafeInteger(charOffset) || charOffset < 0 || offset === undefined)) {
+    throw new Error("char_offset must be a nonnegative integer paired with a message offset.");
+  }
   let session;
   try {
     session = readForRecall(sessionId);
     if (!recallFilter()(session)) throw new Error("Unavailable session.");
   } catch { throw new Error(`No readable saved session ${JSON.stringify(sessionId.slice(0, 160))}.`); }
-  const texts = messageTexts(session.messages);
+  const texts = rawMessageTexts(session.messages);
+  if (charOffset !== undefined && offset >= texts.length) throw new Error("char_offset needs an existing message.");
   let start = offset ?? 0;
-  let note;
+  let note, match;
   if (offset === undefined && query?.trim()) {
-    const found = firstMatch(texts, query);
-    if (found >= 0) start = Math.max(0, found - READ_CONTEXT_BEFORE);
+    match = firstMatch(texts, query);
+    if (match) start = Math.max(0, match.index - READ_CONTEXT_BEFORE);
     else note = "No message matches the query; showing the beginning.";
   }
   const messages = [];
+  const maxMessages = charOffset === undefined ? READ_MAX_MESSAGES : 1;
   let used = 0;
   let index = start;
-  for (; index < texts.length && messages.length < READ_MAX_MESSAGES; index++) {
-    const { role, text } = texts[index];
-    const shown = shorten(text, role === "tool" ? READ_TOOL_CHARS : READ_MESSAGE_CHARS);
-    if (messages.length && used + shown.length > READ_MAX_CHARS) break;
-    used += shown.length;
-    messages.push({ index, role, text: shown });
+  for (; index < texts.length && messages.length < maxMessages; index++) {
+    const message = messageExcerpt(texts[index], index, index === match?.index ? match : null, charOffset);
+    if (messages.length && used + message.text.length > READ_MAX_CHARS) break;
+    used += message.text.length;
+    messages.push(message);
   }
   return { session_id: sessionId, title: session.title ?? "", date: session.savedAt ?? "", total_messages: texts.length, offset: start,
-    messages, ...(index < texts.length ? { next_offset: index } : {}), ...(note ? { note } : {}) };
+    messages, ...(messages.some(message => message.char_offset !== undefined) ? { partial: true } : {}),
+    ...(index < texts.length ? { next_offset: index } : {}), ...(note ? { note } : {}) };
 }

@@ -373,6 +373,59 @@ test("run_remote builds a per-host table and saves every host's full output", as
   assert.ok(!full.split("\n").slice(0, 3).join("\n").includes("hostname"), "the header never repeats the command");
 });
 
+test("run_remote shares the host limit across WinRM and SSH and keeps target order", async () => {
+  for (const parallel of [1, 2, 8]) {
+    const list = [winHost("web01"), sshHost("lin01"), winHost("web02")];
+    if (parallel === 8) {
+      for (let i = 3; i <= 10; i++) list.push(sshHost(`lin${i}`), winHost(`web${i}`));
+    }
+    const names = list.map(host => host.name);
+    const release = Promise.withResolvers();
+    let active = 0, peak = 0, batches = 0;
+    const hold = async count => {
+      active += count;
+      peak = Math.max(peak, active);
+      await release.promise;
+      active -= count;
+    };
+    const winrm = async request => {
+      batches++;
+      await hold(Math.min(request.hosts.length, request.parallel));
+      return request.hosts.map(host => ({ host: host.name, exit_code: 0 }));
+    };
+    const ssh = async host => {
+      await hold(1);
+      return { host: host.name, exit_code: 0 };
+    };
+    const pending = remote.runRemote({ hosts: names, command: "hostname", parallel }, { hosts: list, winrm, ssh });
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    const result = await pending;
+    assert.equal(peak, parallel, `parallel: ${parallel}`);
+    assert.equal(batches, 1);
+    assert.equal(result.summary.ok, list.length);
+    assert.deepEqual(result.results.map(row => row.host), names);
+  }
+});
+
+test("Stop while WinRM holds the only slot leaves SSH queued and unexecuted", async () => {
+  const controller = new AbortController();
+  const list = [winHost("web01"), sshHost("lin01")];
+  let sshStarted = false;
+  const winrm = async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    controller.abort();
+    return [{ host: "web01", exit_code: 0 }];
+  };
+  const ssh = async () => { sshStarted = true; return { host: "lin01", exit_code: 0 }; };
+  const result = await remote.runRemote({ hosts: ["web01", "lin01"], command: "hostname", parallel: 1 },
+    { hosts: list, winrm, ssh, signal: controller.signal });
+  assert.equal(sshStarted, false);
+  assert.equal(result.results[0].ok, true);
+  assert.equal(result.results[1].not_executed, true);
+  assert.equal(result.outcome_unknown, undefined);
+});
+
 test("run_remote limits parallel hosts and times out each host separately", async () => {
   const list = Array.from({ length: 7 }, (_, index) => sshHost(`lin${index}`));
   let running = 0;
@@ -597,11 +650,84 @@ test("WinRM run: sessions are created, reused, recreated when broken; per-host t
 
 test("a WinRM fan-out has the budget of all its waves, past run_shell's 300 s, and internal callers may raise a session's limit", async () => {
   const { normalizeShellTimeout } = await import("../src/shell.js");
+  const { MAX_INTERNAL_TIMEOUT_MS } = await import("../src/constants.js");
   // 30 hosts, 8 at a time, 90 s each: four waves.
-  assert.ok(remote.winRmRunBudget(30, 8, 90_000) > 4 * 90_000);
-  assert.ok(remote.winRmRunBudget(1, 1, 300_000) > 300_000, "one host at the maximum is not cut off by the outer limit");
+  const specs = Array.from({ length: 30 }, (_, i) => remote.winRmHostSpec(winHost(`web${i}`)));
+  assert.ok(remote.winRmRunBudget(specs, 8, 90_000) > 4 * 90_000);
+  assert.ok(remote.winRmRunBudget(specs.slice(0, 1), 1, 300_000) > 300_000, "one host at the maximum is not cut off by the outer limit");
+  assert.equal(remote.winRmRunBudget([...specs, ...specs], 1, 300_000), MAX_INTERNAL_TIMEOUT_MS);
   assert.equal(normalizeShellTimeout(900_000), 300_000, "tool arguments stay capped");
   assert.equal(normalizeShellTimeout(900_000, 1_200_000), 900_000);
+});
+
+test("WinRM budget covers sequential groups and each opening wave on both session limits", async () => {
+  const limitsFor = async hosts => {
+    let limits;
+    const session = { run: async ({ timeout_ms }, { maxTimeoutMs }) => {
+      limits = [timeout_ms, maxTimeoutMs];
+      return { not_executed: true };
+    } };
+    const winrm = remote.createWinRmTransport({ sessionFor: () => session });
+    await winrm({ hosts, command: "'done'", parallel: 8, timeoutMs: 1_000 });
+    return limits;
+  };
+  const groups = Array.from({ length: 5 }, (_, i) => winHost(`port${i}`, { port: 6000 + i, endpoint: "PowerShell.7" }));
+  const sequential = await limitsFor(groups);
+  assert.ok(Math.min(...sequential) > 5 * 12_000, "five 12-second openings must fit before commands start");
+  assert.deepEqual(sequential, [88_000, 88_000]); // Five opens, one command wave and the run margin.
+
+  const list = Array.from({ length: 9 }, (_, i) => winHost(`wave${i}`));
+  const fixed = await limitsFor(list.map(host => ({ ...host, endpoint: "PowerShell.7" })));
+  const auto = await limitsFor(list);
+  assert.deepEqual(fixed, [46_000, 46_000]); // Two opening waves and two command waves.
+  assert.deepEqual(auto, fixed.map(ms => ms + 2 * 15_000), "each wave may need the second endpoint");
+  list[8].address = list[0].address;
+  assert.deepEqual(await limitsFor(list), [46_000, 46_000], "aliases share openings but still need two command waves");
+});
+
+test("WinRM budget separates settings even when addresses match", () => {
+  const spec = remote.winRmHostSpec(winHost("one", { endpoint: "PowerShell.7" }));
+  const groups = [spec, { ...spec, use_ssl: true }, { ...spec, credential_path: "fixture-a" },
+    { ...spec, credential_path: "fixture-b" }, { ...spec, endpoints: ["Microsoft.PowerShell"] },
+    { ...spec, endpoints: remote.winRmEndpoints("auto") }];
+  assert.equal(remote.winRmRunBudget(groups, 8, 1_000), 7 * 15_000 + 3_000 + 10_000);
+});
+
+test("WinRM recovery distinguishes queued, issuing, running and finished hosts", async () => {
+  const snapshots = [
+    { host: "queued" },
+    { host: "issuing", issuing: true },
+    { host: "running", started: true },
+    { host: "finished", started: true, exit_code: 0, output: "done" },
+    { host: "refused", connect_failed: true, error: "Could not connect." },
+  ];
+  const list = snapshots.map(row => winHost(row.host));
+  for (const stop of [{ cancelled: true }, { timed_out: true }, { error: "Session lost." }]) {
+    const session = { run: async ({ command }) => {
+      const encoded = /\$__spec = .*FromBase64String\('([^']+)'/.exec(command)[1];
+      const spec = JSON.parse(Buffer.from(encoded, "base64").toString("utf8"));
+      snapshots.forEach((row, i) => writeFileSync(join(spec.result_dir, `host-${i}.json`), JSON.stringify(row)));
+      return stop;
+    } };
+    const winrm = remote.createWinRmTransport({ sessionFor: () => session });
+    const result = await remote.runRemote({ hosts: list.map(host => host.name), command: "'done'" }, { hosts: list, winrm });
+    const [queued, issuing, running, finished, refused] = result.results;
+    assert.equal(queued.not_executed, true);
+    assert.equal(queued.outcome_unknown, undefined);
+    for (const row of [issuing, running]) {
+      assert.equal(row.not_executed, undefined, row.host);
+      assert.equal(row.outcome_unknown, true, row.host);
+      assert.equal(row.cancelled, stop.cancelled, row.host);
+      assert.equal(row.timed_out, stop.timed_out, row.host);
+      assert.match(row.error, /outcome is unknown/);
+    }
+    assert.equal(finished.ok, true);
+    assert.equal(finished.output_head, "done");
+    assert.equal(refused.connect_failed, true);
+    assert.equal(refused.outcome_unknown, undefined);
+    assert.equal(result.outcome_unknown, true);
+    assert.match(result.error_summary, /before retrying/);
+  }
 });
 
 // Invoke-Command -AsJob as a job inside the session's own process, which is
@@ -636,6 +762,7 @@ function global:Invoke-Command {
   [CmdletBinding()] param($Session, [scriptblock]$ScriptBlock, $ArgumentList, [switch]$AsJob)
   $job = New-Object FakeRemotingJob ($ScriptBlock.ToString(), [object[]]@($ArgumentList))
   $PSCmdlet.JobRepository.Add($job)
+  if ($Session.ComputerName -eq $global:PauseAfterSubmit) { Start-Sleep -Seconds 120 }
   $job
 }
 `;
@@ -664,11 +791,11 @@ function global:Receive-Job {
   assert.match(rows[1].output, /done/);
 });
 
-test("a stopped WinRM fan-out keeps finished hosts and says which hosts never started", { skip: !windows, timeout: 240_000 }, async () => {
+for (const phase of ["running", "issuing"]) test(`a stopped WinRM fan-out keeps finished hosts and says which hosts never started (${phase})`, { skip: !windows, timeout: 240_000 }, async () => {
   const session = new PowerShellSession({ cwd: root, stopGraceMs: 5_000 });
   sessions.push(session);
   assert.equal((await session.run({ command: FAKE_REMOTING })).exit_code, 0);
-  const jobs = await session.run({ command: IN_PROCESS_JOBS });
+  const jobs = await session.run({ command: IN_PROCESS_JOBS + (phase === "issuing" ? "\n$global:PauseAfterSubmit = 'wave02.corp.example'" : "") });
   assert.equal(jobs.exit_code, 0, jobs.stderr);
   const winrm = remote.createWinRmTransport({ sessionFor: () => session });
   const marks = mkdtempSync(join(root, "fanout-"));
@@ -684,9 +811,11 @@ test("a stopped WinRM fan-out keeps finished hosts and says which hosts never st
   const byName = Object.fromEntries(result.results.map((row) => [row.host, row]));
   assert.equal(byName.wave01.ok, true, JSON.stringify(result.results));
   assert.equal(byName.wave02.cancelled, true, JSON.stringify(result.results));
+  assert.equal(byName.wave02.not_executed, undefined);
   assert.equal(byName.wave02.outcome_unknown, true);
   assert.equal(result.outcome_unknown, true);
   assert.equal(byName.wave03.not_executed, true, JSON.stringify(result.results));
+  assert.equal(byName.wave03.outcome_unknown, undefined);
   assert.match(byName.wave03.error, /Not started/);
 });
 
@@ -1056,16 +1185,31 @@ test("ssh arguments are an array with a validated address after --", () => {
   assert.throws(() => remote.sshArguments({ name: "x", address: "ok.example", user: "a b", transport: "ssh" }, "id"), /Invalid user/);
 });
 
-test("runSsh spawns ssh without a shell and reports exit codes and auth failures", async () => {
+test("runSsh distinguishes explicit connection failures from an uncertain exit 255", async () => {
   const calls = [];
+  const replies = new Map([
+    ["denied.example", ["", "Permission denied (publickey).\n"]],
+    ["account.example", ["", "ops@account.example: Permission denied (publickey,keyboard-interactive).\r\n"]],
+    ["key.example", ["", "Host key verification failed.\n"]],
+    ["refused.example", ["", "ssh: connect to host refused.example port 22: Connection refused\n"]],
+    ["dns.example", ["", "ssh: Could not resolve hostname dns.example: Name or service not known\n"]],
+    ["lost.example", ["Report saved\n", "Connection to lost.example closed by remote host.\n"]],
+    ["silent.example", ["", "client_loop: send disconnect: Broken pipe\n"]],
+    ["empty.example", ["", ""]],
+    ["conflict.example", ["Report saved\n", "Permission denied (publickey).\n"]],
+    ["mixed.example", ["", "Report saved\nPermission denied (publickey).\n"]],
+    ["nested.example", ["", "ssh: connect to host other.example port 22: Connection refused\n"]],
+  ]);
   const fakeSpawn = (exe, args, options) => {
     calls.push({ exe, args, options });
     const child = new EventEmitter();
     child.stdout = new PassThrough(); child.stderr = new PassThrough();
     child.kill = () => {};
     setImmediate(() => {
-      if (args.at(-2) === "denied.example") { child.stderr.end("Permission denied (publickey).\n"); child.stdout.end(); child.emit("close", 255); }
-      else { child.stdout.end("edith-ok\n"); child.stderr.end(); child.emit("close", 0); }
+      const reply = replies.get(args.at(-2));
+      child.stdout.end(reply ? reply[0] : "edith-ok\n");
+      child.stderr.end(reply?.[1]);
+      child.emit("close", reply ? 255 : 0);
     });
     return child;
   };
@@ -1079,6 +1223,31 @@ test("runSsh spawns ssh without a shell and reports exit codes and auth failures
   const denied = await remote.runSsh({ ...sshHost("x"), address: "denied.example" }, "id", { spawnProcess: fakeSpawn });
   assert.equal(denied.exit_code, 255);
   assert.match(denied.error, /key authentication only/);
+  assert.equal(denied.outcome_unknown, undefined);
+
+  const list = [sshHost("lin01"), ...Array.from(replies.keys(), address => sshHost(address.split(".")[0], { address }))];
+  const ssh = (host, command, options) => remote.runSsh(host, command, { ...options, spawnProcess: fakeSpawn });
+  const writeOutput = entry => writeOutputFile({ ...entry, root: join(root, "outputs") });
+  const result = await remote.runRemote({ hosts: list.map(host => host.name), command: "echo report" }, { hosts: list, ssh, writeOutput });
+  const rows = Object.fromEntries(result.results.map(row => [row.host, row]));
+  assert.equal(rows.lin01.ok, true);
+  assert.equal(rows.lost.output_head, "Report saved\n");
+  assert.match(rows.lost.stderr_tail, /closed by remote host/);
+  for (const row of [rows.lost, rows.silent, rows.empty, rows.conflict, rows.mixed, rows.nested]) {
+    assert.equal(row.exit_code, 255);
+    assert.equal(row.outcome_unknown, true, row.host);
+    assert.equal(row.connect_failed, undefined, row.host);
+    assert.doesNotMatch(row.error, /key authentication only/);
+  }
+  for (const row of [rows.denied, rows.account, rows.key, rows.refused, rows.dns]) {
+    assert.equal(row.connect_failed, true, row.host);
+    assert.equal(row.outcome_unknown, undefined, row.host);
+  }
+  assert.equal(result.outcome_unknown, true);
+  assert.match(result.error_summary, /Check those hosts before retrying/);
+  const full = readFileSync(result.full_output_path, "utf8");
+  assert.match(full, /lost \(ssh, outcome unknown, exit 255,.*\nerror: .*\nReport saved/);
+  assert.match(full, /denied \(ssh, failed, exit 255,/);
 });
 
 test("Windows SSH hosts run pwsh, fall back to powershell only when pwsh is missing, and remember it", async () => {

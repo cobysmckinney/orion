@@ -68,20 +68,29 @@ function reader(connection, expected, send, job, guard) {
   return { account, get, check };
 }
 
+async function selfAddresses(get, account) {
+  const { data: me } = await get('/me', { $select: 'mail,userPrincipalName' });
+  const profile = [me?.mail, me?.userPrincipalName].filter(value => value != null);
+  if (profile.some(value => typeof value !== 'string') || !profile.some(value => value.trim())) throw new Error(incomplete);
+  return [...new Set([account.username, ...profile].map(value => value.trim().toLowerCase()).filter(Boolean))];
+}
+
 // A fixed Inbox read with immutable IDs. An incomplete window cannot
 // authorize a response or advance the event cursor.
 export function outlookInbox(expected, { connection = sharedGraphConnection(), send = sendGraphRequest, guard } = {}) {
   const { account, get, check } = reader(connection, expected, send, null, guard);
   const path = '/me/mailFolders/inbox/messages';
   async function read(since) {
+    const self = await selfAddresses(get, account);
     const result = await get(path, { $select: 'id,receivedDateTime,isDraft,from,sender,subject',
       $filter: 'receivedDateTime ge ' + new Date(since).toISOString(), $top: 50 });
     if (!Array.isArray(result.items) || result.next_link || result.items.length > 50) throw new Error(incomplete);
-    const self = account.username.trim().toLowerCase();
     return result.items.flatMap(row => {
       if (typeof row?.isDraft !== 'boolean') throw new Error(incomplete);
-      const from = address(row.from) || address(row.sender);
-      if (row.isDraft || from === self || address(row.sender) === self) return [];
+      // A delegate can send on another mailbox's behalf. Either address
+      // can identify our own mail, but only From can satisfy a From rule.
+      const from = address(row.from);
+      if (row.isDraft || !from || self.includes(from) || self.includes(address(row.sender))) return [];
       return [{ id: row.id, at: Date.parse(row.receivedDateTime), from, subject: row.subject ?? '' }];
     });
   }
@@ -164,9 +173,8 @@ export function outlookPicker({ connection = sharedGraphConnection(), send = sen
     const { id, title, account, anchor } = selected;
     const { get } = reader(connection, account, send);
     const { data: sent } = await get('/me/mailFolders/sentitems', { $select: 'id' });
-    const { data: me } = await get('/me', { $select: 'mail,userPrincipalName' });
-    if (!sent?.id || !(me?.mail || me?.userPrincipalName)) throw new Error(incomplete);
-    const self = [...new Set([account.username, me.mail, me.userPrincipalName].filter(Boolean).map(s => s.toLowerCase()))];
+    if (!sent?.id) throw new Error(incomplete);
+    const self = await selfAddresses(get, account);
     // DateTimeReceived can have only second precision. Cover the whole
     // snapshot request, using immutable IDs to exclude mail already seen.
     const started = now();

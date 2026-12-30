@@ -143,8 +143,9 @@
 //                every call; claim is undefined when prepare made none. This
 //                refusal is the call's result and is recorded in task
 //                evidence like any other not-executed result.
-//     afterEvidence(evidence, ctx): after a call's outcome was recorded in
-//                the frame's task evidence.
+//     afterEvidence(evidence, ctx): after any frame records a call's outcome.
+//                Receives the root task's evidence, whose records() includes
+//                the subagents' records.
 //   session:     per-task state saved with sessions and recovery checkpoints,
 //                optional: { field, validate, save, restore }.
 //                Declare field, validate and keepNewest in session-fields.js
@@ -154,9 +155,10 @@
 //                Only called for a present (non-null) value; taskId is the
 //                saved task evidence's id (undefined without evidence).
 //     save(state) → value or null
-//     restore(state, value, { taskId }): on resume, recovery and a new task
-//                (value is then undefined). Keep the value only when it
-//                belongs to taskId.
+//     restore(state, value, { taskId, taskEvidence }): on resume, recovery
+//                and a new task (value is then undefined). Keep the value
+//                only when it belongs to taskId. taskEvidence is the saved
+//                record for that task, if present.
 //     userMessage(state, { taskId, userText }): optional. Apply task restrictions
 //                on new messages, including continuations and in-turn updates.
 //     keepNewest(value) → boolean, optional: true keeps the newest recovery
@@ -521,7 +523,8 @@ export function featureSessionFields(states = {}) {
 
 // Restores (or, with no saved fields, clears) each feature's per-task state.
 export function restoreFeatureSessionFields(states = {}, saved = {}, taskId) {
-  for (const feature of sessionFeatures()) feature.session.restore(states[feature.name], saved[feature.session.field], { taskId });
+  const taskEvidence = saved.taskEvidence?.taskId === taskId ? saved.taskEvidence : null;
+  for (const feature of sessionFeatures()) feature.session.restore(states[feature.name], saved[feature.session.field], { taskId, taskEvidence });
 }
 
 export function applyFeatureMessage(states, taskId, userText) {

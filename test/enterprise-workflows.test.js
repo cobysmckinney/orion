@@ -1031,7 +1031,7 @@ test("an explicit rule gates drafts and a denied send stops later calls", async 
   assert.equal(toolResult(askAgent, "ask-send").denied, true);
   const skipped = toolResult(askAgent, "ask-archive-after-send");
   assert.equal(skipped.not_executed, true);
-  assert.match(skipped.error, /earlier operation in this reply \(graph_request\) failed/);
+  assert.match(skipped.error, /earlier operation in this reply \(graph_request\) did not run/);
   assert.equal(tenant.messages.get("msg-exec-1").folder, "inbox", "original message stayed in inbox");
   assert.equal(tenant.totalExternalEffects(), 0);
 
