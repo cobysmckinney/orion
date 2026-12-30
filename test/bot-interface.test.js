@@ -292,11 +292,16 @@ test("previously saved custom colors are opaque RGB values with visible eyes, ne
 
 test("only the matching instructions get a template suggestion, even after renaming", () => {
   const opening = mission => botChatStarters({ name: "Inbox", mission })[0];
-  const labels = ["Prioritize mail", "Polish a draft", "Compare sources", "Today’s brief"];
+  const labels = ["Check my inbox", "Polish a draft", "Compare sources", "Check my inbox"];
   for (const [index, label] of labels.entries()) {
     const item = opening(BOT_STARTERS[index].instructions);
     assert.equal(item.label, label);
-    assert.ok(item.icon && item.text.trim());
+    assert.ok(item.icon);
+    if (label === "Check my inbox") {
+      assert.equal(item.inbox, true);
+      assert.equal(Boolean(item.daily), index === 3);
+      assert.equal(item.text, undefined);
+    } else assert.ok(item.text.trim());
   }
   assert.equal(opening(DEFAULT_MISSION).label, "Plan a task");
   assert.equal(opening("Take meeting notes.").label, "Work with me");

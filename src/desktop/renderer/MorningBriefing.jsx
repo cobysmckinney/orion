@@ -67,7 +67,7 @@ export function MorningSetup({ bot, task, scheduler, onRetry, onStart }) {
       await onStart({ botId: bot.id, schedule, briefSource, prompt, identity: account.identity });
     }
   }, () => setAccount(null));
-  if (!task) return <p className="page-note">No starter task found. Use Set up a daily brief to add a new schedule.</p>;
+  if (!task) return <p className="page-note">No starter task found. Use Check my inbox to add a new schedule.</p>;
   if (task.enabled) return <p role="status" className="page-note">Morning briefing is on · {describeSchedule(task.schedule)}. Automatic follow-ups remain off.</p>;
   return <section className="briefing-sample briefing-setup" aria-label="Morning briefing setup" aria-busy={saving}>
     <h3>Morning briefing · Paused</h3>

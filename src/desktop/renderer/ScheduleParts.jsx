@@ -24,7 +24,7 @@ export function WhenFields({ form, input, allowManual, allowLastDay, schedule, i
   const needsTime = ['weekdays', 'daily', 'weekly'].includes(kind);
   return <>
     <div className="when-fields">
-      <Field label="When to run">
+      <Field label={preview.brief ? 'Run once or repeat' : 'When to run'}>
         <Select {...input('kind')}>
           {allowManual && <option value="manual">On demand</option>}
           <option value="weekdays">Weekdays</option>

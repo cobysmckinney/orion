@@ -440,12 +440,13 @@ function fakeProvider(request, response, body, models) {
 
 // Exercise selection through the real bridge and request builder without
 // signing in, sending a token anywhere or changing the test user's mail.
-async function withOutlookMailbox(check) {
+async function withOutlookMailbox(check, reads = 4) {
   const { sharedGraphConnection } = await import('../src/graph/connection.js');
   const { cloudNamed } = await import('../src/graph/clouds.js');
   const { session } = sharedGraphConnection();
   const { status, accessToken } = session;
-  const account = { username: 'work@example.org', tenant: 'test', cloud: 'Global', signed_in_at: new Date().toISOString() };
+  const account = { username: 'work@example.org', tenant: 'test', cloud: 'Global', signed_in_at: new Date().toISOString(),
+    permissions: ['Mail.Read', 'Calendars.Read', 'User.Read'] };
   const fetch = globalThis.fetch;
   const requests = [];
   try {
@@ -462,7 +463,7 @@ async function withOutlookMailbox(check) {
         parentFolderId: 'inbox', webLink: 'https://outlook.office.com/mail/inbox/id/one' }] });
     };
     await check();
-    assert.deepEqual(requests, ['GET', 'GET', 'GET', 'GET']);
+    assert.deepEqual(requests, Array(reads).fill('GET'));
   } finally {
     session.status = status;
     session.accessToken = accessToken;
@@ -477,7 +478,7 @@ async function withGmailMailbox(check, expected = ['messages', 'messages/other',
   const { appService } = await import('../src/apps/index.js');
   const { GOOGLE_APP } = await import('../src/apps/google.js');
   const { AppProblem } = await import('../src/apps/request.js');
-  const { gmailAccount, gmailHeaders } = appService;
+  const { gmailAccount, gmailHeaders, directory } = appService;
   const account = { address: 'team@example.org', ref: 'fixture-google' };
   const rows = ['other', 'quote'].map(id => ({
     id, threadId: 'thread-' + id, labelIds: ['INBOX'], internalDate: String(Date.now() - 60000),
@@ -502,6 +503,7 @@ async function withGmailMailbox(check, expected = ['messages', 'messages/other',
     return rows.find(row => path === 'messages/' + row.id);
   }
   try {
+    appService.directory = () => ({ apps: [{ id: 'google', connection: { account: account.address, scheduled: true, granted: ['gmail'] } }] });
     appService.gmailAccount = expected => {
       if (expected) assert.deepEqual(expected, account);
       return account;
@@ -514,7 +516,7 @@ async function withGmailMailbox(check, expected = ['messages', 'messages/other',
     await check();
     assert.deepEqual(requests, expected);
   } finally {
-    Object.assign(appService, { gmailAccount, gmailHeaders });
+    Object.assign(appService, { gmailAccount, gmailHeaders, directory });
   }
 }
 
@@ -3817,9 +3819,65 @@ try {
     await click('.task-dialog .editor-actions [type=button]');
     assert.equal(readJobs().find(job => job.id === saved.id).last_day, secondLocalDay);
     assert.equal(saved.runs, 0);
-    await click('.task-shortcuts button:last-child');
-    await until("document.querySelector('.task-dialog textarea')?.value.includes('Waiting on others')");
-    await click('.task-dialog .editor-actions [type=button]');
+    // Opening and editing an inbox draft reads account metadata only. This
+    // profile keeps the scheduler off, so a ready account is available now.
+    const inboxAccount = (source, text) => `document.querySelector('.brief-sources [data-source="${source}"]')?.textContent.includes('${text}')`;
+    const newInbox = async () => {
+      assert.equal(await js("document.querySelector('.task-shortcuts button:last-child').textContent.trim()"), 'Check my inbox');
+      await click('.task-shortcuts button:last-child');
+      await until("document.querySelector('.task-dialog textarea')?.value.includes('Waiting on others')");
+      assert.equal(await js("document.querySelector('.task-dialog').getAttribute('aria-label')"), 'Check my inbox');
+      assert.equal(await js("document.querySelector('.task-dialog .when-fields select').value"), 'once');
+      assert.equal(await js("document.querySelector('#brief-calendar').checked"), false);
+    };
+    await withGmailMailbox(async () => {
+      await newInbox();
+      await until(inboxAccount('gmail', 'Available now'));
+      assert.equal(await js("document.querySelector('.brief-sources select').value"), 'google');
+      assert.match(await js("document.querySelector('.brief-preview').textContent"), /Read only.*mail only/);
+      await shotAcross('inbox-once', null, async () => {
+        assert.equal(await js("document.querySelector('.task-dialog').scrollWidth <= document.querySelector('.task-dialog').clientWidth"), true);
+        assert.equal(await js("document.querySelector('.task-dialog .editor-actions').getBoundingClientRect().bottom <= innerHeight"), true);
+      });
+      await click('#brief-calendar');
+      await until(inboxAccount('calendar', 'select Calendar'));
+      assert.match(await js("document.querySelector('.task-dialog textarea').value"), /Meeting prep/);
+      await shot('inbox-missing-calendar');
+      await fill('.task-dialog textarea', 'Prioritize supplier replies.');
+      await click('#brief-calendar');
+      await until(inboxAccount('gmail', 'Available now'));
+      assert.equal(await js("document.querySelector('.task-dialog textarea').value"), 'Prioritize supplier replies.');
+      await click('.task-dialog [type=submit]');
+      await until("!document.querySelector('.task-dialog[open]')");
+      const inbox = readJobs().find(job => job.prompt === 'Prioritize supplier replies.');
+      assert.deepEqual(inbox.requiredSources, ['mail']);
+      assert.equal(inbox.briefSource, 'google');
+      assert.equal(inbox.approval_mode, 'ask');
+      assert.match(inbox.schedule, /^at /);
+      assert.equal(inbox.runs, 0);
+      const row = `.row[data-task-id="${inbox.id}"]`;
+      await click(row + ' [aria-label="Edit Inbox check"]');
+      await until("document.querySelector('.task-dialog textarea')?.value === 'Prioritize supplier replies.'");
+      assert.equal(await js("document.querySelector('#brief-calendar').checked"), false);
+      assert.equal(await js("document.querySelector('.brief-sources select').value"), 'google');
+      await click('.task-dialog .editor-actions [type=button]');
+      await click(row + ' .row-head');
+      await click(row + ' .danger-button');
+      await click(row + ' .danger-button.armed');
+      await until(`!document.querySelector('${row}')`);
+    }, []);
+    await withOutlookMailbox(async () => {
+      await newInbox();
+      await until(inboxAccount('outlook', 'Available now'));
+      await click('#brief-calendar');
+      await fill('.task-dialog .when-fields select', 'daily');
+      await until("document.querySelector('.task-dialog .when-fields input[type=time]')?.value === '08:00'");
+      assert.match(await js("document.querySelector('.brief-preview').textContent"), /Read only.*mail and calendar separately/);
+      await until(inboxAccount('outlook-calendar', 'Available now'));
+      await shot('inbox-daily-brief');
+      await click('.task-dialog .editor-actions [type=button]');
+    }, 0);
+    assert.equal(readJobs().length, before + 1);
     await click('#place-back');
     await until("document.getElementById('input')?.value === 'Keep this draft.'");
     await click('.brief-item button:nth-child(2)');

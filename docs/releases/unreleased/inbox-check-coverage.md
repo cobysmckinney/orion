@@ -1,0 +1,1 @@
+Choose **Check my inbox** to run once or repeat. Check mail alone or include calendar for a daily brief. Both options are read-only and report which sources Gizmo checked. Existing daily briefs keep both checks.

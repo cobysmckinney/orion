@@ -20,7 +20,7 @@ import { writeRunRecord, recordedResultSince, removeRunRecords } from "./run-rec
 import { reportExcerpt } from "./run-report-text.js";
 import { isSuccess, isCompleted } from "./outcomes.js";
 import { executionOutcome } from "./run-outcome.js";
-import { isBriefFollowUp, isDailyBrief } from "./daily-brief.js";
+import { isBriefFollowUp, isDailyBrief, requiredBriefSources } from "./daily-brief.js";
 import { isReplyWatch } from "./outlook-watch.js";
 import { isEventTask } from "./event-task.js";
 import { folderSignals } from "./event-files.js";
@@ -1032,8 +1032,9 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   }
   const { createHeadlessUI } = await import("./headless-ui.js");
   const started = new Date(startedAt).toISOString();
-  const observations = recurringTask(job) ? observeTask(startedAt, isDailyBrief(job)) : null;
-  const brief = isDailyBrief(job) ? (await import("./briefing-run.js")).createBriefingRun(job, { onItems: observations?.briefItems }) : null;
+  const requiredSources = isDailyBrief(job) ? requiredBriefSources(job) : null;
+  const observations = recurringTask(job) ? observeTask(startedAt, requiredSources) : null;
+  const brief = requiredSources ? (await import("./briefing-run.js")).createBriefingRun(job, { onItems: observations?.briefItems }) : null;
   const ui = createHeadlessUI({ job, started, onToolFinished(tool, result) {
     const pageFailures = brief?.observe(tool, result);
     observations?.observe(tool, result, pageFailures);
@@ -1074,7 +1075,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     // Use one snapshot for the prompt and the cutoff for clearing it.
     const exchanges = bots?.pendingChat(owner);
     chatTakenIn = bots?.handOffPendingChat(owner, exchanges);
-    const prompt = work?.prompt ?? (desktopControlNote(job) + runPrompt(job, bots, exchanges) + taskContext(job) +
+    const prompt = work?.prompt ?? (desktopControlNote(job) + runPrompt(job, bots, exchanges) + taskContext(job, brief?.accountKey) +
       (brief ? `\n\n${brief.instruction}` : "") + (event?.context ?? ""));
     const remaining = limitMs - RESULT_MARGIN_MS - (Date.now() - startedAt);
     if (remaining <= 0) {
@@ -1135,10 +1136,11 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   const reportErrors = [...errors, ...ui.errors].map(reportText);
   // The mode the run worked in and how many steps it refused (counts only).
   const approval = submitted ? { mode: agent.approvalMode, refused: ui.refusedSteps } : null;
-  const facts = { errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, sourceChecks: sources?.checks, review: ui.review };
+  const facts = { errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, review: ui.review,
+    ...(sources && { requiredSources, sourceChecks: sources.checks }) };
   const saved = await saveTaskRun(job, { started, finished: new Date().toISOString(), outcome: executionOutcome({ ...facts, outcome: reported }),
     reply: report, sessionId, workspace: job.workspace, evidence, ...facts, ...(automatic && { automatic: automatic.key }) },
-    observations?.result(), notes, writeRunRecord);
+    observations?.result(), notes, writeRunRecord, brief?.accountKey);
   if (!saved) return removedRunResult(sessionId);
   const { record: { outcome, reply }, runRecord } = saved;
   if (sessionId && !stoppedAtLimit && !reportErrors.length) await ui.saveReview(sessionId);

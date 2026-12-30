@@ -4,9 +4,11 @@ import { MAX_NAME_CHARS } from '../../schedule-spec.js';
 import { BOT_TEMPLATES, DEFAULT_MISSION, templateSpecialty } from '../../bot-profile.js';
 export { DEFAULT_MISSION };
 import { BOT_PALETTE, SHAPES, colorHex } from './bot-appearance.js';
-import { scheduleFrom, whenFromSchedule } from './schedule-view.js';
-import { BRIEF_REQUEST, MORNING_BRIEFING, briefFields } from '../../daily-brief.js';
-export { briefingAccount, googleBriefingAccount } from '../briefing-setup.js';
+import { DEFAULT_WHEN, scheduleFrom, whenFromSchedule } from './schedule-view.js';
+import { BRIEF_REQUEST, INBOX_REQUEST, MAIL_AND_CALENDAR, MAIL_ONLY, MORNING_BRIEFING, briefFields, requiredBriefSources } from '../../daily-brief.js';
+import { localWatchTime } from '../../outlook-watch.js';
+import { briefingAccount, googleBriefingAccount } from '../briefing-setup.js';
+export { briefingAccount, googleBriefingAccount };
 export { repeatDraft };
 
 // The placeholder is never the value submitted as a manual override.
@@ -43,9 +45,11 @@ export function skillDraft(request) {
   return '/author-skill ' + name + ' Turn this task into a reusable workflow. Ask which details should vary and leave out private information.' + files + example;
 }
 
+export const INBOX_STARTER = { icon: 'check', label: 'Check my inbox', inbox: true, hint: 'Choose mail only or add calendar. Run once or repeat.' };
+
 export const BOT_STARTERS = [
   { label: 'Inbox',
-    starter: { icon: 'check', label: 'Prioritize mail', text: 'Which recent messages need a reply today? List them by urgency, with a link to each. Leave my inbox unchanged.' },
+    starter: INBOX_STARTER,
     instructions: BOT_TEMPLATES.Inbox.instructions },
   { label: 'Writing',
     starter: { icon: 'pencil', label: 'Polish a draft', text: 'Make this clearer while keeping my tone. Give me a draft to review.\n\n' },
@@ -54,7 +58,7 @@ export const BOT_STARTERS = [
     starter: { icon: 'search', label: 'Compare sources', text: 'Where do reliable sources agree or disagree on the following topic? Include links.\n\n' },
     instructions: BOT_TEMPLATES.Research.instructions },
   { label: 'Briefing',
-    starter: { icon: 'clock', label: 'Today’s brief', text: BRIEF_REQUEST },
+    starter: { ...INBOX_STARTER, daily: true },
     instructions: BOT_TEMPLATES.Briefing.instructions },
   { label: 'Custom', instructions: '' },
 ];
@@ -127,6 +131,35 @@ export function morningTask(form) {
     prompt: BRIEF_REQUEST + ' Use the morning-briefing skill.', enabled: false, ...briefFields(form.briefSource) };
 }
 
+// Only the Briefing template starts with a daily schedule. Even a single
+// inbox check goes through the scheduler's read-only dispatcher.
+export function inboxDraft(daily = false, now = Date.now()) {
+  const task = daily && briefingTask({ label: 'Briefing', daily: true, time: DEFAULT_WHEN.time });
+  return { brief: true, name: task ? task.name : 'Inbox check', instructions: task ? task.prompt : INBOX_REQUEST,
+    kind: task ? 'daily' : 'once', at: localWatchTime(new Date(now + 5 * 60_000)),
+    requiredSources: task ? task.requiredSources : MAIL_ONLY };
+}
+
+// Replace only the starter defaults. Keep the person's own procedure and
+// title while they change the independently enforced coverage.
+export function includeCalendar(form, include) {
+  const previous = requiredBriefSources(form) === MAIL_AND_CALENDAR;
+  const before = inboxDraft(previous);
+  const after = inboxDraft(include);
+  return { ...form, requiredSources: after.requiredSources,
+    name: form.name === before.name ? after.name : form.name,
+    instructions: form.instructions === before.instructions ? after.instructions : form.instructions };
+}
+
+// Never assemble a brief from two accounts or silently change the selected
+// mailbox when the user asks for calendar coverage. Never suggest a Google
+// account that this bot may not use.
+export function suggestedBriefAccount(microsoft, google, botId) {
+  if (!google || google.removing || !google.granted?.includes('gmail')) return 'microsoft';
+  if (google.botIds != null && !google.botIds.includes(botId)) return 'microsoft';
+  return briefingAccount(microsoft, [['messages', 'mail']]).warning ? 'google' : 'microsoft';
+}
+
 // Duplicate only the profile. The new bot starts on demand, with its own
 // conversation and notebook. It never inherits a schedule or permissions.
 export function editorForm(entry, lookFor, duplicate = false, profiles = []) {
@@ -140,7 +173,7 @@ export function editorForm(entry, lookFor, duplicate = false, profiles = []) {
     instructions: item.mission, approvalMode: 'ask', quiet: true };
   const bot = entry.type === 'bot';
   return { ...whenFromSchedule(item.schedule), look, name: item.name, ...(bot && { specialty }),
-    ...(item.briefSource && { briefSource: item.briefSource }),
+    ...(item.briefSource && { briefSource: item.briefSource, requiredSources: requiredBriefSources(item) }),
     instructions: (bot ? item.mission : item.prompt) ?? '',
     approvalMode: JOB_APPROVAL_MODES.includes(item.approvalMode) ? item.approvalMode : base.approvalMode };
 }

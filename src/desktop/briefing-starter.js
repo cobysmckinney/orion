@@ -3,7 +3,7 @@
 import { withBotKnowledge } from '../bot-knowledge.js';
 import { isBotJob } from '../bot-tasks.js';
 import { readTunables } from '../config.js';
-import { BRIEF_SCOPE, MORNING_BRIEFING } from '../daily-brief.js';
+import { BRIEF_SCOPE, MAIL_ONLY, MORNING_BRIEFING, requiredBriefSources } from '../daily-brief.js';
 import { readSkillFile, saveSkillTextAsync } from '../learning/skill-store.js';
 import { machinePolicy, SCHEDULE_BLOCKED } from '../machine-policy.js';
 import { enableMorningBriefing, findJob, SCHEDULING_PAUSED } from '../schedule.js';
@@ -15,7 +15,7 @@ import { taskSourceLimits } from './task-source-limits.js';
 
 export function briefingOptions(fields, task) {
   if (fields.starter !== MORNING_BRIEFING || fields.enabled !== false || task?.enabled !== false ||
-      task.scope !== BRIEF_SCOPE || !fields.firstTask.briefSource || !/^\d{1,2} \d{1,2} \* \* 1-5$/.test(task.schedule)) {
+      task.scope !== BRIEF_SCOPE || !fields.firstTask.briefSource || requiredBriefSources(task) === MAIL_ONLY || !/^\d{1,2} \d{1,2} \* \* 1-5$/.test(task.schedule)) {
     throw new Error('Choose a paused Morning briefing and a weekday time.');
   }
   return { starter: MORNING_BRIEFING, enabled: false, approvalMode: 'ask', computer: { ownFolder: true, ownBrowser: true } };

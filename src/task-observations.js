@@ -193,17 +193,18 @@ function graphPage(items, parent) {
   return page;
 }
 
-export function observeTask(start, brief) {
+export function observeTask(start, requiredSources) {
+  const brief = Boolean(requiredSources);
   const checks = new Map();
   const files = new Map();
   const aliases = new Map();
   const pages = new Map();
   const omittedPages = new Set();
   let runProblem;
-  // A daily brief checks mail and calendar, even as the local date range
-  // and opaque page links change. Compare returned items by source. Only
-  // the brief's coverage tracker knows when all pages have been read.
+  // Compare items by selected source as date ranges and page links change.
+  // Only the brief's coverage tracker knows when all pages have been read.
   function briefItems(source, query, items, parent) {
+    if (!brief || !requiredSources.includes(source)) return;
     const key = fingerprint(query);
     omittedPages.delete(key);
     if (items === null) return pages.get(source)?.delete(key);
@@ -267,7 +268,9 @@ export function observeTask(start, brief) {
   }
   function result() {
     if (omittedPages.size) runProblem ??= "Too many pages for a complete comparison.";
-    if (brief && (!pages.get("mail")?.size || !pages.get("calendar")?.size)) runProblem ??= "The brief did not verify both mail and calendar.";
+    if (brief && requiredSources.some(source => !pages.get(source)?.size)) {
+      runProblem ??= requiredSources.length === 1 ? "The brief did not verify mail." : "The brief did not verify both mail and calendar.";
+    }
     for (const [source, collection] of pages) {
       // Each tail already includes every preceding page of its query.
       const tails = new Set(collection.values());

@@ -10,6 +10,7 @@ import { eventLabel } from '../../event-task.js';
 import { EventDetails } from './EventTrigger.jsx';
 import { ScheduleHistory } from './ScheduleHistory.jsx';
 import { NOTIFICATION_MODES } from '../../task-notifications.js';
+import { isDailyBrief, MAIL_ONLY, requiredBriefSources } from '../../daily-brief.js';
 
 // Opening one task never marks the rest of the bot's results seen.
 export function ScheduleRow({ entry, focused, onAction, onEdit, onOpenSession }) {
@@ -36,6 +37,7 @@ export function ScheduleRow({ entry, focused, onAction, onEdit, onOpenSession })
       {job?.lastDay && ` · Last day ${job.lastDay}`}
       {!item.enabled && job?.event && ' · Skips missed items by default'}
       {!item.enabled && job?.watch && !job.watch.closed && ' · Keeps replies and deadline'}
+      {isDailyBrief(item) && (requiredBriefSources(item) === MAIL_ONLY ? ' · Mail only' : ' · Mail and calendar')}
       {job?.notificationMode && ` · Alerts · ${NOTIFICATION_MODES[job.notificationMode]}`}
       {health && healthSummaryText(job) && ` · Last: ${healthSummaryText(job)}`}
     </div>{job?.recoveredPaused && <div className="row-error" role="status">Paused after an older version changed your schedule. Review before resuming.</div>}

@@ -3,6 +3,8 @@ import { Icon, CloseButton } from './Icons.jsx';
 import { BotAvatar } from './BotAvatar.jsx';
 import { Button, useLoader, useMinute, whenLabel } from './ui.jsx';
 import { connectionState } from './connections-view.js';
+import { useChatActions } from './chat-actions.js';
+import { INBOX_STARTER, inboxDraft } from './bot-editor.js';
 import { botChatStarters, latestReport, upcomingDayLabel, waitingReportsText } from './bots-view.js';
 import { RunItem } from './ScheduleParts.jsx';
 import { formatTime } from './date-format.js';
@@ -17,7 +19,7 @@ function nextRunLabel(iso, now) {
   return time - now >= 3_600_000 ? `${upcomingDayLabel(time, now)} at ${formatTime(time)}` : whenLabel(iso, now);
 }
 
-// Starters fill the composer; they never send on their own.
+// Starters open a draft. A verified inbox check needs the task editor.
 export function everydayStarters(microsoft, google) {
   const permissions = connectionState(microsoft) === 'connected' ? microsoft.account.permissions ?? [] : [];
   const grants = google && !google.removing && (!google.botIds || google.botIds.includes(MAIN_BOT)) ? google.granted ?? [] : [];
@@ -27,23 +29,27 @@ export function everydayStarters(microsoft, google) {
   return [
     { icon: 'doc', label: 'Summarize a file', attach: true, text: 'Summarize this file. Highlight key decisions, deadlines and next steps.' },
     { icon: 'table', label: 'Compare quotes', text: 'Compare these quotes in a table. Flag extra costs, exclusions and differences in delivery dates. ' },
-    mail && calendar ? { icon: 'check', label: 'What needs attention?', text: `Check ${mail} and ${calendar} for decisions, deadlines and meetings today. Link to each source, flag anything you couldn't check and leave both accounts unchanged.` }
-      : { icon: 'globe', label: 'Research a topic', hint: 'Compare sources on the web', text: 'Find reliable sources for this question. Compare their answers and link to the evidence. ' },
+    { icon: 'globe', label: 'Research a topic', hint: 'Compare sources on the web', text: 'Find reliable sources for this question. Compare their answers and link to the evidence. ' },
     calendar ? { icon: 'clock', label: 'Prepare for my next meeting', text: `Check ${calendar} for my next meeting. Summarize the agenda and suggest questions to ask.` }
       : { icon: 'clock', label: 'Plan a meeting', text: 'Turn these notes into a meeting agenda with time for decisions and next steps. ' },
-    mail ? { icon: 'pencil', label: 'Find emails needing a reply', text: `Find recent messages in ${mail} that still need my reply. Check my sent replies, flag deadlines and include links. Leave my mailbox unchanged.` }
+    mail ? INBOX_STARTER
       : { icon: 'pencil', label: 'Draft an email', text: 'Draft an email from these notes for me to review here. ' },
   ];
 }
 
 function Starters({ bot, onStart, onAttach }) {
+  const actions = useChatActions();
   const account = useLoader(() => bot ? null : window.orion.connections.status(), null, bot?.id);
   const apps = useLoader(() => bot ? null : window.orion.connections.apps.status(), null, bot?.id);
   const google = apps.data?.apps?.find(app => app.id === 'google' && !app.problem)?.connection;
   const starters = bot ? botChatStarters(bot) : everydayStarters(account.data?.microsoft, google);
   return <div className={bot ? 'starters' : 'starters everyday-starters'}>
-    {starters.map(({ icon, label, hint, text, attach }) => <button key={label} type="button" className="starter inline-row subtext"
-      title={hint ?? text} onClick={() => { onStart(text); if (attach) onAttach(); }}>
+    {starters.map(({ icon, label, hint, text, attach, inbox, daily }) => <button key={label} type="button" className="starter inline-row subtext"
+      title={hint ?? text} onClick={() => {
+        if (inbox) return actions.taskDraft(bot?.id, inboxDraft(daily));
+        onStart(text);
+        if (attach) onAttach();
+      }}>
       {icon && <Icon name={icon} size={16} />}{label}</button>)}
   </div>;
 }

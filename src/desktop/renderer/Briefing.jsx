@@ -11,9 +11,9 @@ import { briefActions, briefDecisionLabel, briefDraft, briefFollowUp, briefItemK
 const api = window[BRIDGE_NAME];
 const CHANGED = 'brief-decision-changed';
 
-export function Briefing({ text, owner, active = false }) {
+export function Briefing({ text, entry, owner, active = false }) {
   const speaker = useContext(SpeakingBot);
-  const parts = useMemo(() => active ? null : briefParts(text), [active, text]);
+  const parts = useMemo(() => active ? null : briefParts(text, entry), [active, text, entry]);
   if (!parts) return <Markdown text={text} />;
   return <DecisionBrief bot={owner ?? speaker ?? MAIN_BOT} parts={parts} />;
 }

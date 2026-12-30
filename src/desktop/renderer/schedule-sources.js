@@ -2,6 +2,7 @@
 // call again at run time. Guess only named sources, never a provider from
 // generic words such as “inbox” or from whichever account is signed in.
 import { APP_INFO, GOOGLE_SCOPES } from '../../apps/directory.js';
+import { MAIL_ONLY, requiredBriefSources } from '../../daily-brief.js';
 import { MAIN_BOT } from './bot-appearance.js';
 import { briefingAccount, briefingSetup, googleBriefingAccount } from '../briefing-setup.js';
 
@@ -9,6 +10,13 @@ export const BRIEF_SOURCES = {
   google: ['gmail', 'calendar'],
   microsoft: ['outlook', 'outlook-calendar'],
 };
+
+// Mail comes first for both providers. Null: a source saved by a newer version.
+export function briefSourceIds(source, requiredSources) {
+  if (!Object.hasOwn(BRIEF_SOURCES, source)) return null;
+  const ids = BRIEF_SOURCES[source];
+  return requiredBriefSources({ requiredSources }) === MAIL_ONLY ? ids.slice(0, 1) : ids;
+}
 
 const google = GOOGLE_SCOPES.map(({ id, name }) => ({
   id, name: id === 'gmail' ? name : 'Google ' + name, app: 'google', scope: id,

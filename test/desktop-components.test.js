@@ -746,9 +746,14 @@ test("home prioritizes decisions and unsent work, and offers only starters the a
   assert.equal(botPresence(orion, { outcome: "Finished", status: "idle" }).sub, "Finished");
   const account = { permissions: ["Mail.Read", "Calendars.ReadWrite"] };
   const starters = everydayStarters({ account, signedIn: true });
-  assert.deepEqual(starters.slice(-2).map(item => item.label), ["Prepare for my next meeting", "Find emails needing a reply"]);
+  assert.deepEqual(starters.slice(-2).map(item => item.label), ["Prepare for my next meeting", "Check my inbox"]);
   const google = { granted: ["calendar", "gmail"] };
-  assert.match(everydayStarters(null, google)[2].text, /Gmail and Google Calendar/);
+  const mixed = { signedIn: true, account: { permissions: ["Calendars.Read"] } };
+  for (const choices of [starters, everydayStarters(null, google), everydayStarters(mixed, { granted: ["gmail"] })]) {
+    assert.equal(choices.filter(item => item.inbox).length, 1);
+    assert.equal(choices.at(-1).text, undefined, "opens a task instead of an ordinary prompt");
+    assert.doesNotMatch(JSON.stringify(choices), /Gmail and Outlook|both accounts|What needs attention/);
+  }
   assert.deepEqual(everydayStarters(null, { ...google, removing: true }), everydayStarters(null));
   assert.equal(starters.filter(item => item.attach).length, 1);
   assert.deepEqual(everydayStarters({ account, signedIn: false }), everydayStarters(null));

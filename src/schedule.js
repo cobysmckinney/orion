@@ -15,7 +15,7 @@ import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { defineStore, formatJson } from "./core/store.js";
 import { MAX_BOTS, isBotJob, isBotId, ownerOf, scheduledEntries, storedProfiles } from "./bot-tasks.js";
 import { checkSpecialty } from "./bot-profile.js";
-import { BRIEF_SCOPE, MORNING_BRIEFING, briefFields, isBriefFollowUp, withBriefScope } from "./daily-brief.js";
+import { BRIEF_SCOPE, MAIL_AND_CALENDAR, MORNING_BRIEFING, briefFields, isBriefFollowUp, requiredBriefSources, withBriefScope } from "./daily-brief.js";
 import { WATCH_KINDS, isReplyWatch } from "./outlook-watch.js";
 import { isEventTask, eventLabel, checkEventOptions } from "./event-task.js";
 import { checkNotificationMode, recurringTask } from "./task-notifications.js";
@@ -466,8 +466,9 @@ function createJob(fields, now = Date.now()) {
   const options = isDirectKind(kind) || isEventTask(fields) ? fields[kind] : undefined;
   if (isDirectKind(kind) && (!options || typeof options !== "object" || Array.isArray(options))) throw new Error(`Jobs of kind ${kind} need their options.`);
   if (isDirectKind(kind) && approvalMode !== undefined) throw new Error(`Jobs of kind ${kind} run without a model and have no approval mode.`);
-  const scoped = fields.scope !== undefined || fields.briefSource !== undefined;
-  const followUp = isBriefFollowUp(fields) && fields.briefSource === undefined && kind === undefined;
+  const hasSources = fields.briefSource !== undefined || fields.requiredSources !== undefined;
+  const scoped = fields.scope !== undefined || hasSources;
+  const followUp = isBriefFollowUp(fields) && !hasSources && kind === undefined;
   if (scoped && !followUp && (fields.scope !== BRIEF_SCOPE || isDirectKind(kind) || isEventTask(fields))) throw new Error("Invalid scheduled task scope.");
   if (isEventTask(fields)) {
     const event = checkEventOptions(options);
@@ -475,7 +476,7 @@ function createJob(fields, now = Date.now()) {
       throw new Error("Invalid event trigger.");
     }
   }
-  const brief = scoped && !followUp ? briefFields(fields.briefSource) : null;
+  const brief = scoped && !followUp ? briefFields(fields.briefSource, fields.requiredSources) : null;
   const mode = approvalMode === undefined ? undefined : checkJobApprovalMode(approvalMode);
   const parsed = kind === "bot" && isOnDemand(schedule) ? null : parseSchedule(schedule);
   if (fields.lastDay !== undefined) {
@@ -492,7 +493,7 @@ function createJob(fields, now = Date.now()) {
     id: randomUUID().slice(0, 8), name: title, ...(kind ? { kind } : {}), ...(options ? { [kind]: options } : {}),
     ...(isEventTask(fields) && { watch_revision: randomUUID() }),
     ...(specialty && { specialty }),
-    ...(brief && { scope: brief.scope, briefSource: brief.briefSource }),
+    ...(brief && { scope: brief.scope, briefSource: brief.briefSource, requiredSources: brief.requiredSources }),
     ...(followUp && { scope: fields.scope }),
     ...(fields.notificationMode !== undefined && { notification_mode: checkNotificationMode(fields.notificationMode) }),
     schedule: parsed ? parsed.spec : null, ...(fields.lastDay && { last_day: fields.lastDay }),
@@ -529,8 +530,8 @@ function addJobPlan(fields, check) {
   // in one change so a failed schedule never leaves a half-created bot.
   const first = isBotJob(job) && fields.firstTask;
   const task = first ? createJob({ name: first.name, schedule: first.schedule, prompt: first.prompt,
-    approvalMode: first.approvalMode, scope: first.scope, briefSource: first.briefSource, notificationMode: first.notificationMode,
-    lastDay: first.lastDay, workspace: job.workspace, enabled: first.enabled }) : null;
+    approvalMode: first.approvalMode, scope: first.scope, briefSource: first.briefSource, requiredSources: first.requiredSources,
+    notificationMode: first.notificationMode, lastDay: first.lastDay, workspace: job.workspace, enabled: first.enabled }) : null;
   let existing;
   // An absent field keeps legacy behavior. Null withholds outreach even
   // while a manual run or a separately requested schedule enables the bot.
@@ -677,8 +678,14 @@ function updateJobPlan(id, changes, at) {
     const next = { ...job };
     if (changes.name !== undefined) next.name = checkJobName(changes.name);
     if (changes.prompt !== undefined && !isDirectKind(job.kind)) next.prompt = checkJobPrompt(changes.prompt);
-    if (changes.briefSource !== undefined && job.scope === BRIEF_SCOPE) {
-      next.briefSource = briefFields(changes.briefSource).briefSource;
+    if (job.scope === BRIEF_SCOPE && (changes.briefSource !== undefined || changes.requiredSources !== undefined)) {
+      const brief = briefFields(changes.briefSource === undefined ? job.briefSource : changes.briefSource,
+        changes.requiredSources === undefined ? job.requiredSources : changes.requiredSources);
+      if (job.starter === MORNING_BRIEFING && brief.requiredSources !== MAIL_AND_CALENDAR) {
+        throw new Error("Morning briefing checks both mail and calendar.");
+      }
+      next.briefSource = brief.briefSource;
+      next.requiredSources = brief.requiredSources;
     }
     if (changes.approvalMode !== undefined && !isDirectKind(job.kind)) next.approval_mode = checkJobApprovalMode(changes.approvalMode);
     if (changes.schedule !== undefined || changes.lastDay !== undefined) {
@@ -728,7 +735,8 @@ function updateJobPlan(id, changes, at) {
     }
     // A renamed task keeps its observations. Never reuse checkpoints after
     // an instruction, account source or task type changes, even if reverted.
-    if (job.prompt !== next.prompt || job.briefSource !== next.briefSource || recurringTask(next) !== recurringTask(job)) {
+    if (job.prompt !== next.prompt || job.briefSource !== next.briefSource ||
+        requiredBriefSources(job) !== requiredBriefSources(next) || recurringTask(next) !== recurringTask(job)) {
       delete next.continuity;
       next.history_generation = randomUUID();
     }

@@ -163,8 +163,13 @@ that bot. A repeating task can have an inclusive local `lastDay` in
 `YYYY-MM-DD` format. Its view then includes `ended`. Creation and edits
 with a last day send the displayed `timingReview` from the shared preview.
 An edit with `lastDay: null` removes the limit. Main recomputes the preview
-under the schedule lock and refuses stale times. A `bots.action` of
-`profile` changes the name and instructions.
+under the schedule lock and refuses stale times.
+For a read-only inbox check, `scope` is `daily-brief-read-only`,
+`briefSource` selects `microsoft` or `google`, and `requiredSources` is
+`["mail"]` or `["mail", "calendar"]`. Edits to a brief may change either
+choice. An omitted choice keeps the saved value. Unmarked briefs and
+run records with `sourceChecks` require both checks.
+A `bots.action` of `profile` changes the name and instructions.
 `bots.create` and the `profile` and `edit` actions accept `specialty`, a
 single line of up to 96 characters shared with every bot. Omit it to keep
 a saved value or send an empty string to clear the override. A built-in

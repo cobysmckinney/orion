@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { markup } from './fixtures/renderer-components.js';
 import { briefFollowUp, briefParts } from '../src/desktop/renderer/briefing.js';
+import { inboxDraft } from '../src/desktop/renderer/bot-editor.js';
 import { localWatchTime, watchDeadline } from '../src/outlook-watch.js';
 
 const { Briefing } = await import('../src/desktop/renderer/Briefing.jsx');
@@ -124,6 +125,26 @@ test('a new task, a specialist’s mission or task, and a scoped or direct check
       { scope: 'brief-follow-up-read-only' }, { lastStatus: 'running' }].map(extra => ({ type: 'task', item: { ...task, ...extra } }))]) {
     assert.doesNotMatch(markup(TaskEditor, { entry, owner, host }), /Create a specialist|Make this task a bot/);
   }
+});
+
+test('inbox starters preview the selected sources, saved coverage and editable instructions separately', () => {
+  const mail = inboxDraft();
+  const once = markup(TaskEditor, { initial: mail, owner, host });
+  assert.match(once, /Check my inbox.*Include calendar.*Mail only.*Run once or repeat/s);
+  assert.match(once, /<option value="once" selected="">Once/);
+  assert.match(once, /Inbox check details.*Read only.*verifies mail only/s);
+  assert.doesNotMatch(once, /and Calendar|Meeting prep|Notifications/);
+  const daily = markup(TaskEditor, { initial: inboxDraft(true), owner, host });
+  assert.match(daily, /Daily brief.*Outlook and Calendar.*Gmail and Calendar.*Run once or repeat/s);
+  assert.match(daily, /<option value="daily" selected="">Every day/);
+  assert.match(daily, /Daily brief details.*mail and calendar separately.*Meeting prep.*Notifications/s);
+  const job = { id: 'abc12345', schedule: 'every 2h', scope: 'daily-brief-read-only', name: 'Custom',
+    briefSource: 'google', requiredSources: ['mail'], prompt: 'Custom inbox procedure' };
+  const saved = markup(TaskEditor, { entry: { type: 'task', item: job }, owner, host });
+  assert.match(saved, /Mail only.*<option value="google" selected="">.*Custom inbox procedure/s);
+  const report = text.replace('## Meeting prep\n- None\n', '');
+  assert.match(markup(Briefing, { text: report, entry: job }), /Watch for a reply/);
+  assert.equal(briefParts(report), null, 'unmarked reports keep the original section requirements');
 });
 
 test('the brief chooses the Gmail tab but cannot start a watch before a validated choice arrives', () => {

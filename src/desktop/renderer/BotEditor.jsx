@@ -6,15 +6,15 @@ import { taskCountText } from './bots-view.js';
 import { BotAvatar, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor, AvatarPicker } from './AvatarPicker.jsx';
 import { WhenFields } from './ScheduleParts.jsx';
-import { BriefSources } from './SchedulePreview.jsx';
+import { BriefSources, useBriefAccounts } from './SchedulePreview.jsx';
 import { previewTimes } from './schedule-preview-view.js';
 import { MorningPreview, StarterChoice } from './MorningBriefing.jsx';
-import { briefFields, FOLLOW_UP_SCOPE, isBriefFollowUp, isDailyBrief } from '../../daily-brief.js';
+import { briefFields, FOLLOW_UP_SCOPE, isBriefFollowUp, isDailyBrief, MAIL_ONLY, requiredBriefSources } from '../../daily-brief.js';
 import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
 import { templateSpecialty, MAX_SPECIALTY_CHARS } from '../../bot-profile.js';
 import { DEFAULT_WHEN, describeSchedule, isHealthJob, scheduleFrom, taskSpecialistDraft } from './schedule-view.js';
-import { BOT_STARTERS, chooseTemplate, DEFAULT_MISSION, editorForm, specialtyPreview } from './bot-editor.js';
+import { BOT_STARTERS, chooseTemplate, DEFAULT_MISSION, editorForm, includeCalendar, specialtyPreview, suggestedBriefAccount } from './bot-editor.js';
 
 // Templates are instruction drafts. Switching presets must keep the
 // identity the user chose and restore any edits when they switch back.
@@ -154,8 +154,9 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
             <div className="bot-identity-fields">{nameField}{specialtyField}</div>
             {templates}
             {instructionsField}
-            {onBrief && template === 'Briefing' && <div>
-              <Button className="profile-brief" small icon="clock" onClick={onBrief}>Set up a daily brief</Button>
+            {onBrief && ['Inbox', 'Briefing'].includes(template) && <div>
+              <p className="page-note">These instructions guide chat. Create a read-only task to verify which sources were checked.</p>
+              <Button className="profile-brief" small icon="clock" onClick={() => onBrief(template === 'Briefing')}>Check my inbox</Button>
             </div>}
           </>}
         </div>
@@ -211,10 +212,17 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
   const health = isHealthJob(item);
   const brief = initial?.brief || isDailyBrief(item);
   const followUp = initial?.followUp || isBriefFollowUp(item);
-  const { values: form, input, change } = useFields(() => entry ? { ...editorForm(entry, lookFor), lastDay: item.lastDay ?? '', notificationMode: item.notificationMode ?? 'always' }
-    : { ...DEFAULT_WHEN, lastDay: '', notificationMode: 'always', kind: initial?.brief ? 'daily' : DEFAULT_WHEN.kind,
+  const { values: form, setValues, input, change } = useFields(() => entry ? { ...editorForm(entry, lookFor), lastDay: item.lastDay ?? '', notificationMode: item.notificationMode ?? 'always' }
+    : { ...DEFAULT_WHEN, lastDay: '', notificationMode: 'always',
         name: initial?.name ?? '', instructions: initial?.instructions ?? '', approvalMode: 'auto', briefSource: initial?.briefSource,
+        ...(brief && { kind: initial.kind ?? 'daily', at: initial.at ?? '', requiredSources: requiredBriefSources(initial), approvalMode: 'ask' }),
         ...(followUp && { kind: 'once', at: initial.at, approvalMode: 'ask' }) });
+  const suggestSource = Boolean(brief && !form.briefSource);
+  const accounts = useBriefAccounts(suggestSource);
+  const choosingAccount = suggestSource && accounts.microsoft === undefined;
+  const briefSource = form.briefSource ?? suggestedBriefAccount(accounts.microsoft, accounts.google, owner.id);
+  const requiredSources = requiredBriefSources(form);
+  const mailOnly = requiredSources === MAIL_ONLY;
   const schedule = scheduleFrom(form);
   const specialist = !mission && !brief && !followUp && taskSpecialistDraft(item, form);
   const recurring = !mission && !health && form.kind !== 'once';
@@ -233,17 +241,29 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
       ...(needsReview && { lastDay, timingReview: times.review }),
       ...(recurring && { notificationMode: form.notificationMode }),
       ...(followUp && { scope: FOLLOW_UP_SCOPE, approvalMode: 'ask' }),
-      ...(brief && !mission && briefFields(form.briefSource)) });
+      ...(brief && !mission && briefFields(briefSource, requiredSources)) });
   };
   const fixedTime = form.time && ['daily', 'weekdays', 'weekly'].includes(form.kind);
-  const scheduleLabel = brief ? `Schedule brief${fixedTime ? ' · ' + describeSchedule(schedule) : ''}` : 'Schedule task';
-  return <EditorForm className="bot-editor" onSubmit={submit} onCancel={onCancel} submitDisabled={needsReview && !times.review}
+  const scheduleLabel = brief ? `Schedule ${mailOnly ? 'inbox check' : 'brief'}${fixedTime ? ' · ' + describeSchedule(schedule) : ''}` : 'Schedule task';
+  const timing = <WhenFields form={form} input={input} allowManual={mission} allowLastDay={allowLastDay} schedule={schedule} item={item}
+    preview={{ times, owner, approvalMode: form.approvalMode, direct: health, host, instructions: form.instructions, brief, mailOnly, followUp }} />;
+  return <EditorForm className="bot-editor" onSubmit={submit} onCancel={onCancel} submitDisabled={choosingAccount || (needsReview && !times.review)}
     submitLabel={entry ? 'Save changes' : scheduleLabel}>
     <div className="bot-section-head profile-header">
       <h2><BotAvatar id={owner.id} size={34} />{owner.name}</h2>
-      <span className="row-sub">{mission ? 'Run bot instructions' : entry ? 'Edit task' : 'New task'}</span>
+      <span className="row-sub">{mission ? 'Run bot instructions' : entry ? 'Edit task' : brief ? 'Check my inbox' : 'New task'}</span>
     </div>
     <div className="bot-fields">
+      {brief && <>
+        <Toggle id="brief-calendar" label="Include calendar" checked={!mailOnly} disabled={mission || Boolean(item?.starter)}
+          onChange={include => setValues(previous => includeCalendar(previous, include))}
+          description={mailOnly ? 'Mail only · Replies, deadlines and overdue promises.' : 'Daily brief · Mail, meetings and preparation.'} />
+        <BriefSources owner={owner} item={item} host={host} source={briefSource} requiredSources={requiredSources}
+          onChange={mission ? null : value => change('briefSource', value)} />
+        {item?.starter && item.enabled && briefSource !== item.briefSource &&
+          <p className="page-note">Changing accounts pauses this brief. Check saved access in Tasks to turn it on again.</p>}
+        {timing}
+      </>}
       {mission ? <p className="row-text">{item.mission}</p> : <>
         {initial?.workflow && <p className="page-note">Check the instructions, then choose when to run. No files or permissions carry over.</p>}
         {followUp && <p className="page-note">Read-only follow-up · Review the item, instructions and local time before saving. The source stays unchanged.</p>}
@@ -253,19 +273,15 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
           I’ve included everything this task needs in the instructions.
         </label>}
         <Field label="Task name">
-          <input {...input('name')} maxLength={MAX_NAME_CHARS} required pattern=".*\S.*" autoFocus
+          <input {...input('name')} maxLength={MAX_NAME_CHARS} required pattern=".*\S.*" autoFocus={!brief}
             autoComplete="off" placeholder="Morning briefing" />
         </Field>
-        {!health && <Field label="Instructions">
+        {!health && <Field label="Instructions" hint={brief ? 'Edits keep the selected sources and read-only checks.' : undefined}>
           <textarea rows={4} {...input('instructions')}
             maxLength={MAX_PROMPT_CHARS} required placeholder="What should the bot do each time? What should it report?" />
         </Field>}
       </>}
-      {brief && <BriefSources owner={owner} item={item} host={host} source={form.briefSource} onChange={mission ? null : value => change('briefSource', value)} />}
-      {item?.starter && item.enabled && form.briefSource !== item.briefSource &&
-        <p className="page-note">Changing accounts pauses this brief. Check saved access in Tasks to turn it on again.</p>}
-      <WhenFields form={form} input={input} allowManual={mission} allowLastDay={allowLastDay} schedule={schedule} item={item}
-        preview={{ times, owner, approvalMode: form.approvalMode, direct: health, host, instructions: form.instructions, brief, followUp }} />
+      {!brief && timing}
       {recurring && <Field label="Notifications" hint={{
         always: 'Get a notification after each run. Every run saves a report.',
         changes: 'The first verified check sets a baseline. Get alerts for changes, incomplete checks or work needing attention.',
@@ -276,7 +292,8 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
           {Object.entries(NOTIFICATION_MODES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </Select>
       </Field>}
-      {item?.historyRevision && (form.instructions.trim() !== item.prompt || form.briefSource !== item.briefSource || !recurring) &&
+      {item?.historyRevision && (form.instructions.trim() !== item.prompt || briefSource !== (item.briefSource ?? briefSource) ||
+        (brief && requiredSources !== requiredBriefSources(item)) || !recurring) &&
         <p className="page-note">Choosing Save changes resets the comparison history. Run reports stay available.</p>}
       {specialist && <>
         <Button id="task-specialist" aria-describedby="task-specialist-note" onClick={() => onSpecialist(specialist)}>Create a specialist from these instructions</Button>

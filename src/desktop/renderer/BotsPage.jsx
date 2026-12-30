@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, memo } from 'react';
 import { BotNotebook } from './BotNotebook.jsx';
-import { briefingTask, saveBotProfile } from './bot-editor.js';
+import { inboxDraft, saveBotProfile } from './bot-editor.js';
 import { MORNING_BRIEFING } from '../../daily-brief.js';
 import { MorningSetup } from './MorningBriefing.jsx';
 import { Button, Empty } from './ui.jsx';
@@ -15,7 +15,7 @@ import { SchedulerLine, ScheduleFileNotice } from './ScheduleParts.jsx';
 import { ScheduleRow } from './ScheduleRow.jsx';
 import { ReplyWatch } from './OutlookWatch.jsx';
 import { EventTrigger } from './EventTrigger.jsx';
-import { DEFAULT_WHEN, isHealthJob } from './schedule-view.js';
+import { isHealthJob } from './schedule-view.js';
 import { orion, botChatAfterSave, FOLDER_SETTINGS, libraryOwnerProps } from './bots-view.js';
 
 const api = window.orion;
@@ -117,10 +117,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onS
   const unavailable = (bots.error && !bots.data) || (tasks.error && !tasks.data);
   const entry = entries.find(item => item.id === target);
   const profile = profiles.find(bot => bot.id === target);
-  const startBrief = () => {
-    const { name, prompt } = briefingTask({ label: 'Briefing', daily: true, time: DEFAULT_WHEN.time });
-    setDraft({ initial: { brief: true, name, instructions: prompt } });
-  };
+  const startBrief = daily => setDraft({ initial: inboxDraft(daily) });
   const save = async form => {
     const { look, starter } = form;
     const creating = target === 'new' || section === 'duplicate';
@@ -208,7 +205,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onS
       {!profile.runsDisabled && <div className="task-shortcuts">
         <Button small icon="clock" onClick={() => setDraft({ watch: true })}>Watch for a reply</Button>
         <Button small icon="bell" onClick={() => setDraft({ event: true })}>New event trigger</Button>
-        {!briefing && <Button small onClick={startBrief}>Set up a daily brief</Button>}
+        {!briefing && <Button small onClick={() => startBrief(false)}>Check my inbox</Button>}
       </div>}
       {taskList()}
       {data && <SchedulerLine scheduler={data.scheduler} background={data.background}
@@ -222,7 +219,8 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onS
       onSave={view => { tasks.setData(view); closeTask(); }} />}
     {draft?.event && profile && <EventTrigger api={api} owner={profile} scheduler={data?.scheduler} onCancel={closeTask}
       onSave={view => { tasks.setData(view); closeTask(); }} />}
-    {draft && !draft.watch && !draft.event && profile && <EditorDialog key={draft.number} className="task-dialog" label={draft.entry ? 'Edit task' : 'New task'} onCancel={closeTask}>
+    {draft && !draft.watch && !draft.event && profile && <EditorDialog key={draft.number} className="task-dialog"
+      label={draft.entry ? 'Edit task' : draft.initial?.brief ? 'Check my inbox' : 'New task'} onCancel={closeTask}>
       <TaskEditor owner={profile} {...draft} host={data} onSave={saveTask} onCancel={closeTask} onSpecialist={onSpecialist} />
     </EditorDialog>}
   </main>;

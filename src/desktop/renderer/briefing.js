@@ -2,6 +2,7 @@ import { safeLinkUrl } from '../markdown.js';
 import { REPORT_NOTICE, UNSAVED_REPORT_NOTICE } from '../../run-report-text.js';
 import { MAX_NAME_CHARS } from '../../schedule-spec.js';
 import { formatDate } from './date-format.js';
+import { MAIL_ONLY, requiredBriefSources } from '../../daily-brief.js';
 
 export { BRIEF_REQUEST } from '../../daily-brief.js';
 
@@ -84,7 +85,7 @@ export function briefFollowUp({ item }, now = Date.now()) {
 
 // Preserve the complete response, including a run header and any warnings.
 // Unstructured responses are always readable as ordinary Markdown.
-export function briefParts(text) {
+export function briefParts(text, entry) {
   if (typeof text !== 'string' || text.length > 50000 || text.includes(REPORT_NOTICE) || text.includes(UNSAVED_REPORT_NOTICE) ||
       !/decide today/i.test(text) || !/waiting on others/i.test(text) || /^\s*(?:```|~~~)/m.test(text)) return null;
   const parts = [];
@@ -93,7 +94,8 @@ export function briefParts(text) {
     const heading = line.trim().replace(/^#{1,4}\s+/, '').replaceAll('**', '').replace(/:$/, '').toLowerCase();
     const index = BRIEF_SECTIONS.findIndex(name => name.toLowerCase() === heading);
     if (index >= 0) {
-      if (index !== section + 1) return null;
+      const noMeetings = index === 2 && section === 0 && requiredBriefSources(entry) === MAIL_ONLY;
+      if (index !== section + 1 && !noMeetings) return null;
       section = index;
       parts.push({ heading: BRIEF_SECTIONS[index] });
     } else if (parts.at(-1)?.item && !parts.at(-1).draft && /^\s+Draft:\s*\S/i.test(line)) {

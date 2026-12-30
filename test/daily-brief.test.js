@@ -9,7 +9,7 @@ import { agentFixture, removeTree } from "./helpers/fixture-home.js";
 const { workspace } = agentFixture("daily-brief");
 process.env.ORION_SCHEDULED_CHILD = "1";
 const { APPROVALS_PATH, CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
-const { BRIEF_REQUEST, BRIEF_SCOPE, briefFields } = await import("../src/daily-brief.js");
+const { BRIEF_REQUEST, BRIEF_SCOPE, INBOX_REQUEST, MAIL_ONLY, MAIL_AND_CALENDAR, briefFields } = await import("../src/daily-brief.js");
 const { createBriefingRun } = await import("../src/briefing-run.js");
 const { sharedGraphConnection } = await import("../src/graph/connection.js");
 const { cloudNamed } = await import("../src/graph/clouds.js");
@@ -18,6 +18,7 @@ const { updateBot } = await import("../src/bots.js");
 const { runJobHere } = await import("../src/scheduler.js");
 const { addApprovalRule } = await import("../src/approvals.js");
 const { lastRun } = await import("../src/run-records.js");
+const { needsReview } = await import("../src/run-outcome.js");
 const { taskHistory } = await import("../src/task-continuity.js");
 const { createAgent } = await import("../src/agent.js");
 const { setBrowserHost } = await import("../src/browser/host.js");
@@ -85,6 +86,7 @@ test("both legacy starter openings are recognized before an edit and persist in 
   writeFileSync(SCHEDULE_PATH, JSON.stringify({ jobs }));
   for (const id of ["12345678", "abcdef01"]) {
     assert.equal(findJob(id).scope, BRIEF_SCOPE);
+    assert.deepEqual(desktop.jobModeView(findJob(id)).requiredSources, MAIL_AND_CALENDAR);
     await desktop.jobActionFromDesktop(id, "edit", { ...old, prompt: "New instructions" });
     assert.equal(findJob(id).scope, BRIEF_SCOPE);
     assert.equal(jobRunMode(findJob(id)), "ask");
@@ -92,6 +94,57 @@ test("both legacy starter openings are recognized before an edit and persist in 
   const saved = JSON.parse(readFileSync(SCHEDULE_PATH, "utf8"));
   assert.equal(saved.jobs[0].scope, BRIEF_SCOPE);
   assert.equal(saved.jobs[1].bot_tasks[0].scope, BRIEF_SCOPE);
+});
+
+test("mail-only coverage is explicit and survives a custom prompt, a saved bot task and conversion", async () => {
+  const firstTask = { ...starter(), ...briefFields("google", MAIL_ONLY), prompt: "My own procedure." };
+  await createBotFromDesktop({ name: "Scout", mission: "Read mail.", schedule: null, firstTask }, workspace);
+  const first = readJobs().find(job => job.ownerBotId);
+  assert.deepEqual(first.requiredSources, MAIL_ONLY);
+  assert.equal(first.briefSource, "google");
+  const { name, schedule } = firstTask;
+  const change = { name, schedule, prompt: BRIEF_REQUEST, approvalMode: "auto" };
+  await desktop.jobActionFromDesktop(first.id, "edit", change);
+  assert.deepEqual(findJob(first.id).requiredSources, MAIL_ONLY);
+  assert.equal(jobRunMode(findJob(first.id)), "ask");
+  for (const requiredSources of [null, [], ["calendar"], ["mail", "drive"], ["mail", "mail"], "mail"]) {
+    assert.throws(() => desktop.desktopTask({ ...firstTask, requiredSources }), /mail only/);
+    await assert.rejects(desktop.jobActionFromDesktop(first.id, "edit", { ...change, requiredSources }), /mail only/);
+  }
+  assert.throws(() => desktop.desktopTask({ name, schedule, prompt: INBOX_REQUEST, requiredSources: MAIL_ONLY }), /scope/);
+  assert.equal(addJob({ name, schedule, prompt: INBOX_REQUEST, workspace }).scope, undefined);
+  const job = addJob({ ...firstTask, workspace });
+  await desktop.jobActionFromDesktop(job.id, "make-bot");
+  assert.deepEqual(findJob(job.id).requiredSources, MAIL_ONLY);
+  assert.equal(jobRunMode(findJob(job.id)), "ask");
+});
+
+test("a one-time Microsoft inbox check admits reads of the selected mailbox only, including inside batches", async t => {
+  const fields = briefFields("microsoft", MAIL_ONLY);
+  const brief = createBriefingRun(fields, { connection: connected });
+  const admits = args => brief.admit({ name: "graph_request", args }) === null;
+  const batch = url => ({ method: "POST", path: "/$batch", body: { requests: [
+    { id: "1", method: "GET", url: "/me/messages" }, { id: "2", method: "GET", url },
+  ] } });
+  assert.ok(admits(batch("/me/mailFolders/sentitems/messages")));
+  assert.ok(admits({ path: "/users/fixture@example.invalid/messages/item" }));
+  for (const path of ["/me/calendarView", "/me/events", "/users/other/messages", "/me/messages?%24expand=event", "/chats/1/messages"]) {
+    assert.equal(admits({ path }), false);
+    assert.equal(admits(batch(path)), false);
+  }
+  assert.equal(admits({ path: "/me/messages", query: { expand: "event" } }), false);
+  assert.equal(admits({ method: "POST", path: "/me/messages" }), false);
+  const mail = () => ({ signedIn: true, account: { ...account, permissions: ["Mail.Read"] } });
+  assert.match(createBriefingRun(briefFields(), { connection: mail }).report().text, /Mail not checked.*Calendar unavailable/);
+  assert.doesNotMatch(brief.instruction, /calendar/i);
+  const transport = mockGraph(t);
+  const job = addJob({ name: "Check", schedule: "at 2099-09-15 09:00", prompt: "Check my mail", workspace, ...fields });
+  const result = await run(job, scripted(read("/me/messages"), final("No recent mail.")));
+  assert.equal(result.outcome, "Finished", result.reply);
+  assert.deepEqual(transport.mock.calls.map(call => new URL(call.arguments[0]).pathname), ["/v1.0/me/messages"]);
+  assert.match(result.reply, /Microsoft 365 · Mail checked/);
+  assert.doesNotMatch(result.reply, /calendar/i);
+  assert.equal(needsReview(lastRun(job.id)), false);
 });
 
 test("a confident answer and invented tool text cannot substitute for checked sources", async () => {
@@ -526,6 +579,11 @@ test("the read-only ceiling stays with the brief when another scheduled task use
   await desktop.jobActionFromDesktop(job.id, "edit", { name: "My briefing", schedule: job.schedule, prompt: "Create a file." });
   await run(job, scripted(edit(), final("Done.")));
   assert.equal(existsSync(path), false);
+  const mailOnly = addJob({ ...starter(), ...briefFields("microsoft", MAIL_ONLY), workspace,
+    schedule: "at 2099-03-20 08:00", prompt: "Create a file." });
+  addApprovalRule({ tool: "edit_file", decision: "allow" });
+  await run(mailOnly, scripted(edit(), final("Done.")));
+  assert.equal(existsSync(path), false, "an allow rule cannot turn a one-off mail check into a writing task");
   const ordinary = addJob({ name: "Daily brief", schedule: "every 1h", workspace, prompt: "Create a file.", approvalMode: "auto" });
   await run(ordinary, scripted(edit(), final("Done.")), { loadCustomTools: async () => [] });
   assert.equal(readFileSync(path, "utf8"), "ordinary task");
@@ -648,6 +706,102 @@ test("the offline preview and paused save never inspect accounts, then activatio
   assert.equal(outlook.mock.callCount(), count);
   assert.equal(findJob(task.id).enabled, true);
   assert.equal(findJob(task.id).scope, BRIEF_SCOPE);
+  // Turning it on reviewed both sources, so neither can be dropped later.
+  const { name, schedule, prompt } = findJob(task.id);
+  await assert.rejects(desktop.jobActionFromDesktop(task.id, "edit", { name, schedule, prompt, requiredSources: MAIL_ONLY }), /both mail and calendar/);
+  assert.equal(findJob(task.id).enabled, true);
+  assert.deepEqual(desktop.jobModeView(findJob(task.id)).requiredSources, MAIL_AND_CALENDAR);
+  await assert.rejects(createBotFromDesktop({ name: "Mail", mission: "Read mail.", starter: form.starter, enabled: false, approvalMode: "ask",
+    schedule: null, firstTask: { ...morningTask(form), requiredSources: MAIL_ONLY } }, workspace), /paused Morning briefing/);
+});
+
+test("an empty Gmail search establishes a recurring mail baseline, while a full brief still needs Calendar", async t => {
+  const connection = { ...googleAccount, granted: ["gmail"] };
+  t.mock.method(appService, "directory", () => ({ apps: [{ id: "google", connection }] }));
+  t.mock.method(appService, "connected", () => [{ app: "google", name: "Google", actions: [
+    { name: "gmail_search", description: "Read inbox" }, { name: "calendar_events", description: "Read meetings" },
+  ] }]);
+  const reads = t.mock.method(appService, "read", async args => ({
+    app: "google", action: args.action, checked_at: new Date().toISOString(), data: { items: [] },
+  }));
+  const transport = mockGraph(t);
+  const check = () => recordingProvider(callsWith("load_tools", { groups: ["apps"] }), callsWith("apps_list", { app: "google" }),
+    googleCall("gmail_search", { query: "newer_than:2d" }), final("No new messages."));
+  const job = addJob({ ...starter(), ...briefFields("google", MAIL_ONLY), workspace, prompt: INBOX_REQUEST, notificationMode: "changes" });
+  const { api, sent } = check();
+  const result = await run(job, api);
+  assert.equal(result.outcome, "Finished", result.reply);
+  assert.match(result.reply, /Google Workspace · Mail checked/);
+  assert.doesNotMatch(result.reply, /calendar/i);
+  assert.doesNotMatch(JSON.stringify(sent.map(request => request.messages)), /calendar_events|Read meetings|Signed in \(Global\)/);
+  const saved = lastRun(job.id);
+  assert.equal(saved.outcome, "Finished");
+  assert.deepEqual(saved.requiredSources, MAIL_ONLY);
+  assert.deepEqual(saved.sourceChecks.map(c => [c.source, c.status]), [["mail", "checked"]]);
+  assert.equal(needsReview(saved), false);
+  assert.deepEqual((await reviewList()).items, []);
+  assert.deepEqual(taskHistory(job.id).verified.checks, ["Mail · 0 items"]);
+  assert.equal(taskHistory(job.id).last.comparison, "First verified check");
+  assert.equal((await run(job, check().api)).outcome, "Finished");
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  const view = await desktop.jobActionFromDesktop(job.id, "edit", { ...job, requiredSources: MAIL_AND_CALENDAR });
+  assert.deepEqual(view.jobs.find(item => item.id === job.id).requiredSources, MAIL_AND_CALENDAR);
+  assert.equal(taskHistory(job.id).revision, null);
+  const full = await run(job, check().api);
+  assert.equal(full.outcome, "Partial");
+  assert.match(full.reply, /Mail checked.*Calendar unavailable.*Grant Google Workspace access to Calendar/);
+  assert.equal(needsReview(lastRun(job.id)), true);
+  assert.equal(taskHistory(job.id).verified, null);
+  assert.deepEqual(reads.mock.calls.map(call => call.arguments[0].action), Array(3).fill("gmail_search"));
+  assert.equal(transport.mock.callCount(), 0);
+});
+
+test("a Google account identifies saved checks only for a bot that may use it", () => {
+  const key = botIds => createBriefingRun({ ...briefFields("google", MAIL_ONLY), ownerBotId: "abc12345" },
+    { google: () => ({ ...googleAccount, botIds }) }).accountKey;
+  assert.ok(key(null));
+  assert.equal(key(["abc12345"]), key(null));
+  assert.equal(key(["main"]), null);
+});
+
+test("an inbox check refuses calendar and unrelated accounts, even when the instructions request them", async t => {
+  const job = addJob({ ...starter(), ...briefFields("google", MAIL_ONLY), workspace, prompt: BRIEF_REQUEST });
+  t.mock.method(appService, "directory", googleDirectory);
+  const reads = t.mock.method(appService, "read", async () => assert.fail("unexpected app read"));
+  const transport = mockGraph(t);
+  const result = await run(job, scripted(read("/me/messages"), googleCall("calendar_events"),
+    callsWith("app_read", { app: "slack", action: "list_channels" }), final("All done.")));
+  assert.equal(result.outcome, "Partial");
+  assert.match(result.reply, /Mail not checked/);
+  assert.equal(transport.mock.callCount(), 0);
+  assert.equal(reads.mock.callCount(), 0);
+  assert.equal(taskHistory(job.id).verified, null);
+});
+
+test("switching mailbox at the same provider starts a new baseline and withholds the previous report", async t => {
+  let connection = { ...googleAccount };
+  t.mock.method(appService, "directory", () => ({ apps: [{ id: "google", connection }] }));
+  t.mock.method(appService, "read", async args => ({
+    app: "google", action: args.action, checked_at: new Date().toISOString(), data: { items: [] },
+  }));
+  const job = addJob({ ...starter(), ...briefFields("google", MAIL_ONLY), workspace, prompt: INBOX_REQUEST });
+  const check = async summary => {
+    const { api, sent } = recordingProvider(googleCall("gmail_search"), final(summary));
+    const result = await run(job, api);
+    assert.equal(result.outcome, "Finished", result.reply);
+    return JSON.stringify(sent[0].messages);
+  };
+  await check("First mailbox note.");
+  assert.match(await check("First mailbox note."), /First mailbox note/);
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  const firstKey = findJob(job.id).continuity.accountKey;
+  assert.ok(firstKey);
+  assert.doesNotMatch(JSON.stringify(lastRun(job.id)), new RegExp(firstKey));
+  connection = { ...connection, account: "other@example.invalid" };
+  assert.doesNotMatch(await check("A new report."), /First mailbox note/);
+  assert.notEqual(findJob(job.id).continuity.accountKey, firstKey);
+  assert.equal(taskHistory(job.id).last.comparison, "First verified check");
+  assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /@example\.invalid|First mailbox note/);
 });
 
 test("a Google daily brief uses only the selected app, including in a delegated read", async t => {

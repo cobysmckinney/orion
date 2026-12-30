@@ -2909,7 +2909,15 @@ async function checkBotProfiles() {
   await press('Escape', 27);
   await until("!document.querySelector('dialog[open]') && document.activeElement.matches('.task-shortcuts button')", 'Escape returns to the watch shortcut');
   await click('.task-shortcuts button:last-child');
-  await until("document.querySelector('.task-dialog textarea')?.value.includes('Decide today')", 'daily brief');
+  await until("document.querySelector('.task-dialog textarea')?.value.includes('Decide today')", 'inbox check');
+  await check('one-time inbox check', { keys: false });
+  await click('#brief-calendar');
+  await js(`(() => {
+    const field = document.querySelector('.task-dialog .when-fields select');
+    field.value = 'daily';
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await until("document.querySelector('.task-dialog textarea')?.value.includes('Meeting prep') && !!document.querySelector('.task-dialog input[type=time]')", 'daily brief');
   await check('daily brief schedule', { keys: false });
   await press('Escape', 27);
   await until("!document.querySelector('dialog[open]')", 'close brief editor');

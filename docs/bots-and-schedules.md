@@ -65,7 +65,7 @@ For messages only, turn off **Activity → Automatic actions** for one bot or ch
 
 Closing the creation dialog with **×** or Escape keeps the draft in this window. If a bot needs your approval, choose **View request** to check it without losing your draft. Reopen **New bot** to resume. **Start over** clears the draft. **Cancel** clears it and closes the dialog.
 
-The **Briefing** template works on demand. Select **Set up a daily brief** to schedule a separate [Daily brief](#set-up-a-daily-brief) task. Choose Microsoft 365 or Google Workspace and check the next local run before you save.
+The **Inbox** and **Briefing** templates guide chat. Select **Check my inbox** to open a separate [read-only task](#set-up-a-daily-brief). The Inbox template starts with one mail check. Briefing starts with mail and calendar every day. Review the choices before saving.
 
 ### Start with a Morning briefing
 
@@ -247,11 +247,13 @@ Choose **Notifications** when creating or editing a recurring task. Every run st
 
 ### Set up a daily brief
 
-Choose **Tasks → Set up a daily brief** on any bot. Under **Required sources**, choose Microsoft 365 or Google Workspace. Check mail and calendar access separately for the selected suite, then review the next run before saving. For Google, [connect Gmail and Calendar](connected-apps.md#google-workspace) and turn on **Allow scheduled reads**.
+Choose **Tasks → Check my inbox** on any bot. Leave **Include calendar** off for mail only, or turn it on for a daily brief. Under **Required sources**, choose Microsoft 365 or Google Workspace. Check whether this bot can use the selected account on a schedule, then review the next run before saving. For Google, [connect Gmail](connected-apps.md#google-workspace) and turn on **Allow scheduled reads**. Include Calendar access if you want meetings too. Both sources use the same account.
 
-The scheduled brief and its helpers can only read. Editing the prompt keeps that restriction. Gizmo records whether it checked mail and calendar. Missing or incomplete checks send the report to **Needs review** as **Partial** with a reason and a suggested fix. This includes results with unread pages. If there are too many results, narrow the date range and choose **Run now**.
+Choose **Once** for a single check at a local time, or set it to repeat. Check the account and next run before saving. You can customize the instructions. The task and its helpers can only read. An ordinary chat request or skill follows the usual approval rules.
 
-Earlier daily brief templates continue to use Microsoft 365 until you switch them. Keep the suggested headings for an interactive list.
+Gizmo records whether it checked each selected source, even if the result was empty. Missing or incomplete checks send the report to **Needs review** as **Partial** with a reason and a suggested fix. This includes results with unread pages. If there are too many results, narrow the date range and choose **Run now**. Editing instructions keeps the selected checks. Changing sources starts a new comparison history.
+
+Existing daily briefs keep both sources. Those saved before the account choice continue to use Microsoft 365 until you switch them. If the mailbox changes or Gizmo cannot match the previous account, it starts a fresh comparison and keeps the earlier run reports. Keep the suggested headings for an interactive list.
 
 Read the source and check time beside each item. **Could not check** lists gaps the bot found. **Show draft** reveals suggested wording to copy or revise. **Draft a reply** prepares a request in the message box. Neither action writes to your mailbox.
 

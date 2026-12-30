@@ -19,7 +19,7 @@ export function RunReport({ id, entry, owner, children, initialPage = 0 }) {
       <Button small disabled={page + 1 >= run.pageCount} onClick={() => setPage(page + 1)}>Next page</Button>
     </div>
     <p className="report-page">{run.report}</p>
-  </> : entry ? <Briefing text={run.report} entry={entry} owner={owner} />
+  </> : entry ? <Briefing text={run.report} entry={run} owner={owner} />
     : <Markdown text={run.report || 'No written report.'} />;
   // Expanded schedule rows already show this line above the report.
   const activity = !entry && executionLine(run);
