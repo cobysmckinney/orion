@@ -14,7 +14,7 @@ To stop a task that is under way, press **Stop** in the bot's header. Stopping d
 2. Under **File changes in this chat**, check the path and the time. If Gizmo changed the same file several times, start with the latest change.
 3. Choose **Undo edit** or **Undo move** and confirm. Gizmo checks the current file, the original location for a move, and your current rules. If another program changed the file, review the new version before deciding what to do.
 
-Undo covers eligible edits to existing text files and moves of individual files on the same volume, up to 4 MiB each. A move needs a file system that supports hard links. Creating a file, deleting one, running a command, and changing a folder have no automatic undo.
+Undo covers eligible edits to existing text files and moves of individual files on the same volume, up to 4 MiB each. **Undo move** can restore a file name’s original capitalization. Other moves need a file system that supports hard links. Creating a file, deleting one, running a command, and changing a folder have no automatic undo.
 
 Gizmo keeps plain local copies of previous file contents for up to seven days, with a shared limit of 100 changes or 32 MiB of copies. **Clear file history** removes this chat's copies and move records. It leaves your working files and the task record in place.
 

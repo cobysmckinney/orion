@@ -157,6 +157,67 @@ test("a changed edit policy blocks restore and concurrent requests can restore a
   assert.equal(existsSync(backup(entry.id)), false);
 });
 
+test("a case-only rename records both spellings and Undo restores the directory entry", async () => {
+  const source = file("Report.txt"), destination = file("report.txt");
+  writeFileSync(source, "report");
+  const moved = await move(source, destination);
+  assert.equal(moved.action, "moved", moved.error);
+  assert.deepEqual(readdirSync(workspace).filter(name => name.toLowerCase() === "report.txt"), ["report.txt"]);
+  const entries = await list();
+  assert.equal(entries.length, 1);
+  const [entry] = entries;
+  assert.equal(entry.kind, "move");
+  assert.equal(entry.originalPath, source);
+  assert.equal(entry.path, destination);
+  await undo(entry.id);
+  assert.deepEqual(readdirSync(workspace).filter(name => name.toLowerCase() === "report.txt"), ["Report.txt"]);
+  assert.equal(readFileSync(source, "utf8"), "report");
+  assert.ok((await list())[0].undoneAt);
+});
+
+test("Windows records the on-disk spelling and refuses to rename a replacement", { skip: process.platform !== "win32" }, async t => {
+  const source = file("Quarter.txt"), destination = file("quarter.txt");
+  writeFileSync(source, "figures");
+  if (!existsSync(destination)) return t.skip("requires a case-insensitive directory");
+  const moved = await move("QUARTER.TXT", destination);
+  assert.equal(moved.action, "moved", moved.error);
+  const [entry] = await list();
+  assert.equal(entry?.originalPath, source);
+  assert.equal(entry.path, destination);
+  renameSync(destination, file("older-quarter.txt"));
+  writeFileSync(destination, "figures");
+  await assert.rejects(undo(entry.id), /changed/);
+  assert.deepEqual(readdirSync(workspace).filter(name => name.toLowerCase() === "quarter.txt"), ["quarter.txt"]);
+  assert.equal((await list())[0].undoneAt, undefined);
+});
+
+test("Undo rechecks that two spellings still name just one directory entry", async t => {
+  const source = file("Memo.txt"), destination = file("memo.txt");
+  writeFileSync(source, "memo");
+  // On a case-sensitive volume, emulate the other spelling resolving to the
+  // same file. The actual directory entry, rename and identity checks are real.
+  const stat = lstatSync, read = readdirSync;
+  const lookup = spyOnFs(t, "lstatSync");
+  lookup.spy.mock.mockImplementation((path, ...args) => {
+    if (path === source && !existsSync(source)) path = destination;
+    else if (path === destination && !existsSync(destination)) path = source;
+    return stat(path, ...args);
+  });
+  try {
+    assert.equal((await move(source, destination)).action, "moved");
+    const [entry] = await list();
+    assert.equal(entry?.originalPath, source);
+    assert.equal(entry.path, destination);
+    const listing = spyOnFs(t, "readdirSync");
+    listing.spy.mock.mockImplementation((dir, ...args) => dir === workspace ? ["Memo.txt", "memo.txt"] : read(dir, ...args));
+    try { await assert.rejects(undo(entry.id), /original name/); } finally { listing.restore(); }
+    assert.equal((await list())[0].undoneAt, undefined);
+    assert.ok(readdirSync(workspace).includes("memo.txt"));
+    await undo(entry.id);
+    assert.deepEqual(readdirSync(workspace).filter(name => name.toLowerCase() === "memo.txt"), ["Memo.txt"]);
+  } finally { lookup.restore(); }
+});
+
 test("undo checks the move destination, the original folder and both paths under current approval rules", async () => {
   mkdirSync("from");
   const source = file("from/note.txt");
