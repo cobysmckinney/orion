@@ -2,7 +2,7 @@
 // personal config, bot profiles or timers survive a test.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, removeTree } from "./helpers/fixture-home.js";
 
@@ -14,7 +14,7 @@ const { createBot, updateBot, deleteBot, deleteBotAsync } = await import("../src
 const { withBotKnowledge } = await import("../src/bot-knowledge.js");
 const { reserveTeamDialogue, takeReflectionSlot } = await import("../src/learning/state.js");
 const { createTeamChats } = await import("../src/learning/team-chats.js");
-const { teamworkView, setTeamScope, decideTeamwork, teamGuidance, recordTeamTask, claimTeamChat, forgetTeamBot } =
+const { teamworkView, setTeamScope, decideTeamwork, teamGuidance, recordTeamTask, claimTeamChat, releaseTeamChat, forgetTeamBot } =
   await import("../src/learning/teamwork.js");
 const file = join(CONFIG_DIR, "learning", "teamwork.json");
 const stored = () => readFileSync(file, "utf8");
@@ -141,6 +141,62 @@ test("only All bots enables introductions, at most once per pair and twice per U
   g.tomorrow();
   g.offer({ board: null });
   assert.equal(await g.flush(), "skipped", "everyone has met");
+});
+
+test("refused reservations in two windows leave both daily attempts available after a limit increase", async t => {
+  const f = fixture(t), g = fixture(t);
+  const c = make("Calendar").id, d = make("Research").id, e = make("Inbox").id;
+  saveConfig({ LEARNING_DAILY_LIMIT: "2" });
+  assert.equal(takeReflectionSlot(2), true);
+  f.offer();
+  g.offer({ board: board([c, d]) });
+  assert.deepEqual(await Promise.all([f.flush(), g.flush()]), ["skipped", "skipped"]);
+  assert.equal(f.calls.length + g.calls.length, 0);
+  assert.deepEqual(JSON.parse(stored()).attempts, []);
+
+  saveConfig({ LEARNING_DAILY_LIMIT: "3" });
+  g.offer({ board: board([e, "main"]) });
+  assert.equal(await g.flush(), "saved");
+  assert.equal(g.calls.length, 2);
+  assert.equal(JSON.parse(stored()).attempts.length, 1);
+  assert.equal(takeReflectionSlot(3), false, "the original reflection is still charged");
+
+  saveConfig({ LEARNING_DAILY_LIMIT: "20" });
+  f.offer();
+  assert.equal(await f.flush(), "saved", "the same pair can retry today");
+  assert.equal(f.calls.length, 2);
+  assert.equal(JSON.parse(stored()).attempts.length, 2);
+  g.offer({ board: board([c, d]) });
+  assert.equal(await g.flush(), "skipped", "the daily cap still applies");
+});
+
+test("releasing an unstarted attempt preserves other pairs and the same pair on a new UTC day", async () => {
+  await recordTeamTask(board([a, b, "main"]), () => true);
+  const first = await claimTeamChat([a, b], epoch, () => true);
+  await claimTeamChat([b, "main"], epoch, () => true);
+  const [, other] = JSON.parse(stored()).attempts;
+  await releaseTeamChat(first);
+  assert.deepEqual(JSON.parse(stored()).attempts, [other]);
+  const late = await claimTeamChat([a, b], epoch, () => true);
+  assert.ok(await claimTeamChat([a, b], epoch + day, () => true));
+  const tomorrow = stored();
+  await releaseTeamChat(late);
+  assert.equal(stored(), tomorrow);
+});
+
+test("a budget store error releases the attempt, but a decline after starting still counts", async t => {
+  const f = fixture(t);
+  const state = join(CONFIG_DIR, "learning", "state.json");
+  mkdirSync(state, { recursive: true });
+  f.offer();
+  assert.equal(await f.flush(), "failed");
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(JSON.parse(stored()).attempts, []);
+  removeTree(state);
+  f.offer({}, () => null);
+  assert.equal(await f.flush(), "unchanged");
+  assert.equal(f.calls.length, 1);
+  assert.equal(JSON.parse(stored()).attempts.length, 1);
 });
 
 test("the real idle callback waits for quiet and cannot run while another chat is working", async t => {
