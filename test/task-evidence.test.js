@@ -15,6 +15,9 @@ test('host outcome distinguishes verified effects, partial submissions, blockers
   assert.equal(taskOutcome({ actions: [action('outcome_unknown')], unresolved: () => [action('outcome_unknown')] }), 'Unknown');
 });
 import assert from 'node:assert/strict';
+import { symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { temporaryFolder } from './helpers/fixture-home.js';
 import { createTaskEvidence, validTaskEvidence, savedKnowledgeHolds, taskReceiptReport, openActions, uncheckedActions } from '../src/task-evidence.js';
 import { canonicalPath, resolveAbsPath } from '../src/paths.js';
 const fileTarget = value => typeof value === 'string' && value.length ? canonicalPath(resolveAbsPath(value)) : null;
@@ -75,6 +78,23 @@ test('one observation resolves only its matching action and custom success is no
   ledger.record('custom', {}, { ok: true }, 'mutating');
   assert.equal(ledger.unresolved().length, 2);
   assert.equal(ledger.unresolved()[1].state, 'submitted');
+});
+
+test('a refused file action leaves the prior edit verifiable without clearing the refusal (#1098)', () => {
+  for (const [name, args] of [['copy_path', { source: 'draft', destination: 'out' }], ['write_document', { path: 'out' }]]) {
+    for (const refused of [true, false]) {
+      const ledger = createTaskEvidence('edit-then-write');
+      ledger.record('edit_file', { path: 'out' }, { revision: revisionA }, 'mutating');
+      ledger.record(name, args, refused ? { denied: true } : { outcome_unknown: true }, 'mutating');
+      const restored = createTaskEvidence(ledger.taskId, ledger.snapshot());
+      restored.record('read_file', { path: 'out' }, { revision: revisionA }, 'read-only');
+      const [edit, later] = restored.actions;
+      assert.equal(edit.state, refused ? 'verified' : 'submitted', name);
+      assert.equal(later.state, refused ? 'not_executed' : 'outcome_unknown');
+      assert.ok(openActions(restored).includes(later));
+      assert.ok(validTaskEvidence(restored.snapshot()));
+    }
+  }
 });
 
 test('one read-back does not verify two writes to the same target', () => {
@@ -138,6 +158,99 @@ test('pre-dispatch uncertainty is replaced by a receipt without creating a secon
   assert.equal(completed.id, pending.id);
   assert.equal(ledger.actions.length, 1);
   assert.equal(completed.state, 'submitted');
+});
+
+test('resumed transfers keep both endpoints and the order of retries across workers (#1098)', t => {
+  t.mock.method(Date, 'now', () => 1_800_000_000_000);
+  for (const name of ['move_path', 'copy_path']) {
+    const task = createTaskEvidence('transfer');
+    const pair = { source: 'A', destination: 'A.out' };
+    const failed = task.startChild().record(name, pair, { error: 'missing' }, 'mutating');
+    const immediate = createTaskEvidence(task.taskId, structuredClone(task.snapshot()));
+    immediate.record(name, pair, { ok: true }, 'mutating');
+    assert.equal(taskOutcome(immediate), 'Finished');
+    const resumed = createTaskEvidence(task.taskId, structuredClone(task.snapshot()));
+    resumed.record(name, { ...pair, source: 'B' }, { ok: true }, 'mutating');
+    resumed.record(name, { ...pair, destination: 'B.out' }, { ok: true }, 'mutating');
+    assert.deepEqual(openActions(resumed).map(action => action.id), [failed.id]);
+    assert.equal(taskOutcome(resumed), 'Blocked');
+    resumed.record(name, pair, { ok: true }, 'mutating');
+    assert.equal(taskOutcome(resumed), 'Finished');
+  }
+});
+
+test('an interrupted transfer blocks that pair across resume until its destination was inspected (#1098)', () => {
+  const task = createTaskEvidence('transfer');
+  const pair = { source: 'A', destination: 'A.out' };
+  const first = task.begin('move_path', pair);
+  assert.equal(task.runningFor('move_path', pair).id, first.id);
+  assert.equal(task.runningFor('move_path', { ...pair, source: 'B' }), null);
+  const saved = task.snapshot();
+  const resumed = createTaskEvidence(task.taskId, structuredClone(saved));
+  assert.equal(resumed.actions[0].source, fileTarget('A'));
+  assert.equal(resumed.actions[0].target, fileTarget('A.out'));
+  assert.equal(resumed.unknownFor('move_path', { ...pair, destination: 'B.out' }), null);
+  resumed.record('file_info', { path: 'B.out' }, { exists: true });
+  assert.equal(resumed.unknownFor('move_path', { ...pair, source: './A' }).id, first.id);
+  resumed.record('file_info', { path: 'A.out' }, { exists: true });
+  assert.equal(resumed.unknownFor('move_path', pair), null);
+  assert.equal(taskOutcome(resumed), 'Unknown');
+  for (const invalid of [{ source: 'relative' }, { source: '/' + 'a'.repeat(4096) }, { requestHash: 'bad' }]) {
+    assert.equal(validTaskEvidence({ ...saved, actions: [{ ...first, ...invalid }] }), null);
+  }
+});
+
+test('moving a link acts on its own entry, distinct from the file it names (#1098)', { skip: process.platform === 'win32' }, t => {
+  const folder = temporaryFolder('transfer-link-', t);
+  const file = join(folder, 'file');
+  const link = join(folder, 'link');
+  writeFileSync(file, 'content');
+  symlinkSync(file, link);
+  const task = createTaskEvidence('move-link');
+  const pair = { source: link, destination: join(folder, 'out') };
+  task.record('move_path', pair, { error: 'busy' }, 'mutating');
+  task.record('move_path', { ...pair, source: file }, { ok: true }, 'mutating');
+  assert.equal(taskOutcome(task), 'Blocked');
+  const moved = { source: pair.destination, destination: link };
+  task.record('move_path', moved, { outcome_unknown: true }, 'mutating');
+  task.record('file_info', { path: file }, { exists: true });
+  assert.ok(task.unknownFor('move_path', moved));
+  task.record('file_info', { path: link }, { exists: true, type: 'link' });
+  assert.equal(task.unknownFor('move_path', moved), null);
+});
+
+test('an automatically named artifact keeps the proposed name on a lost receipt and the actual name on success (#1098)', t => {
+  const path = temporaryFolder('artifact-target-', t);
+  const args = { type: 'html', title: 'Page', path, html: 'private content' };
+  const task = createTaskEvidence('artifact');
+  const pending = task.begin('create_artifact', args);
+  const first = join(path, 'Page.html');
+  writeFileSync(first, args.html);
+  task.record('create_artifact', args, { outcome_unknown: true }, 'mutating', pending.id);
+  const resumed = createTaskEvidence(task.taskId, task.snapshot());
+  assert.equal(resumed.unknownFor('create_artifact', args).target, fileTarget(first));
+  assert.equal(resumed.unknownFor('create_artifact', { ...args, title: 'Other' }), null);
+  assert.doesNotMatch(JSON.stringify(resumed.snapshot()), /private content/);
+  const another = resumed.begin('create_artifact', { ...args, title: 'Other' });
+  const actual = join(path, 'Other 2.html');
+  resumed.record('create_artifact', { ...args, title: 'Other' }, { path: actual }, 'mutating', another.id);
+  assert.equal(another.target, fileTarget(actual));
+});
+
+test('a legacy transfer with only an operation digest still requires an exact retry (#1098)', () => {
+  const task = createTaskEvidence('legacy-transfer');
+  const args = { source: 'A', destination: 'A.out' };
+  const { source, target, requestHash, ...fields } = task.record('copy_path', args, { error: 'missing' }, 'mutating');
+  const old = { ...fields, target: null, operationHash: requestHash };
+  const restore = action => createTaskEvidence(task.taskId, { ...task.snapshot(), actions: [action] });
+  const resumed = restore(old);
+  resumed.record('copy_path', { ...args, source: 'B' }, { ok: true }, 'mutating');
+  assert.equal(taskOutcome(resumed), 'Blocked');
+  resumed.record('copy_path', args, { ok: true }, 'mutating');
+  assert.equal(taskOutcome(resumed), 'Finished');
+  const unknown = restore({ ...old, state: 'outcome_unknown' });
+  assert.equal(unknown.unknownFor('copy_path', args).id, old.id);
+  assert.equal(unknown.unknownFor('copy_path', { ...args, source: 'B' }), null);
 });
 
 test('session metadata rejects a fabricated verified observation', () => {
