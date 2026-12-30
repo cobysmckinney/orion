@@ -45,12 +45,14 @@ async function scripted(next, ui = approvingUi()) {
 }
 
 const csvLines = (text) => text.trim().split(/\r\n/).map((line) => line.split(","));
+const methodParameters = count => Object.fromEntries(Array.from({ length: count }, (_, i) => [`key_${i}`, `value ${i}`]));
 
 test("after batch_begin the other batch tools need only revision, and batch_export's CSV matches batch_report", async () => {
   const source = join(workspace, "people.csv");
   const fileA = join(workspace, "out-a.txt"), fileB = join(workspace, "out-b.txt"), fileC = join(workspace, "out-c.txt");
   writeFileSync(source, `person_id,destination\np1,${fileA}\np2,${fileB}\np3,${fileC}\n`);
-  const base = { path: source, id_column: "person_id", method_version: "enter-v1", parameters: JSON.stringify({ output_path_column: "destination" }) };
+  const parameters = { output_path_column: "destination", ...methodParameters(19) };
+  const base = { path: source, id_column: "person_id", method_version: "enter-v1", parameters: JSON.stringify(parameters) };
   const exported = join(workspace, "results.csv");
   const { agent, results } = await scripted((ledger, step) => {
     const revision = ledger?.inputRevision;
@@ -99,11 +101,62 @@ test("after batch_begin the other batch tools need only revision, and batch_expo
   // The ledger keeps its binding through the session, and validates it.
   const saved = agent.sessionSnapshot().taskBatch;
   assert.equal(saved.binding.idColumn, "person_id");
-  assert.deepEqual(saved.binding.parameters, { output_path_column: "destination" });
-  assert.equal(validateBatch(JSON.parse(JSON.stringify(saved))).binding.path, saved.binding.path);
+  assert.deepEqual(saved.binding.parameters, parameters);
+  const serialized = JSON.parse(JSON.stringify(saved));
+  const restored = validateBatch(serialized);
+  assert.equal(restored.binding.path, saved.binding.path);
+  assert.deepEqual(restored.binding.parameters, parameters);
+  const states = features.createFeatureStates("restored");
+  features.restoreFeatureSessionFields(states, { taskBatch: restored }, saved.taskId);
+  const handlers = features.bindFeatureHandlers(states, "restored", { taskId: () => saved.taskId });
+  const resumed = handlers.batch_report({ revision: saved.inputRevision }, { signal: new AbortController().signal });
+  assert.equal(resumed.action, "batch_reported");
+  assert.deepEqual(resumed.counts, report.counts);
+  serialized.binding.parameters.extra = "twenty-one";
+  assert.throws(() => validateBatch(serialized), /schema/);
   assert.throws(() => validateBatch({ ...saved, binding: { ...saved.binding, extra: 1 } }), /schema/);
   assert.throws(() => validateBatch({ ...saved, binding: { ...saved.binding, parameters: { Bad: "x" } } }), /schema/);
+  for (const key of ["source_sha256", "source_path_sha256", "id_column"]) {
+    const reserved = { [key]: "reserved" };
+    assert.throws(() => validateBatch({ ...saved, binding: { ...saved.binding, parameters: reserved } }), /schema/);
+    const refused = handlers.batch_begin({ ...base, parameters: JSON.stringify(reserved) }, { signal: new AbortController().signal });
+    assert.match(refused.error, /Invalid batch parameters/);
+    assert.equal(states["batch-ledger"].ledger, restored);
+  }
+  await agent.quit();
 });
+
+for (const size of [17, 18, 20, 21]) {
+  test(`batch setup counts ${size} public parameters separately from the three source fields`, () => {
+    const path = join(workspace, `parameter-limit-${size}.csv`);
+    const csv = "id,text\nr1,value\n";
+    writeFileSync(path, csv);
+    const parameters = methodParameters(size);
+    const base = { path, id_column: "id", method_version: "m1", parameters: JSON.stringify(parameters) };
+    const context = { taskId: "task-parameters", signal: new AbortController().signal, state: ledgerFeature.createState() };
+    const { handlers } = ledgerFeature;
+    const result = handlers.batch_begin(base, context);
+    if (size > 20) {
+      assert.match(result.error, /Invalid batch parameters/);
+      assert.equal(context.state.ledger, null);
+      return;
+    }
+    assert.equal(result.action, "batch_started", JSON.stringify(result));
+    const { revision } = result;
+    const { ledger } = context.state;
+    // The original revision sorted the public and host fields together.
+    const combined = { ...parameters, source_sha256: fileRevision(csv), source_path_sha256: fileRevision(path), id_column: "id" };
+    const sorted = Object.entries(combined).sort(([a], [b]) => a.localeCompare(b));
+    assert.equal(ledger.parametersRevision, fileRevision(JSON.stringify(sorted)));
+    assert.deepEqual(ledger.binding.parameters, parameters);
+    const reversed = Object.fromEntries(Object.entries(parameters).reverse());
+    assert.equal(handlers.batch_report({ ...base, revision, parameters: JSON.stringify(reversed) }, context).action, "batch_reported");
+    assert.match(handlers.batch_report({ ...base, revision, parameters: JSON.stringify({ ...parameters, key_0: "changed" }) }, context).error, /resume mismatch/);
+    writeFileSync(path, "id,changed\nr1,value\n");
+    assert.match(handlers.batch_report({ revision }, context).error, /resume mismatch/);
+    assert.equal(context.state.ledger, ledger);
+  });
+}
 
 // Give each tool the first look after a delegated read. An intervening call
 // could refresh stale counts before the export and hide the discrepancy.

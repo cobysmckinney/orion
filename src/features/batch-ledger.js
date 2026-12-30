@@ -20,7 +20,8 @@ import { isAbsolute, dirname, extname, parse } from "node:path";
 import { resolveAbsPath, canonicalPath, sameFile, describeProtection } from "../paths.js";
 import { destinationRefusal, rememberDestination, replaceableFile, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
 import { collectCsvBatch } from "../document-extraction.js";
-import { createBatch, resumeBatch, interpretBatch, accountBatch, reconcileBatchEffect, reconcileBatchEvidence, bindBatchSource, LINKED_TOOLS } from "./batch-accounting.js";
+import { createBatch, resumeBatch, interpretBatch, accountBatch, reconcileBatchEffect, reconcileBatchEvidence,
+  bindBatchSource, LINKED_TOOLS, SOURCE_PARAMETER_KEYS } from "./batch-accounting.js";
 import { batchField } from "./session-fields.js";
 
 const INPUT_KEYS = ['path', 'id_column', 'method_version', 'parameters', 'revision', 'results', 'max_items', 'start'];
@@ -66,11 +67,11 @@ function batchInput(args, { taskId, signal }) {
   let parameters;
   try { parameters = JSON.parse(args.parameters); } catch { throw new Error('Invalid batch parameters: not valid JSON.'); }
   if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters) ||
-      ['source_sha256', 'source_path_sha256', 'id_column'].some(key => Object.hasOwn(parameters, key))) throw new Error('Invalid batch parameters.');
+      SOURCE_PARAMETER_KEYS.some(key => Object.hasOwn(parameters, key))) throw new Error('Invalid batch parameters.');
   const { source, sha } = collectCsvBatch(args, { signal });
-  return { taskId, methodVersion: args.method_version,
-    parameters: { ...parameters, source_sha256: sha,
-      source_path_sha256: createHash('sha256').update(resolveAbsPath(args.path)).digest('hex'), id_column: args.id_column }, source };
+  return { taskId, methodVersion: args.method_version, parameters, source,
+    sourceFields: { source_sha256: sha, source_path_sha256: createHash('sha256').update(resolveAbsPath(args.path)).digest('hex'),
+      id_column: args.id_column } };
 }
 
 const validDestination = (path) => typeof path === 'string' && isAbsolute(path) && path.length <= 4096 && !/[\x00-\x1f\x7f]/.test(path);
@@ -156,7 +157,7 @@ const handlers = {
       const input = batchInput(args, context);
       const started = state.ledger ? resumeBatch(state.ledger, input) : createBatch(input);
       // Later calls may name only the revision: the ledger keeps the source.
-      const next = bindBatchSource(started, { path: resolveAbsPath(args.path), idColumn: args.id_column, parameters: JSON.parse(args.parameters) });
+      const next = bindBatchSource(started, { path: resolveAbsPath(args.path), idColumn: args.id_column, parameters: input.parameters });
       context.signal.throwIfAborted();
       state.ledger = next;
       return { action: 'batch_started', ...batchStatus(next) };

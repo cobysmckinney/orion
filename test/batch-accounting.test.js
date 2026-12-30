@@ -57,6 +57,18 @@ test('restored ledger rejects cursor/output disagreement and forged revision', (
   assert.throws(() => validateBatch({ ...state, rows: [] }), /rows/i);
 });
 
+test('the CSV source fields cannot extend or replace the public parameter set', () => {
+  const sourceFields = { source_sha256: 'a'.repeat(64), source_path_sha256: 'b'.repeat(64), id_column: 'id' };
+  const input = { taskId: 'task-1', methodVersion: 'm1', parameters: { scope: 'local' }, sourceFields, source };
+  const ledger = createBatch(input);
+  for (const change of [{ scope: 'other' }, { source_sha256: 'bad' }, { source_path_sha256: undefined }, { id_column: '' }]) {
+    assert.throws(() => createBatch({ ...input, sourceFields: { ...sourceFields, ...change } }), /parameters schema/);
+  }
+  for (const change of [{ source_sha256: 'c'.repeat(64) }, { source_path_sha256: 'd'.repeat(64) }, { id_column: 'other' }]) {
+    assert.throws(() => resumeBatch(ledger, { ...input, sourceFields: { ...sourceFields, ...change } }), /resume mismatch/);
+  }
+});
+
 test('receipt indexes are rebuilt on restore and remain one-to-one across retries', () => {
   const proposed = interpretBatch(start(), ['a', 'b'], { results: [
     { id: 'a', decision: 'propose', label: 'enter' }, { id: 'b', decision: 'propose', label: 'enter' },
