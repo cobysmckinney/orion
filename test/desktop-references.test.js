@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { botMentions, invitationPeers } from '../src/bot-mentions.js';
 import { sentMessageParts } from '../src/desktop/renderer/composer-input.js';
-import { referenceRanges, replyFileId } from '../src/desktop/renderer/references.js';
+import { chipRanges, referenceRanges, replyFileId } from '../src/desktop/renderer/references.js';
 
 const review = { id: 'aaaaaaaa', handle: 'Review', name: 'Review' };
 const group = { id: 'team', name: 'Admin Team', handle: 'Admin-Team', members: [review] };
@@ -57,6 +57,9 @@ test('a pasted folder with spaces takes one slot in a sentence and keeps its exa
 test('a relative path later in the sentence cannot absorb an earlier folder and the intervening prose', () => {
   const folder = 'C:\\Team\\Q4 Checklists';
   for (const [first, words, second] of [
+    ['C:\\Reports', 'excluding', 'backups.zip'],
+    ['C:\\Reports', 'excluding', 'docs\\backups.zip'],
+    ['/work/reports', 'except', 'backups.zip'],
     [folder, 'then open', 'docs/readme.md'],
     [folder, 'before opening', 'docs\\readme.md'],
     [folder, 'once you have checked', 'docs\\archive\\readme.md'],
@@ -82,6 +85,31 @@ test('a relative path later in the sentence cannot absorb an earlier folder and 
     assert.equal(text.slice(ranges[0].end, ranges[1].start), ' ' + words + ' ');
   }
   assert.deepEqual(labels('See ' + folder + ' then open example.org/docs/report.pdf.'), ['Q4 Checklists']);
+  const quoted = '"C:\\Reports excluding backups.zip"';
+  const text = 'Zip ' + quoted;
+  assert.deepEqual(refs(text).map(r => text.slice(r.start, r.end)), [quoted]);
+});
+
+test('different paths with the same name include enough parent context, keeping exact offsets', () => {
+  const text = './a/notes.txt and ./b/notes.txt\nThen ./a/notes.txt';
+  const ranges = refs(text);
+  assert.deepEqual(ranges.map(r => r.label), ['a/notes.txt', 'b/notes.txt', 'a/notes.txt']);
+  assert.deepEqual(ranges.map(r => text.slice(r.start, r.end)), ['./a/notes.txt', './b/notes.txt', './a/notes.txt']);
+  assert.deepEqual(labels('C:\\a\\notes.txt and D:\\a\\notes.txt'), ['C:\\a\\notes.txt', 'D:\\a\\notes.txt']);
+  assert.deepEqual(labels('./a/notes.txt and ./a/notes.txt'), ['notes.txt', 'notes.txt']);
+  assert.deepEqual(labels('./a/Reports/ and ./b/Reports/'), ['a/Reports', 'b/Reports']);
+});
+
+test('bare filenames in prose are editable text unless quoted or uniquely recorded for this reply', () => {
+  const text = 'Please do not create notes.md yet';
+  assert.deepEqual(chipRanges(text), []);
+  assert.deepEqual(chipRanges('Zip C:\\Reports excluding backups.zip').map(r => r.value), ['C:\\Reports']);
+  assert.deepEqual(chipRanges('Compare "notes.md" and ./old/notes.md').map(r => r.value), ['notes.md', './old/notes.md']);
+  const files = [{ id: 1, name: 'notes.md', folder: '/work' }];
+  assert.deepEqual(chipRanges(text, [], files).map(r => replyFileId(r, files)), [1]);
+  files.push({ id: 2, name: 'notes.md', folder: '/other' });
+  assert.deepEqual(chipRanges(text, [], files), []);
+  assert.deepEqual(chipRanges('See /work/notes.md', [], files).map(r => replyFileId(r, files)), [1]);
 });
 
 test('quotes, network paths, file names, line numbers and punctuation have distinct boundaries', () => {

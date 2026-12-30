@@ -518,7 +518,7 @@ async function checkInlineReferences() {
   await window.webContents.insertText('the report');
   assert.equal(await js(field + '.value'), 'Review the report\nKeep the original.');
   const folder = 'C:\\Team\\Q4 Checklists';
-  for (const [words, file] of [[' then open ', 'docs/readme.md'], [' before opening ', 'docs\\readme.md']]) {
+  for (const [words, file] of [[' then open ', 'docs/readme.md'], [' before opening ', 'docs\\readme.md'], [' excluding ', 'docs\\backups.zip']]) {
     const first = 'See ' + folder + words;
     await compose('');
     await paste(first + file);
@@ -529,6 +529,22 @@ async function checkInlineReferences() {
     await press('z', 90, process.platform === 'darwin' ? 4 : 2);
     assert.equal(await js(field + '.value'), first + file);
   }
+  const zip = 'Zip C:\\Reports excluding backups.zip';
+  await compose('');
+  await paste(zip);
+  assert.deepEqual(await js("[...document.querySelectorAll('#input .reference-chip')].map(chip => chip.dataset.raw)"), ['C:\\Reports']);
+  await press('Backspace', 8);
+  assert.equal(await js(field + '.value'), zip.slice(0, -1), 'the bare name and connecting words are ordinary editable text');
+  await press('z', 90, process.platform === 'darwin' ? 4 : 2);
+  assert.equal(await js(field + '.value'), zip);
+  await compose('./a/notes.txt and ./b/notes.txt');
+  const chipLabels = "[...document.querySelectorAll('#input .reference-chip')].map(chip => chip.dataset.label)";
+  assert.deepEqual(await js(chipLabels), ['a/notes.txt', 'b/notes.txt']);
+  await press('Backspace', 8);
+  assert.equal(await js(field + '.value'), './a/notes.txt and ');
+  assert.deepEqual(await js(chipLabels), ['notes.txt']);
+  await press('z', 90, process.platform === 'darwin' ? 4 : 2);
+  assert.deepEqual(await js(chipLabels), ['a/notes.txt', 'b/notes.txt']);
   // Recognizing a path must not push the next character past the suffix.
   for (const [before, after, typed] of [['open ', 'notes.txt', './'], ['open ', 'docs today', 'C:\\x\\'], ['see Reports', 'md now', '.Z']]) {
     await compose(before + after);
@@ -537,11 +553,11 @@ async function checkInlineReferences() {
     assert.equal(await js(field + '.value'), before + typed + after);
     assert.equal(await js(field + '.selectionStart'), before.length + typed.length);
   }
-  await compose('open notes.txt');
-  await js(field + '.setSelectionRange(8, 8)');
+  await compose('open ./notes.txt');
+  await js(field + '.setSelectionRange(10, 10)');
   await press('Backspace', 8);
-  assert.equal(await js(field + '.value'), 'open noes.txt', 'a caret inside a path edits a single character');
-  for (const typed of ['C:\\Users\\sam\\Docum', './src/apq', 'notes.txt', './']) {
+  assert.equal(await js(field + '.value'), 'open ./noes.txt', 'a caret inside a path edits a single character');
+  for (const typed of ['C:\\Users\\sam\\Docum', './src/apq', 'notes.txt', './notes.txt', './']) {
     await compose('open ');
     for (const character of typed) await window.webContents.insertText(character);
     assert.equal(await js(field + '.textContent'), 'open ' + typed, 'typed paths stay visible until complete');
@@ -550,7 +566,8 @@ async function checkInlineReferences() {
     assert.equal(await js(field + '.value'), 'open ' + typed.slice(0, -2), 'Backspace corrects one character at a time');
     for (const character of typed.slice(-2)) await window.webContents.insertText(character);
     await window.webContents.insertText(' ');
-    assert.equal(await js("document.querySelector('#input .reference-chip')?.dataset.raw"), typed, 'a delimiter finishes the chip');
+    if (typed === 'notes.txt') assert.equal(await js(field + '.textContent'), 'open notes.txt ', 'a bare name stays plain after a delimiter');
+    else assert.equal(await js("document.querySelector('#input .reference-chip')?.dataset.raw"), typed, 'a delimiter finishes the chip');
   }
   await compose('');
   for (const character of './notes.') await window.webContents.insertText(character);
@@ -588,6 +605,17 @@ async function checkInlineReferences() {
   await press('z', 90, process.platform === 'darwin' ? 4 : 2);
   assert.equal(await js(field + '.value'), 'ab', 'a multiline insertion is one separate edit');
   await compose('');
+}
+
+async function checkSentReferences() {
+  const chatId = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  const text = 'Please do not create notes.md yet.\nCompare ./a/notes.txt and **./b/notes.txt**.\nSee ./a/notes.txt';
+  await js(`a11yDemo.deliver({ type: 'message', chatId: '${chatId}', entry: { id: 901, role: 'YOU', text: ${JSON.stringify(text)} } })`);
+  await until("!!document.querySelector('#messages .message-user strong')", 'a sent message with formatted paths');
+  assert.deepEqual(await js("[...document.querySelectorAll('#messages .message-user .reference-chip')].map(chip => [chip.textContent, chip.dataset.raw])"),
+    [['a/notes.txt', './a/notes.txt'], ['b/notes.txt', './b/notes.txt'], ['a/notes.txt', './a/notes.txt']]);
+  await js(`a11yDemo.deliver({ type: 'reset', chatId: '${chatId}' })`);
+  await until("!document.querySelector('#messages .message-user')", 'the sample message is gone');
 }
 
 // A centered composer has much less space below it at large text sizes.
@@ -2706,6 +2734,7 @@ async function run() {
   await js(`${AXE}\n;true`);
   await checkNewChat();
   await checkWelcomeCounts();
+  await checkSentReferences();
   await checkBotGroups();
   await checkBotPanel();
   await checkBotHistory();

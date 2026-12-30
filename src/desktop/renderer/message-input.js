@@ -54,7 +54,8 @@ function showsRanges(field, ranges, trailing) {
     if (trailing && node === field.lastChild) break;
     if (node.nodeType === Node.ELEMENT_NODE) {
       const range = ranges[index++];
-      if (!range || offset !== range.start || source(node).length !== range.end - offset || node.dataset.kind !== range.kind) return false;
+      if (!range || offset !== range.start || source(node).length !== range.end - offset ||
+          node.dataset.kind !== range.kind || node.dataset.label !== range.label) return false;
     }
     offset += source(node).length;
   }

@@ -12,7 +12,7 @@ import { finishDictation, insertDictation } from './dictation-recorder.js';
 import { ANSWER_PLACEHOLDER } from '../../approval-wording.js';
 import { acceptsAttachments } from '../../message-input.js';
 import { assertAttachmentRoom, assertPastedSize } from '../../attachment-limits.js';
-import { referenceRanges } from './references.js';
+import { chipRanges } from './references.js';
 import './message-input.js';
 import { BUSY_ATTACH_MESSAGE, BUSY_COMMAND_MESSAGE, EMPTY_SIDE_QUESTION_MESSAGE, STAGED_ATTACHMENTS_NOTE, activeSuggestion, busyInputAction, canSend, commandSuggestions, mergeAttachments, pasteAction, questionAsMessage, recallStep, sendsAsTyped, sideQuestion, stageDraftFiles, stagePastedFile } from './composer-input.js';
 
@@ -432,7 +432,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const mentions = useMemo(() => botMentions(text, canInvite ? peers : [], cursor), [text, peers, canInvite, cursor]);
   const { invited, recipients, active } = mentions;
   useLayoutEffect(() => {
-    input.current.render(displayedText, referenceRanges(displayedText, invited));
+    input.current.render(displayedText, chipRanges(displayedText, invited));
   }, [displayedText, invited]);
   useLayoutEffect(() => {
     const field = input.current;
