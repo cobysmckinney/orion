@@ -50,9 +50,14 @@ function recordUsage(info) {
   }
 }
 
-function activeMemories() {
-  try { return listMemories().filter((memory) => memory.status === "active" && memory.auto_recall !== "off"); }
-  catch (error) { recordDiagnostic("learning_memories_failed", { error }); return []; }
+function activeMemories(priorMemoryNames) {
+  try {
+    const stored = listMemories();
+    // Reserve every existing name, even if its row won't fit. Keep only
+    // names and the revisions of displayed rows while the reply is pending.
+    for (const memory of stored) priorMemoryNames.add(memory.name);
+    return stored.filter((memory) => memory.status === "active" && memory.auto_recall !== "off");
+  } catch (error) { recordDiagnostic("learning_memories_failed", { error }); return []; }
 }
 
 // A cancelled command may only show "cancelled", and the weekly pass
@@ -90,11 +95,12 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     const started = Date.now();
     try {
       const usedSkillContents = (event.skills ?? []).filter((skill) => info.usedSkills?.includes(skill.name));
+      const priorMemoryNames = new Set();
       const reviewedMemories = new Map();
       const seenSkills = [];
       const limit = (event.reviewBudget ?? configuredReviewBudget)();
       const instructions = reflectionPrompt("", { focus: focusLines(info, reason) });
-      const digest = buildDigest(info, { skills: event.skills ?? [], usedSkillContents, memories: activeMemories(),
+      const digest = buildDigest(info, { skills: event.skills ?? [], usedSkillContents, memories: activeMemories(priorMemoryNames),
         reviewedMemories, seenSkills, maxChars: limit - reviewChars(instructions) });
       const prompt = instructions + digest;
       if (reviewChars(prompt) > limit) return { status: "skipped", reasons: ["context"] };
@@ -107,7 +113,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       if (latest === "off") return { status: "skipped", reasons: ["off"] };
       const mode = initialMode === "suggest" ? "suggest" : latest;
       const result = applyProposal(proposal, { mode, sessionId: event.conversationId ?? "", skills: event.skills ?? [],
-        reviewedMemories, seenSkills });
+        priorMemoryNames, reviewedMemories, seenSkills });
       recordDiagnostic("learning_reflection", { kind: reason, action: proposal.action, outcome: result.status, mode,
         tool_calls: workCalls(info.toolLog).length, duration_ms: Date.now() - started });
       if (result.status === "applied" || result.status === "queued") {
