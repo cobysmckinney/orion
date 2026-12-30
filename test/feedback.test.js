@@ -13,6 +13,8 @@ const { final, callsWith, recordingProvider } = await import("./helpers/model-re
 const { currentRelease } = await import("../src/update/release.js");
 const { FEEDBACK_URL, ISSUES_URL, prepareReport, publicVersion } = await import("../src/feedback/report.js");
 const { default: feature } = await import("../src/features/feedback.js");
+const { technicalFacts } = await import("../src/feedback/technical.js");
+const { createTelemetry } = await import("../src/telemetry.js");
 const { availableToSubagents } = await import("../src/agent/subagents.js");
 const { approvalView } = await import("../src/desktop/renderer/chat-store.js");
 const { approvalText } = await import("../src/terminal-ui-shared.js");
@@ -32,8 +34,10 @@ const featureRequest = {
   expected: "All matching items appear", benefit: "Find information faster",
 };
 const privateText = "fictional@example.test";
+// What the person approved, rebuilt from what was sent.
+const sentReport = (args, body) => prepareReport(args, version, JSON.parse(body).technical ?? null);
 
-async function run(args, { mode = "native", answer = () => true, decision = "allow", ...dependencies } = {}) {
+async function run(args, { mode = "native", answer = () => true, decision = "allow", before = [], ...dependencies } = {}) {
   process.env.TOOL_MODE = mode;
   writeFileSync(CONFIG_PATH, baseConfig.replace("TOOL_MODE=native", `TOOL_MODE=${mode}`));
   writeFileSync(APPROVALS_PATH, JSON.stringify({ rules: [{ tool: "*", decision }] }));
@@ -43,7 +47,7 @@ async function run(args, { mode = "native", answer = () => true, decision = "all
     return answer(request);
   } });
   const call = (name, input) => mode === "native" ? callsWith(name, input) : final(`gizmo: ${name}(${JSON.stringify(input)})`);
-  const flow = recordingProvider(call("load_tools", { groups: ["feedback"] }), call(tool, args), final("Done."));
+  const flow = recordingProvider(call("load_tools", { groups: ["feedback"] }), ...before.map(step => call(...step)), call(tool, args), final("Done."));
   const agent = fixture.quitAfter(createAgent(ui, {
     executeLlmCall: flow.api, loadCustomTools: async () => [], processHooks: false, ...dependencies,
   }));
@@ -56,12 +60,11 @@ async function run(args, { mode = "native", answer = () => true, decision = "all
 
 for (const [mode, args, status] of [["native", bug, 201], ["bridge", featureRequest, 200]]) {
   test(`${mode} shows the exact public report, asks even with an allow rule and sends only fixed choices`, async t => {
-    const report = prepareReport(args, version);
     const requests = [];
     let reviewed = false;
     t.mock.method(globalThis, "fetch", async (url, init) => {
       requests.push({ url, init, reviewed });
-      return Response.json({ number: 124, digest: report.digest, url: "https://untrusted.invalid/" }, { status });
+      return Response.json({ number: 124, digest: JSON.parse(init.body).digest, url: "https://untrusted.invalid/" }, { status });
     });
     const { prompts, sent, result } = await run(args, { mode, answer() { reviewed = true; return true; } });
     assert.match(JSON.stringify(sent[0].messages), /- feedback: Gizmo feedback/);
@@ -77,12 +80,13 @@ for (const [mode, args, status] of [["native", bug, 201], ["bridge", featureRequ
     assert.match(card.title, /public GitHub issue/);
     assert.ok(card.effect.where.includes(ISSUES_URL));
     assert.ok(card.effect.where.includes(new URL(FEEDBACK_URL).host));
-    assert.ok(card.details.endsWith(report.title + "\n\n" + report.body));
     const terminal = approvalText(request, options);
     assert.equal(terminal.heading, card.title);
     assert.equal(terminal.always, false);
     assert.equal(requests.length, 1);
     const [post] = requests;
+    const report = sentReport(args, post.init.body);
+    assert.ok(card.details.endsWith(report.title + "\n\n" + report.body));
     assert.equal(post.reviewed, true);
     assert.equal(post.url, FEEDBACK_URL);
     assert.equal(post.init.method, "POST");
@@ -90,7 +94,9 @@ for (const [mode, args, status] of [["native", bug, 201], ["bridge", featureRequ
     assert.equal(post.init.redirect, "error");
     assert.deepEqual(post.init.headers, { "Content-Type": "application/json", "User-Agent": "Gizmo" });
     assert.equal(post.init.body, report.payload);
-    assert.deepEqual(JSON.parse(post.init.body), { choices: args, version, digest: report.digest });
+    const { technical, ...rest } = JSON.parse(post.init.body);
+    assert.deepEqual(rest, { choices: args, version, digest: report.digest });
+    assert.equal(technical?.tool_calls, args.kind === "bug" ? "native tool calls" : undefined);
     assert.ok(!JSON.stringify(post).includes(privateText));
     assert.ok(!JSON.stringify(post).includes(fixture.root));
     assert.ok(result.includes(`${ISSUES_URL}/124`));
@@ -119,7 +125,9 @@ test("no free text, user identifiers, extra fields or made-up symptoms reach a r
   const calls = t.mock.method(globalThis, "fetch", async () => Response.error());
   for (const invalid of [{ ...featureRequest, observed: "An error appears" }, { ...bug, benefit: featureRequest.benefit },
     { ...bug, observed: undefined }, { ...bug, body: privateText }, { ...bug, steps: [privateText] },
-    { ...bug, version: "29.1.0" }, { ...bug, subject: privateText }]) {
+    { ...bug, version: "29.1.0" }, { ...bug, subject: privateText }, { ...bug, details: [privateText] },
+    { ...bug, conditions: ["In every chat", "In every chat"] }, { ...bug, needs: ["Show progress"] },
+    { ...featureRequest, tried: ["Restart Gizmo"] }, { ...bug, technical: { system: privateText } }]) {
     assert.throws(() => prepareReport(invalid, version));
     assert.equal((await run(invalid)).prompts.length, 0);
   }
@@ -170,9 +178,9 @@ test("the shared limit shows the wait and another submission needs a new approva
 
 test("a refusal differs from a lost or malformed receipt and no error can inject output or cause a retry", async t => {
   let response;
-  const calls = t.mock.method(globalThis, "fetch", async () => {
+  const calls = t.mock.method(globalThis, "fetch", async (_url, init) => {
     if (response instanceof Error) throw response;
-    return response;
+    return typeof response === "function" ? response(JSON.parse(init.body).digest) : response;
   });
   const send = async reply => {
     response = reply;
@@ -207,10 +215,116 @@ test("a refusal differs from a lost or malformed receipt and no error can inject
   for (const bad of [new TypeError(privateText, { cause: { code: "ECONNRESET" } }), new Response(privateText),
     Response.json({ error: "unknown" }, { status: 429, headers: { "Retry-After": "12" } }),
     Response.json({ error: "unknown" }, { status: 502 }),
-    Response.json({ number: 1, digest: "mismatch" }), Response.json({ number: 0, digest: prepareReport(bug, version).digest }),
-    Response.json({ number: 1, digest: prepareReport(bug, version).digest, data: "x".repeat(512) })]) {
+    Response.json({ number: 1, digest: "mismatch" }), digest => Response.json({ number: 0, digest }),
+    digest => Response.json({ number: 1, digest, data: "x".repeat(512) })]) {
     const result = await send(bad);
     assert.equal(result.outcome_unknown, true);
     assert.match(result.error, /Do not resubmit/);
   }
+});
+
+test("reports from released copies keep the exact text their users approved", () => {
+  const release = "27.3.0-beta.20261230";
+  const digests = [[bug, "a5d724fa33ed58f3587c7ead3ef096d6b8794faa596dfbaa9dda82c30bfb0a67"],
+    [featureRequest, "ff4b78fb570487895661e2ec2da3f9ec3bab1779be664223aff51b9f321a6428"],
+    [{ kind: "bug", surface: "Desktop app", action: "Run", subject: "bots", option: "across bots", steps: ["Invite another bot"],
+      observed: "The result is incomplete", impact: "Blocks the task" }, "5878c5bb75732225ce7eeb9a524b0a4984a75af9a2b87cb6fd8e9339bbb0eb5e"]];
+  for (const [args, digest] of digests) {
+    assert.equal(prepareReport(args, release).digest, digest);
+    assert.deepEqual(Object.keys(JSON.parse(prepareReport(args, release).payload)), ["choices", "version", "digest"]);
+  }
+});
+
+test("a bug says what makes it different and a feature what it needs, in the reader's words", () => {
+  const { expected, ...unstated } = bug;
+  const detailed = prepareReport({ ...unstated, details: ["Undo does not restore everything", "Gizmo repeats the same step"],
+    conditions: ["In a long chat"], tried: ["Restart Gizmo", "Switch models"] }, version, {});
+  assert.equal(detailed.title, "[Bug] Restore chat history — Undo does not restore everything");
+  assert.match(detailed.body, /## Observed\nSaved items are missing\.\n\n- Undo does not restore everything\.\n- Gizmo repeats the same step\./);
+  assert.match(detailed.body, /## When it happens\n- In a long chat\./);
+  assert.match(detailed.body, /\*\*Tried without success\*\* — Restart Gizmo; Switch models/);
+  assert.doesNotMatch(detailed.body, /## Expected|successfully|## Technical facts/);
+  const wanted = prepareReport({ ...featureRequest, today: "It takes many steps", needs: ["Show progress"], how_often: "Every week" }, version);
+  assert.match(wanted.body, /## Today\nIt takes many steps\.\n\n## It should\n- Show progress\.[\s\S]*Would be used\*\* — Every week/);
+  assert.throws(() => prepareReport(featureRequest, version, {}));
+});
+
+test("Gizmo adds the step that failed in this chat, and nothing about what it worked on", async t => {
+  const calls = t.mock.method(globalThis, "fetch", async (_url, init) =>
+    Response.json({ number: 7, digest: JSON.parse(init.body).digest }, { status: 201 }));
+  const missing = ["read_file", { path: `C:/people/${privateText}/salary.txt` }];
+  const { prompts } = await run(bug, { before: [missing] });
+  const [{ arguments: [, { body }] }] = calls.mock.calls;
+  const { technical } = JSON.parse(body);
+  assert.deepEqual(technical.failed_steps.map(step => [step.tool, step.times]), [["read_file", "once"]]);
+  assert.match(prompts[0].request.approval_text, /## Technical facts[\s\S]*`read_file`: /);
+  assert.match(prompts[0].request.approval_text, /leave the technical facts out/);
+  assert.doesNotMatch(body, /people|salary|fictional/);
+
+  const without = await run({ ...bug, technical_facts: "Leave out" }, { before: [missing] });
+  const sent = JSON.parse(calls.mock.calls[1].arguments[1].body);
+  assert.deepEqual(sent.technical, {});
+  assert.deepEqual(sent.choices, bug);
+  assert.doesNotMatch(without.prompts[0].request.approval_text, /technical facts/i);
+});
+
+test("the facts shown are the facts sent, even when more fails before the answer", async t => {
+  const calls = t.mock.method(globalThis, "fetch", async (_url, init) =>
+    Response.json({ number: 7, digest: JSON.parse(init.body).digest }, { status: 201 }));
+  const work = { steps: [], requests: [], approvals: [], compactions: 0, toolMode: "native", profile: "local" };
+  const args = structuredClone(bug);
+  const shown = feature.definitions[0].approvalDetail(args, { workFacts: () => work });
+  work.steps.push({ tool: "run_shell", failure: "timeout" });
+  assert.equal((await feature.handlers[tool](args, { headless: () => false })).number, 7);
+  const body = calls.mock.calls[0].arguments[1].body;
+  assert.ok(shown.approval_text.endsWith(sentReport(bug, body).body));
+  assert.doesNotMatch(body, /run_shell/);
+});
+
+test("technical facts are fixed words whatever Gizmo recorded", () => {
+  const computer = { platform: "win32", arch: "x64", release: "10.0.26300", version: "Windows 11 Pro", edition: "core" };
+  const hostile = { tool: privateText, failure: privateText, code: privateText };
+  const work = { steps: Array(9).fill(hostile), requests: [hostile], approvals: [privateText, privateText], compactions: 3,
+    toolMode: privateText, profile: privateText };
+  const events = [{ event: "incident", kind: privateText, phase: privateText }, { event: privateText }, { event: "store_unreadable", store: privateText },
+    { event: "incident", kind: "renderer_gone" }];
+  const facts = technicalFacts(work, { computer: { ...computer, hostname: privateText }, events });
+  assert.deepEqual(facts, { system: "Windows 11", processor: "x64", shell: "PowerShell 7", model: "Other service",
+    failed_steps: [{ tool: "another tool", problem: "another error", times: "more than 5 times" }],
+    failed_requests: [{ problem: "another error", times: "once" }], repeated_approvals: [{ tool: "another tool", times: "2 to 5 times" }],
+    shortened: "2 to 5 times", app_errors: ["The window's process ended", "A saved file could not be read"] });
+  assert.ok(!prepareReport(bug, version, facts).payload.includes(privateText));
+  // An organization's own model service is not named.
+  for (const profile of ["envision", "gateway"]) assert.equal(technicalFacts({ profile }, { computer, events: [] }).model, "Other service");
+  // The tool that files the report is not part of the bug, and one approval is normal.
+  const own = technicalFacts({ steps: [{ tool, failure: "timeout" }], approvals: [tool, tool, "run_shell"] }, { exclude: tool, computer, events: [] });
+  assert.deepEqual(Object.keys(own), ["system", "processor", "shell"]);
+  const system = changes => technicalFacts({}, { computer: { ...computer, ...changes }, events: [] }).system;
+  assert.deepEqual([system({ release: "10.0.19045" }), system({ version: "Windows Server 2025 Datacenter" }), system({ platform: "linux" }),
+    system({ platform: "darwin", release: "25.1.0" }), system({ platform: "darwin", release: "99.0.0" }), system({ platform: "freebsd" })],
+  ["Windows 10", "Windows Server", "Linux", "macOS 26", "macOS", undefined]);
+  for (const bad of [{ system: privateText }, { failed_steps: [{ tool: privateText, problem: "timed out", times: "once" }] },
+    { app_errors: [privateText] }, { user: privateText }, { failed_steps: [{ tool: "run_shell", problem: "timed out", times: "once", note: privateText }] }]) {
+    assert.throws(() => prepareReport(bug, version, bad));
+  }
+});
+
+test("a chat remembers what failed and who asked, not what the user refused or stopped", () => {
+  const telemetry = createTelemetry();
+  telemetry.requestStarted(1, "native");
+  telemetry.toolFinished({ name: "run_shell" }, { exit_code: 3, stderr: privateText }, 1);
+  telemetry.toolFinished({ name: "run_shell" }, { error: `Timed out for ${privateText}` }, 1);
+  telemetry.toolFinished({ name: "edit_file" }, { error: "User denied this operation", denied: true, not_executed: true }, 1);
+  telemetry.toolFinished({ name: "read_file" }, { content: privateText }, 1);
+  telemetry.approvalAsked({ name: "run_shell", args: { command: privateText } });
+  telemetry.requestFinished("Needs attention", Object.assign(new Error(privateText), { failureKind: "rate_limit" }));
+  telemetry.requestStarted(2, "native");
+  telemetry.requestFinished("Stopped", new Error("aborted"));
+  const trouble = telemetry.recentTrouble();
+  assert.deepEqual(trouble.steps.map(step => step.failure), ["command_failed", "timeout"]);
+  assert.deepEqual(trouble.requests.map(request => request.failure), ["rate_limit"]);
+  assert.deepEqual(trouble.approvals, ["run_shell"]);
+  assert.ok(!JSON.stringify(trouble).includes(privateText));
+  for (let n = 0; n < 100; n++) telemetry.approvalAsked({ name: "run_shell" });
+  assert.equal(telemetry.recentTrouble().approvals.length, 40);
 });

@@ -5,7 +5,8 @@ import { readLimited } from "../../src/http-body.js";
 import { fileIssue } from "./github.js";
 
 const PATH = new URL(FEEDBACK_URL).pathname;
-const MAX_BYTES = 2048;
+// The longest report the fixed choices can make fits (test/feedback-worker.test.js).
+const MAX_BYTES = 4096;
 const DAY = 86_400_000;
 const reply = (status, data, headers) => Response.json(data, { status, headers: { "Cache-Control": "no-store", ...headers } });
 const failure = (status, error, headers) => reply(status, { error }, headers);
@@ -41,10 +42,13 @@ function retryAfterSeconds(recent, now) {
 // Use synchronous storage up to the first await. A simultaneous submission
 // sees the reservation, even if the first GitHub request is still in flight.
 export async function submitFeedback(payload, kv, env) {
-  let report;
+  let report, subject;
   try {
-    const { choices, version, digest } = JSON.parse(payload);
-    report = prepareReport(choices, version);
+    const { choices, version, technical = null, digest } = JSON.parse(payload);
+    report = prepareReport(choices, version, technical);
+    // The technical facts move between two tries at the same report. What
+    // the person chose decides whether it was filed already.
+    subject = prepareReport(choices, version).digest;
     if (digest !== report.digest) return failure(409, "changed");
     // Reject extra or duplicate fields, alternative encodings and raw text.
     if (payload !== report.payload) return failure(400, "invalid");
@@ -53,18 +57,18 @@ export async function submitFeedback(payload, kv, env) {
   const { digest } = report;
   const now = Date.now();
   const recent = (kv.get("recent") ?? []).filter(entry => entry.at > now - DAY);
-  const previous = recent.find(entry => entry.digest === digest);
+  const previous = recent.find(entry => entry.digest === subject);
   if (previous) return previous.number ? reply(200, { number: previous.number, digest }) : failure(502, "unknown");
   const wait = retryAfterSeconds(recent, now);
   if (wait > 0) return failure(429, "limited", { "Retry-After": String(wait) });
-  kv.put("recent", [...recent, { digest, at: now }]);
+  kv.put("recent", [...recent, { digest: subject, at: now }]);
 
   const { status, number } = await fileIssue(report, env);
   // Retain ambiguous attempts to prevent a second write after a lost reply.
   if (status === 502) return failure(502, "unknown");
   // Other reports can have arrived while awaiting GitHub. Keep their entries.
   const entries = kv.get("recent");
-  const entry = entries.find(item => item.digest === digest);
+  const entry = entries.find(item => item.digest === subject);
   if (number) entry.number = number;
   else delete entry.digest; // A definite refusal counts against the limit only.
   kv.put("recent", entries);

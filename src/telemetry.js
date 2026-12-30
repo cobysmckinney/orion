@@ -7,6 +7,8 @@ import { cacheWriteTokens, normalizeUsage } from "./usage.js";
 import { BROWSER_OPERATIONS } from "./browser/operations.js";
 
 const TIMELINE_LIMIT = 40;
+// What went wrong lately, for a bug report (recentTrouble).
+const TROUBLE_LIMIT = 40;
 
 // A tool's operation is recorded before the tool validates its arguments, and
 // the model can put any text there (a URL, a path). Only an operation the tool
@@ -36,6 +38,8 @@ export function createTelemetry() {
   const timeline = [];
   let request = null;
   let compactions = 0;
+  const trouble = { steps: [], requests: [], approvals: [] };
+  const remember = (list, item) => { if (list.push(item) > TROUBLE_LIMIT) list.shift(); };
 
   return {
     requestStarted(id, mode, kind = "turn") {
@@ -80,7 +84,16 @@ export function createTelemetry() {
       }
       timeline.push({ at: entry.at, request: request?.id, tool: entry.tool, action: entry.action, ok, duration_ms: durationMs, failure: entry.failure });
       if (timeline.length > TIMELINE_LIMIT) timeline.shift();
+      // A refusal by the user or a rule is a decision, not a fault. An exit
+      // code or an unknown outcome says more than "other".
+      if (!ok && !result?.denied) {
+        const unnamed = entry.failure === "other";
+        remember(trouble.steps, { tool: entry.tool, code: entry.error_code,
+          failure: unnamed && state === "outcome_unknown" ? state : unnamed && result?.exit_code ? "command_failed" : entry.failure });
+      }
     },
+
+    approvalAsked(tool) { remember(trouble.approvals, tool.name); },
 
     compacted(details) {
       compactions++;
@@ -89,14 +102,21 @@ export function createTelemetry() {
 
     requestFinished(outcome, error) {
       if (!request) return;
-      recordDiagnostic("request_finished", {
+      const entry = recordDiagnostic("request_finished", {
         request: request.id, outcome: outcome.replace(/\s+/g, "_").toLowerCase(), duration_ms: Date.now() - request.startedAt,
         rounds: request.rounds, tool_calls: request.toolCalls, count: request.failures, error,
         prompt_tokens: request.tokens.prompt, cached_tokens: request.tokens.cached,
         cache_write_tokens: request.tokens.cacheWrite, completion_tokens: request.tokens.completion,
         max_result_chars: request.maxResultChars,
       });
+      if (error && outcome !== "Stopped") remember(trouble.requests, { failure: entry.failure, code: entry.error_code });
       request = null;
+    },
+
+    // Tool names, failure kinds and system error codes, never their text.
+    recentTrouble() {
+      return { steps: trouble.steps.map(item => ({ ...item })), requests: trouble.requests.map(item => ({ ...item })),
+        approvals: [...trouble.approvals], compactions };
     },
 
     snapshot(extra = {}) {
