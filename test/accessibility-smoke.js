@@ -1527,6 +1527,8 @@ async function checkDictation() {
   await until(`!${input}.readOnly && ${input}.value === 'Email Ana.' && ${mic}.opens === 4`, 'finished dictation keeps the final words');
   await nextPaint();
   await js(input + '.focus()');
+  // The composer places the caret one frame after the words. Undo records it for redo.
+  await until(`${input}.selectionStart === 9 && ${input}.selectionEnd === 9`, 'the caret follows the final words');
   await undo();
   assert.deepEqual(await js(`[${input}.value, ...${input}.selection]`), ['Email Bob.', 6, 9, 'backward'],
     'one undo restores the typed sentence and the selection from before the preview');
