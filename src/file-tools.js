@@ -6,6 +6,10 @@ import {
 import { copyFile, cp, link, mkdtemp, readdir, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { removeTree, removeTreeSync } from "./core/remove-tree.js";
+import { lineContentEnd, nextLineBreak } from "./core/text-lines.js";
+import { createWorkerQueue } from "./worker-queue.js";
+import { workspaceConversation, workspaceDirectory } from "./workspace.js";
+import { botKnowledge } from "./bot-knowledge.js";
 import { deleteApprovalChanged, destructiveTarget, moveSourceRevision } from "./file-change-preview.js";
 import { retryBusyFile, retryBusyFileSync } from "./file-destination.js";
 import { finishLinkedMove, moveFileByCopy } from "./file-move.js";
@@ -228,24 +232,23 @@ export function searchFilesTool(args = {}) {
     }
     filesScanned++;
 
-    // Walk one line at a time, including the empty line after a final LF.
+    // Walk one line at a time, including the empty line after a final break.
     let start = 0;
     for (let number = 1; ; number++) {
       if (Date.now() > deadline) {
         stopReason = `Search stopped at the ${SEARCH_BUDGET_LABEL} time budget; results are partial.`;
         return false;
       }
-      const lf = content.indexOf("\n", start);
-      const end = lf < 0 ? content.length : content[lf - 1] === "\r" ? lf - 1 : lf;
-      const line = content.slice(start, end);
+      const next = nextLineBreak(content, start);
+      const line = content.slice(start, lineContentEnd(content, next));
       const match = regex.exec(line);
       if (match) matches.push({ file: fullPath, line: number, text: searchExcerpt(line, match) });
       if (matches.length >= maxResults) {
         stopReason = `Stopped at ${maxResults} matches (max_results cap).`;
         return false;
       }
-      if (lf < 0) break;
-      start = lf + 1;
+      if (next === -1) break;
+      start = next;
     }
     return undefined;
   };
@@ -355,6 +358,11 @@ const MAX_LIST_ITEMS = 500;
 // Ordering by date or size reads the details of every entry first.
 const MAX_SORTED_ENTRIES = 20_000;
 const LIST_ORDERS = ["name", "modified", "size"];
+const listInWorker = createWorkerQueue(new URL("./list-files-worker.js", import.meta.url),
+  { label: "Folder listing", timeoutMs: DEFAULT_SEARCH_TIMEOUT_MS });
+const LISTING_LIFETIME_MS = 30_000;
+const MAX_LISTINGS = 4;
+const listings = new Map();
 
 function entryType(entry) {
   return entry.isDirectory() ? "dir" : entry.isSymbolicLink() ? "link" : entry.isFile() ? "file" : "other";
@@ -389,37 +397,79 @@ function wholeNumber(value, fallback) {
   return Number.isInteger(value) && value > 0 ? value : fallback;
 }
 
-export function listFilesTool(args = {}) {
+// A changed directory or link target invalidates a continuation. In-place
+// writes to children need not change the directory, so the first page always
+// takes a fresh snapshot and subsequent pages have a short, fixed lifetime.
+function directoryStamp(path) {
+  const { dev, ino, mtimeNs, ctimeNs } = statSync(path, { bigint: true });
+  return `${dev}:${ino}:${mtimeNs}:${ctimeNs}`;
+}
+
+function rememberListing(key, snapshot) {
+  listings.set(key, snapshot);
+  let count = 0;
+  for (const { entries } of listings.values()) count += entries.length;
+  for (const [oldest, { entries }] of listings) {
+    if (listings.size <= MAX_LISTINGS && count <= MAX_SORTED_ENTRIES) break;
+    listings.delete(oldest);
+    count -= entries.length;
+  }
+}
+
+function orderedListing(path, order, start) {
+  const byMetadata = order !== "name";
+  const key = byMetadata && JSON.stringify([workspaceDirectory(), workspaceConversation(), botKnowledge().id, path, order]);
+  const stamp = byMetadata && directoryStamp(path);
+  if (byMetadata) {
+    const cached = listings.get(key);
+    listings.delete(key);
+    if (start > 1 && cached?.stamp === stamp && Date.now() < cached.expires) {
+      listings.set(key, cached);
+      return cached;
+    }
+  }
+  const entries = readdirSync(path, { withFileTypes: true });
+  const total = entries.length;
+  if (start > Math.max(total, 1)) {
+    return { total_items: total, error: `start ${start} is past the end of the listing (${total} entries).` };
+  }
+  if (!byMetadata) return { entries: entries.sort(byName) };
+  if (total > MAX_SORTED_ENTRIES) {
+    return { total_items: total,
+      error: `This folder has ${total.toLocaleString("en-US")} entries; ordering by ${order} is limited to ${MAX_SORTED_ENTRIES.toLocaleString("en-US")}. List it by name, or narrow it with find_files.` };
+  }
+  const sorted = entries.map(entry => describeEntry(path, entry)).sort(LIST_COMPARATORS[order]);
+  const snapshot = { entries: sorted, stamp, expires: Date.now() + LISTING_LIFETIME_MS };
+  // Even a page containing every entry can be shortened by boundToolResult.
+  if (total > 1 && stamp === directoryStamp(path)) rememberListing(key, snapshot);
+  return snapshot;
+}
+
+export function listFilesTool(args = {}, { signal } = {}) {
   const fullPath = resolveAbsPath(args.path || ".");
   const order = args.sort ?? "name";
   if (!LIST_ORDERS.includes(order)) return { path: fullPath, error: `sort must be one of: ${LIST_ORDERS.join(", ")}.` };
   const start = wholeNumber(args.start, 1);
   const maxItems = Math.min(wholeNumber(args.max_items, DEFAULT_LIST_ITEMS), MAX_LIST_ITEMS);
-  // Another chat's saved tool results, and the folder of every chat's, are
-  // not listed either (src/paths.js).
+  // Agent calls carry a signal. Keep direct library calls synchronous.
+  if (signal) {
+    return listInWorker({ path: fullPath, sort: order, start, max_items: maxItems }, signal)
+      .catch(error => ({ path: fullPath, error: signal.aborted ? "Folder listing cancelled." : error.message }));
+  }
+  // Check the current owner and link target even on a cached continuation.
   if (isOtherConversationResultPath(fullPath)) return { path: fullPath, error: describeProtection(fullPath) };
 
   try {
-    const entries = readdirSync(fullPath, { withFileTypes: true });
-    const total = entries.length;
-    if (start > Math.max(total, 1)) {
-      return { path: fullPath, total_items: total, error: `start ${start} is past the end of the listing (${total} entries).` };
-    }
-    let page;
-    if (order === "name") {
-      // Only the entries of this page are looked up.
-      page = entries.sort(byName).slice(start - 1, start - 1 + maxItems).map((entry) => describeEntry(fullPath, entry));
-    } else {
-      if (total > MAX_SORTED_ENTRIES) {
-        return { path: fullPath, total_items: total,
-          error: `This folder has ${total.toLocaleString("en-US")} entries; ordering by ${order} is limited to ${MAX_SORTED_ENTRIES.toLocaleString("en-US")}. List it by name, or narrow it with find_files.` };
-      }
-      page = entries.map((entry) => describeEntry(fullPath, entry)).sort(LIST_COMPARATORS[order]).slice(start - 1, start - 1 + maxItems);
-    }
-    // Sort on the full timestamp before shortening it for display.
-    for (const entry of page) {
-      if (entry.modified !== undefined) entry.modified = new Date(entry.modified).toISOString().replace(/\.\d+Z$/, "Z");
-    }
+    const listing = orderedListing(fullPath, order, start);
+    if (listing.error) return { path: fullPath, ...listing };
+    const total = listing.entries.length;
+    const page = listing.entries.slice(start - 1, start - 1 + maxItems).map(entry => {
+      // Look up only the requested names. For metadata sorts, format a copy
+      // so overlapping pages keep the original, full-precision timestamps.
+      const copy = order === "name" ? describeEntry(fullPath, entry) : { ...entry };
+      if (copy.modified !== undefined) copy.modified = new Date(copy.modified).toISOString().replace(/\.\d+Z$/, "Z");
+      return copy;
+    });
     const end = start - 1 + page.length;
     return {
       path: fullPath,

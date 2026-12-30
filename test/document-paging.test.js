@@ -355,14 +355,14 @@ test('the first page carries the method and warnings; later pages do not repeat 
   assert.deepEqual(TOOL_REGISTRY.read_document_excerpt({ handle: csv.handle, start: 2 }).header, ['ID', 'Name'], 'CSV rows keep their header beside them');
 });
 
-test('read_file points a PDF or Office file to extract_document, and other binary files to run_shell', () => {
+test('read_file points a PDF or Office file to extract_document, and other binary files to run_shell', async () => {
   const binary = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0, 0xff, 0xfe, 0, 1, 2, 3]);
   for (const name of ['report.pdf', 'letter.docx', 'Budget.XLSX', 'deck.pptx']) {
-    const result = TOOL_REGISTRY.read_file({ path: source(name, binary) });
+    const result = await TOOL_REGISTRY.read_file({ path: source(name, binary) });
     assert.match(result.error, /extract_document/, name);
     assert.doesNotMatch(result.error, /run_shell/, name);
   }
-  const other = TOOL_REGISTRY.read_file({ path: source('archive.bin', binary) });
+  const other = await TOOL_REGISTRY.read_file({ path: source('archive.bin', binary) });
   assert.match(other.error, /binary data/);
   assert.doesNotMatch(other.error, /extract_document/);
 });

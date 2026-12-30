@@ -8,6 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, linkSync } from "node:fs";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { fixtureHome } from "./helpers/fixture-home.js";
 
 const { workspace, quitAfter } = fixtureHome("write-document", {
@@ -25,6 +26,8 @@ const toolsets = await import("../src/toolsets.js");
 const { featureRequiredGroups, featurePreflight } = await import("../src/features/index.js");
 const { readRelationships, zipParts } = await import("../src/ooxml-package.js");
 const { parseXlsx } = await import("../src/xlsx-extraction.js");
+const { buildXlsx, normalizeSheets } = await import("../src/documents/xlsx-writer.js");
+const { fileRevision } = await import("../src/file-writes.js");
 const { parseInline, parseMarkdown } = await import("../src/documents/markdown.js");
 const { parseWorkbook } = await import("../src/artifacts/xlsx-preview.js");
 const { encodeCellText, decodeCellText } = await import("../src/spreadsheet-text.js");
@@ -169,6 +172,74 @@ test("a table of rows saves as an .xlsx whose values and text-typed IDs survive"
   assert.match(sheet, /<c r="A2" t="inlineStr" s="2">/, "a numeric-looking ID is formatted as text");
   assert.match(sheet, /<c r="A1" t="inlineStr" s="1">/, "the header row is bold");
   assert.match(sheet, /state="frozen"/);
+});
+
+test("workbook preflight and readback let timers run and preserve the writer's output", async t => {
+  const rows = Array.from({ length: 1_000 }, (_, row) => Array.from({ length: 10 }, (_, column) => `Item ${row}-${column}`));
+  const args = { path: target(".xlsx"), sheets: [{ name: "Products", header: true, rows }] };
+  const context = { signal: new AbortController().signal };
+  const post = t.mock.method(Worker.prototype, "postMessage");
+  async function whileResponsive(label, run) {
+    let ticked = false;
+    const timer = setTimeout(() => { ticked = true; }, 0);
+    try {
+      const result = await run();
+      assert.ok(ticked, `a zero-delay timer was still waiting after ${label}`);
+      return result;
+    } finally { clearTimeout(timer); }
+  }
+  const blocked = await whileResponsive("preflight", () => featurePreflight({ name: "write_document", args }, context));
+  assert.equal(blocked, null);
+  const detail = await definition.approvalDetail(args, context);
+  assert.match(detail.approval_text, /10000 filled cells.*\n- Products: 1000 rows × 10 columns; header: Item 0-0/);
+  assert.equal(existsSync(args.path), false);
+  const result = await whileResponsive("readback", () => documents.handlers.write_document(args, context));
+  assert.equal(result.action, "document_created", result.error);
+  assert.deepEqual(result.read_back, { cells: 10_000, same_text: true });
+  const jobs = post.mock.calls.map(call => call.arguments[0]?.input).filter(input => input?.sheets);
+  assert.deepEqual(jobs.map(job => Boolean(job.bytes)), [false, true], "one build, then one readback");
+  assert.ok(jobs.every(job => !("path" in job)), "only the host knows the destination");
+  const bytes = readFileSync(args.path);
+  assert.equal(result.sha256, fileRevision(bytes));
+  assert.equal(result.bytes_written, bytes.length);
+  // Match the ZIP timestamp so we can compare every byte with the ordinary writer.
+  const time = bytes.readUInt16LE(10), date = bytes.readUInt16LE(12);
+  const stamp = new Date((date >> 9) + 1980, ((date >> 5) & 15) - 1, date & 31, time >> 11, (time >> 5) & 63, (time & 31) * 2);
+  assert.deepEqual(bytes, buildXlsx(normalizeSheets(args.sheets), { date: stamp }));
+});
+
+test("cancelling workbook verification prevents publication and a later save still works", async t => {
+  const args = { path: target(".xlsx"), overwrite: true, sheets: [{ rows: [["unchanged"]] }] };
+  writeFileSync(args.path, "original");
+  const controller = new AbortController();
+  const context = { signal: controller.signal };
+  assert.equal(await featurePreflight({ name: "write_document", args }, context), null);
+  await definition.approvalDetail(args, context);
+  const post = Worker.prototype.postMessage;
+  t.mock.method(Worker.prototype, "postMessage", function(message, ...rest) {
+    const sent = post.call(this, message, ...rest);
+    if (message.input?.bytes) controller.abort();
+    return sent;
+  });
+  const cancelled = await documents.handlers.write_document(args, context);
+  assert.equal(cancelled.not_executed, true);
+  assert.match(cancelled.error, /cancel/i);
+  assert.equal(readFileSync(args.path, "utf8"), "original");
+  assert.equal((await write(args)).action, "document_replaced");
+});
+
+test("worker readback refuses a valid workbook with different cell types", async t => {
+  const args = { path: target(".xlsx"), sheets: [{ rows: [["123"]] }] };
+  const wrong = buildXlsx(normalizeSheets([{ rows: [[123]] }]));
+  const post = Worker.prototype.postMessage;
+  t.mock.method(Worker.prototype, "postMessage", function(message, ...rest) {
+    if (message.input?.bytes) message.input.bytes = wrong;
+    return post.call(this, message, ...rest);
+  });
+  const result = await write(args);
+  assert.equal(result.not_executed, true);
+  assert.match(result.error, /did not read the document back/);
+  assert.equal(existsSync(args.path), false);
 });
 
 test("the approval shows the destination and an outline, not the content", async () => {
@@ -492,6 +563,45 @@ test("a document approval cannot overwrite changes made while the prompt was ope
     const retried = await saveInChat(args, true);
     assert.equal(retried.result.action, "document_replaced", retried.result.error);
   }
+});
+
+test("workbook saves cannot overwrite a file created or edited during worker readback", async t => {
+  const post = Worker.prototype.postMessage;
+  let duringReadback;
+  t.mock.method(Worker.prototype, "postMessage", function(message, ...rest) {
+    if (!duringReadback || !message.input?.bytes || !message.input.sheets) return post.call(this, message, ...rest);
+    // Hold the verification job until after a different writer has saved the file.
+    const intervene = duringReadback;
+    duringReadback = null;
+    setImmediate(() => {
+      intervene();
+      post.call(this, message, ...rest);
+    });
+  });
+  for (const existing of [false, true]) {
+    const path = target(".xlsx");
+    if (existing) writeFileSync(path, "reviewed version");
+    const args = { path, sheets: [{ rows: [["Invoice", 7]] }], overwrite: true };
+    duringReadback = () => writeFileSync(path, "someone else's!!");
+    const { approvals, result } = await saveInChat(args, true);
+    assert.equal(approvals.length, 1);
+    assert.equal(duringReadback, null, "the edit happened after approval, before readback finished");
+    assert.equal(result.not_executed, true);
+    assert.match(result.error, /changed.*approval/);
+    assert.equal(readFileSync(path, "utf8"), "someone else's!!");
+    const retried = await saveInChat(args, true);
+    assert.equal(retried.approvals.length, 1);
+    assert.equal(retried.result.action, "document_replaced", retried.result.error);
+    assert.deepEqual(retried.result.read_back, { cells: 2, same_text: true });
+  }
+  // No approval was requested. A save must still protect its starting revision.
+  const path = target(".xlsx");
+  writeFileSync(path, "old");
+  duringReadback = () => writeFileSync(path, "new");
+  const result = await write({ path, sheets: [{ rows: [[1]] }], overwrite: true });
+  assert.equal(result.not_executed, true);
+  assert.match(result.error, /destination changed/);
+  assert.equal(readFileSync(path, "utf8"), "new");
 });
 
 test("in ask mode the approval shows the destination and outline, and a denial writes nothing", async () => {
