@@ -161,6 +161,22 @@ function questionLimits(posts, budget, questions, onOmitted) {
   return limits;
 }
 
+// The usual share of the window is there to protect the lead's history. A
+// guest starts with none, so questions can use the room it really has.
+function questionSpace(posts, budget, questions) {
+  if (!questions.length) return budget.guest;
+  const needed = sentLength(posts.map(post =>
+    postLine(post, questions.includes(post) ? MAX_BOT_POST : MIN_POST_SPACE)).join("\n"));
+  return Math.max(budget.guest, Math.min(budget.guestRoom, needed));
+}
+
+// Whether the guest would see at least one of these questions whole.
+function canReadQuestion(posts, budget, questions) {
+  const space = questionSpace(posts, budget, questions);
+  return sentLength(JSON.stringify(posts)) <= space ||
+    [...questionLimits(posts, space, questions, () => {}).values()].some(Boolean);
+}
+
 // Board notes survive history compaction. Count the JSON escaping in the
 // outgoing message. Shorten long posts equally, keeping the authors, the
 // pending questions and the original posts in the chat intact.
@@ -271,7 +287,7 @@ async function boardBudget(ctx, turn, board, handler, invitation) {
   // Leave room for a deadline notice even when every guest has replied.
   const leadSpace = room - DEADLINE_SPACE;
   if (Math.min(leadSpace, guest) < minimum) return null;
-  return { lead: Math.min(leadSpace, target), guest: Math.min(guest, target), followUps };
+  return { lead: Math.min(leadSpace, target), guest: Math.min(guest, target), guestRoom: guest, followUps };
 }
 
 // Only a request copy may abbreviate a question. Dispatch and recovery
@@ -705,7 +721,7 @@ export async function startBotBoard(ctx, turn, offered) {
       }
       member = current;
     }
-    const history = budget ? postsForModel(posts, budget.guest, incoming, post => unanswered(post, member)) : JSON.stringify(posts);
+    const history = budget ? postsForModel(posts, questionSpace(posts, budget, incoming), incoming, post => unanswered(post, member)) : JSON.stringify(posts);
     const round = followUp ? "reply" : followUps ? "first" : "only";
     const prompt = () => brief(board, member, history, round, round === "first" ? hint() : "");
     const report = await runInWorkspace({ directory: member.directory, conversationId: null },
@@ -759,6 +775,16 @@ export async function startBotBoard(ctx, turn, offered) {
         board.assigned.add(member.id);
         posts.push({ from: tag(lead), to: tag(member), message: item.message });
       }
+      // This guest is here only to answer a question. If none can be shown
+      // whole, leave the reply for the lead, who sees what was missed.
+      const asked = item.followUp || (item.sender && item.sender !== lead) ? pending.get(member.id) : null;
+      if (budget && asked && !canReadQuestion(posts, budget, asked)) {
+        for (const post of asked) unanswered(post, member);
+        pending.delete(member.id);
+        if (followUps) replies.add(member.id);
+        if (remember) await rememberInvitations(ctx, turn, remember, ready, {});
+        continue;
+      }
       const { post, target } = await visit(member, item.followUp);
       if (remember) await rememberInvitations(ctx, turn, remember, ready, post);
       if (!followUps || item.followUp || !post.message) continue;
@@ -775,10 +801,15 @@ export async function startBotBoard(ctx, turn, offered) {
       replies.add(member.id);
     }
     // If A needed B and B needed C, finish B before returning to A.
+    const unfinished = [];
     for (const { member, target, after } of waiting.reverse()) {
       const peer = members.find(bot => bot.id === target);
-      if (!ready() || !peer || !replies.has(member.id) ||
-          !posts.slice(after).some(post => post.from === tag(peer) && post.status === "complete")) continue;
+      if (!replies.has(member.id)) continue;
+      if (!ready()) {
+        unfinished.push(member);
+        continue;
+      }
+      if (!peer || !posts.slice(after).some(post => post.from === tag(peer) && post.status === "complete")) continue;
       replies.delete(member.id);
       await visit(member, true);
     }
@@ -795,7 +826,9 @@ export async function startBotBoard(ctx, turn, offered) {
       turn.current.helpersPartial = true;
       followUps = false;
       replies.clear();
-      outstanding = queue.slice(index).map(item => item.member ?? item.target);
+      // An author still waiting for an answer never finished its own work.
+      const missing = [...queue.slice(index).map(item => item.member ?? item.target), ...unfinished.reverse()];
+      outstanding = [...new Map(missing.map(member => [member.id, member])).values()];
     }
     return true;
   }

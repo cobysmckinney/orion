@@ -1864,30 +1864,70 @@ for (const mode of ["native", "bridge"]) {
 
   test("the lead sees whose question did not fit the single reply in " + mode, async t => {
     process.env.TOOL_MODE = mode;
-    const bots = ["Bot0", "Bot1", "Bot2"].map(make);
+    // Every question fits the board's usual share alone. Together they
+    // exceed even the room in the guest's own request.
+    const [limit, senders] = mode === "native" ? [80_000, 5] : [48_000, 2];
+    const bots = Array.from({ length: senders + 1 }, (_, i) => make("Bot" + i));
     const text = "@All check the figures.";
-    const limit = 80_000; // Each question fits the board's share alone, but not together.
     contextLimit(limit);
-    const questions = ["first amount?", "second amount?"].map(end => "@Bot0 check ".padEnd(2_500, '"') + end);
+    const questions = bots.slice(1).map((bot, i) => "@Bot0 check ".padEnd(limit / 21, '"') + "amount " + (i + 1) + "?");
     const offers = [];
     const { agent, requests, events } = await setup(t, (_request, round) =>
-      answer(["Ready.", ...questions, "One amount confirmed.", "One left to check."][round - 1]),
+      answer(["Ready.", ...questions, "Most amounts confirmed.", "One left to check."][round - 1]),
     { chatId: "chat-000000000001", teamChats: { offer: job => offers.push(job.board) } });
     await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
-    assert.deepEqual(requests.map(request => request.bot), ["Bot0", "Bot1", "Bot2", "Bot0", null]);
+    assert.deepEqual(requests.map(request => request.bot), [...bots.map(bot => bot.name), "Bot0", null]);
     assert.ok(requests.every(request => request.chars <= limit));
-    assert.ok(requests[3].text.includes("first amount?"));
-    assert.ok(!requests[3].text.includes("second amount?"));
-    assert.match(requests[4].text, /Unanswered[^\n]*@Bot2 to @Bot0/);
-    assert.ok(requests[4].text.includes("second amount?"), "the lead can address the omitted question");
-    assert.ok(events.some(event => event.type === "step-finish" && event.detail?.includes("second amount?")));
+    const [reply, lead] = requests.slice(-2);
+    const last = "amount " + senders + "?";
+    for (let i = 1; i < senders; i++) assert.ok(reply.text.includes("amount " + i + "?"));
+    assert.ok(!reply.text.includes(last));
+    assert.ok(lead.text.includes("Unanswered: @Bot" + senders + " to @Bot0"));
+    assert.ok(lead.text.includes(last), "the lead can address the omitted question");
+    assert.ok(events.some(event => event.type === "step-finish" && event.detail?.includes(last)));
     assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
-    assert.deepEqual(offers[0].exchanges.filter(item => item.followUp), [
-      { sender: bots[1].id, recipient: bots[0].id, partial: false, followUp: true },
-      { sender: bots[2].id, recipient: bots[0].id, partial: true, followUp: true },
-    ]);
+    assert.deepEqual(offers[0].exchanges.filter(item => item.followUp), bots.slice(1).map((bot, i) => (
+      { sender: bot.id, recipient: bots[0].id, partial: i === senders - 1, followUp: true })));
   });
 }
+
+test("a long question uses the room a guest has beyond the board's usual share", async t => {
+  const limit = 48_000;
+  const bots = ["Orders", "Buyer"].map(make);
+  contextLimit(limit);
+  const text = "@All check the order.";
+  const orders = Array.from({ length: 200 }, (_, i) => ({ id: String(1_000 + i), qty: "5" }));
+  const question = "@Orders, are these in stock? " + JSON.stringify(orders).slice(0, 5_500) + " Reply by row.";
+  const { agent, requests, events } = await setup(t, (_request, round) =>
+    answer(["Stock list ready.", question, "All rows are in stock.", "Everything is in stock."][round - 1]));
+  await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+  assert.deepEqual(requests.map(request => request.bot), ["Orders", "Buyer", "Orders", null]);
+  assert.ok(requests[2].text.includes("Reply by row."), "the question reaches the guest whole");
+  assert.ok(requests.every(request => request.chars <= limit));
+  assert.doesNotMatch(requests[3].text, /Unanswered/);
+  assert.equal(events.findLast(event => event.type === "finished").outcome, "Finished");
+});
+
+test("a guest keeps its reply when the only question for it cannot be shown whole", async t => {
+  process.env.TOOL_MODE = "bridge";
+  const limit = 48_000;
+  const bots = ["Orders", "Buyer"].map(make);
+  contextLimit(limit);
+  const text = "@All check the order.";
+  const question = "@Orders check ".padEnd(5_800, '"') + "the last row?";
+  const { agent, requests, events } = await setup(t, ({ bot }, round) => {
+    if (round === 3) return callTool("bridge", "ask_bot", { bot: "@Orders", question: "Is the last row in stock?" });
+    return answer(bot ? ["Stock list ready.", question, "", "The last row is in stock."][round - 1] : "It is in stock.");
+  });
+  await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+  assert.deepEqual(requests.map(request => request.bot), ["Orders", "Buyer", null, "Orders", null]);
+  assert.match(requests[2].text, /Unanswered[^\n]*@Buyer to @Orders/);
+  assert.match(requests[2].text, /follow-up via ask_bot: [^\n]*@Orders/);
+  assert.ok(requests[3].text.includes("Is the last row in stock?"));
+  assert.match(requests[4].text, /The last row is in stock\./);
+  assert.ok(requests.every(request => request.chars <= limit));
+  assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
+});
 
 test("a guest only needs one visit when both questions arrive before its first post", async t => {
   const bots = Array.from({ length: 18 }, (_, i) => make("Bot" + i));
@@ -1939,6 +1979,27 @@ for (const text of ["@All please check.", "@Inbox and @Calendar please check."])
     assert.deepEqual(offers.map(task => task.exchanges), [[
       { sender: "main", recipient: bots[0].id, partial: false, followUp: false },
     ]], "the lead's deadline does not undo the completed assignment or count an unvisited guest");
+  });
+}
+
+for (const text of ["Prepare the delivery.", "@Inbox and @Calendar prepare the delivery."]) {
+  test("an expired board names an author still waiting to finish for " + text, async t => {
+    const bots = [make("Inbox"), make("Calendar")];
+    const invited = text.startsWith("@");
+    let visits = 0;
+    const { agent, requests } = await setup(t, ({ bot }) => {
+      if (!bot) return answer(!invited && !visits ? "@Inbox, please draft the delivery note." : "The note is not finished.");
+      visits++;
+      if (bot === "Inbox") return answer("@Calendar, which day is free?");
+      t.mock.timers.tick(DEFAULT_REQUEST_DEADLINE_MS);
+      return answer("Friday is free.");
+    }, { approval: async () => true });
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+    await agent.submit(text, { board: invited ? invitedBots(text, null, bots.map(bot => bot.id))
+      : botChatDirectory.invitationOptions(text, null) });
+    assert.deepEqual(requests.map(request => request.bot), [...(invited ? [] : [null]), "Inbox", "Calendar", null]);
+    assert.match(requests.at(-1).text, /Friday is free/);
+    assert.match(requests.at(-1).text, /Outstanding: @Inbox\\n/);
   });
 }
 
