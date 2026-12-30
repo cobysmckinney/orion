@@ -5,6 +5,7 @@
 // and PDF printing are exercised in the real app by test/desktop-smoke.js.
 import test from "node:test";
 import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
+import { pdfFixture } from "./fixtures/pdf-package.js";
 import assert from "node:assert/strict";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -672,6 +673,58 @@ test("a chart can store categories and values directly in the slide deck", () =>
   assert.match(outline.text, /Sales: -4, , 0/);
 });
 
+function chartXml(plots) {
+  return '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea>' +
+    plots + '</c:plotArea></c:chart></c:chartSpace>';
+}
+
+function chartSeries(name, values) {
+  const points = (items) => items.map((value, index) => value === null ? "" : `<c:pt idx="${index}"><c:v>${value}</c:v></c:pt>`).join("");
+  return `<c:ser><c:tx><c:v>${name}</c:v></c:tx><c:cat><c:strLit>${points(values.map((_value, index) => "Q" + (index + 1)))}</c:strLit></c:cat>` +
+    `<c:val><c:numLit>${points(values)}</c:numLit></c:val></c:ser>`;
+}
+
+// Keep the writer's slide, relationships and layout, replacing just the chart
+// with a form an imported presentation can use.
+async function presentationWithChart(plots) {
+  const written = await writeDeck(validateDeckSpec({ slides: [DECK.slides[2]] }));
+  const zip = await JSZip.loadAsync(written.bytes);
+  const [part] = zip.file(/^ppt\/charts\/chart\d+\.xml$/);
+  zip.file(part.name, chartXml(plots), { createFolders: false });
+  return parsePresentation(await zip.generateAsync({ type: "nodebuffer" }));
+}
+
+test("a combined chart keeps both plots in the outline and flags the partial drawing in either order (#1217)", async () => {
+  const bars = `<c:barChart>${chartSeries("Sales", [4, 7])}<c:axId val="10"/><c:axId val="20"/></c:barChart>`;
+  const line = `<c:lineChart>${chartSeries("Goal", [8, 9])}<c:axId val="10"/><c:axId val="30"/></c:lineChart>`;
+  for (const plots of [bars + line, line + bars]) {
+    const deck = await presentationWithChart(plots);
+    const chart = deck.slides[0].elements.find(element => element.type === "chart").chart;
+    const outline = presentationOutline(deck);
+    assert.match(outline.text, /Chart \(bar\).*Categories: Q1, Q2\n  Sales: 4, 7/);
+    assert.match(outline.text, /Chart \(line\).*Categories: Q1, Q2\n  Goal: 8, 9/);
+    assert.equal(outline.truncated, false);
+    assert.deepEqual(Object.fromEntries(chart.plots.map(plot => [plot.kind, plot.axisIds])), { bar: ["10", "20"], line: ["10", "30"] });
+    assert.match(deck.warnings.join(" "), /partial chart preview/i);
+    const svg = chartSvg(chart);
+    assert.equal((svg.match(/<rect /g) ?? []).length, 2, "only Sales is drawn as bars");
+    assert.match(svg, /<text [^>]*>Partial chart preview.*<\/text>/);
+    assert.match(renderPresentationHtml(deck), /<p class="notice">Partial chart preview/);
+  }
+});
+
+test("the series limit applies across plots and a partial outline says so (#1217)", () => {
+  const bars = `<c:barChart>${chartSeries("Sales", [1]).repeat(23)}</c:barChart>`;
+  const lines = `<c:lineChart>${chartSeries("Goal", [2])}${chartSeries("Extra", [3])}</c:lineChart>`;
+  const chart = chartOf(chartXml(bars + lines), {});
+  const outline = presentationOutline({ slides: [{ elements: [{ type: "chart", chart }] }] });
+  assert.equal(outline.truncated, true);
+  assert.match(outline.text, /Goal: 2/);
+  assert.doesNotMatch(outline.text, /Extra/);
+  assert.match(outline.text, /some chart series/i);
+  assert.match(chartSvg(chart), /Partial chart preview/);
+});
+
 test("a chart's point indexes are read only within its cache and a fixed limit (#384)", () => {
   const chart = (categories, values) => `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/>` +
     `<c:ser><c:tx><c:v>Sales</c:v></c:tx><c:cat><c:strRef><c:strCache>${categories}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache>${values}</c:numCache></c:numRef></c:val></c:ser>` +
@@ -1021,34 +1074,108 @@ test("an interface without a panel is told so, and a PDF comes from whichever Ch
 
   assert.throws(() => setArtifactHost({}), /needs a printPdf function/);
   const printed = [];
-  setArtifactHost({ printPdf: async (html, options) => { printed.push([html, options]); return Buffer.from("%PDF-1.4\n1 0 obj << /Type /Pages >>\n2 0 obj << /Type /Page >>\n3 0 obj << /Type/Page >>\n%%EOF"); } });
+  const bytes = pdfFixture();
+  setArtifactHost({ printPdf: async (html, options) => { printed.push([html, options]); return bytes; } });
   try {
     const pdf = await createArtifactTool({ type: "pdf", title: "Two pages", path: folder, html: "<h1>x</h1>", page: { size: "A4", margin_mm: 10 } }, { state, ui: {} });
     assert.deepEqual([pdf.ok, pdf.pages, basename(pdf.path)], [true, 2, "Two pages.pdf"]);
     assert.deepEqual(printed, [["<h1>x</h1>", { size: "A4", landscape: false, marginMm: 10 }]]);
-    assert.equal(readFileSync(pdf.path, "latin1").startsWith("%PDF-1.4"), true);
+    assert.deepEqual(readFileSync(pdf.path), bytes);
     setArtifactHost({ printPdf: async () => { throw new Error("The page took too long to print."); } });
     const failed = await createArtifactTool({ type: "pdf", title: "Slow", path: folder, html: "<h1>x</h1>" }, { state, ui: {} });
     assert.deepEqual([failed.error, failed.not_executed, existsSync(join(folder, "Slow.pdf"))], ["The page took too long to print.", undefined, false]);
   } finally { setArtifactHost(null); }
-  assert.equal(pdfPageCount(Buffer.from("no pages here")), 0);
+  assert.equal(await pdfPageCount(Buffer.from("no pages here")), 0);
 });
 
-test("a printer that returns empty or non-PDF output cannot replace an existing PDF", async () => {
+test("PDF receipts use the validated page tree even for literal page markers and compressed objects", async t => {
+  const { Worker } = await import("node:worker_threads");
+  const post = t.mock.method(Worker.prototype, "postMessage");
+  const state = feature.createState({ ui: {} });
+  t.after(() => setArtifactHost(null));
+  // Created once from pdfFixture() with qpdf --deterministic-id --object-streams=generate.
+  const compressed = readFileSync(new URL("./fixtures/compressed-pages.pdf", import.meta.url));
+  assert.ok(compressed.includes("/ObjStm") && !compressed.includes("/Type /Page"));
+  const cases = [
+    ["Literal", pdfFixture({ pages: ["/Type /Page"] }), 1],
+    ["Compressed", compressed, 2],
+    ["Beyond the text extraction limit", pdfFixture({ pages: Array(102).fill("Page") }), 102],
+  ];
+  for (const [title, bytes, pages] of cases) {
+    setArtifactHost({ printPdf: async () => bytes });
+    const pdf = await createArtifactTool({ type: "pdf", title, path: fixture, html: "<p>x</p>" }, { state });
+    assert.equal(pdf.ok, true, pdf.error);
+    assert.equal(pdf.pages, pages, title);
+    assert.deepEqual(readFileSync(pdf.path), bytes);
+  }
+  assert.equal(post.mock.calls.filter(call => call.arguments[0]?.job).length, cases.length, "one parse per print");
+});
+
+test("a printer cannot replace a readable PDF with empty, incomplete or malformed output", async t => {
   const path = join(fixture, "keep-existing.pdf");
   const state = feature.createState({ ui: {} });
-  const original = "%PDF-1.4\n%%EOF";
+  const original = pdfFixture({ pages: ["Keep this document"] });
   writeFileSync(path, original);
-  try {
-    for (const data of ["", "<html>Print failed</html>"]) {
-      setArtifactHost({ printPdf: async () => Buffer.from(data) });
-      const result = await createArtifactTool({ type: "pdf", title: "Report", path, overwrite: true, html: "<p>New report</p>" }, { state });
-      assert.equal(readFileSync(path, "utf8"), original);
-      assert.equal(result.not_executed, true);
-      assert.match(result.error, /did not return a PDF/);
-      assert.equal(state.items.length, 0);
-    }
-  } finally { setArtifactHost(null); }
+  t.after(() => setArtifactHost(null));
+  const request = { type: "pdf", title: "Report", path, overwrite: true, html: "<p>New report</p>" };
+  const replacement = pdfFixture({ pages: ["New report"] });
+  // Keep the count, offsets and trailer intact, but point the middle child at a missing page.
+  const broken = pdfFixture({ pages: ["First", "Middle", "Last"] });
+  broken.write("0", broken.indexOf("7 0 R"));
+  for (const [name, bytes] of [
+    ["empty", Buffer.alloc(0)],
+    ["HTML", Buffer.from("<html>Print failed</html>")],
+    ["header only", replacement.subarray(0, 38)],
+    ["missing footer", replacement.subarray(0, replacement.indexOf("%%EOF"))],
+    ["missing body", Buffer.concat([replacement.subarray(0, 38), replacement.subarray(replacement.indexOf("\nstartxref"))])],
+    ["page markers only", Buffer.from("%PDF-1.4\n1 0 obj << /Type /Pages >>\n2 0 obj << /Type /Page >>\n3 0 obj << /Type/Page >>\n%%EOF")],
+    ["empty page tree", pdfFixture({ pages: [] })],
+    ["unreadable page", broken],
+  ]) {
+    setArtifactHost({ printPdf: async () => bytes });
+    const result = await createArtifactTool(request, { state });
+    assert.equal(result.not_executed, true, name);
+    assert.equal(Object.hasOwn(result, "pages"), false, name);
+    assert.match(result.error, /did not return a PDF/, name);
+    assert.deepEqual(readFileSync(path), original, name);
+    assert.equal(state.items.length, 0, name);
+  }
+  const image = pdfFixture({ pages: [null] });
+  setArtifactHost({ printPdf: async () => image });
+  const saved = await createArtifactTool(request, { state });
+  assert.deepEqual([saved.action, saved.pages, saved.same_bytes], ["artifact_updated", 1, true], saved.error);
+  assert.deepEqual(readFileSync(path), image);
+  assert.equal(state.items.length, 1);
+});
+
+test("a truncated print creates no file or artifact", async t => {
+  const path = join(fixture, "incomplete.pdf");
+  const state = feature.createState({ ui: {} });
+  setArtifactHost({ printPdf: async () => pdfFixture().subarray(0, 38) });
+  t.after(() => setArtifactHost(null));
+  const result = await createArtifactTool({ type: "pdf", title: "Incomplete", path, html: "<p>x</p>" }, { state });
+  assert.equal(result.not_executed, true);
+  assert.equal(existsSync(path), false);
+  assert.equal(state.items.length, 0);
+});
+
+test("cancelling a print queued for PDF validation preserves the file and the reason", async t => {
+  const { withPdfSlot } = await import("../src/pdf-extraction.js");
+  const path = join(fixture, "cancel-validation.pdf");
+  const original = pdfFixture({ pages: ["Original"] });
+  writeFileSync(path, original);
+  const state = feature.createState({ ui: {} });
+  const controller = new AbortController(), reason = new Error("Stopped during validation");
+  const gate = Promise.withResolvers();
+  const readers = [1, 2].map(() => withPdfSlot(undefined, () => gate.promise));
+  t.after(async () => { gate.resolve(); await Promise.all(readers); setArtifactHost(null); });
+  setArtifactHost({ printPdf: async () => pdfFixture() });
+  const pending = createArtifactTool({ type: "pdf", title: "Cancel", path, overwrite: true, html: "<p>x</p>" }, { state, signal: controller.signal });
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort(reason);
+  await assert.rejects(pending, error => error === reason);
+  assert.deepEqual(readFileSync(path), original);
+  assert.equal(state.items.length, 0);
 });
 
 test("a chart with more cached points than one call takes arguments is still drawn", () => {
@@ -1095,10 +1222,13 @@ test("a file too large for the panel is not reported as shown", async () => {
   mkdirSync(folder);
   const state = feature.createState({ ui: { artifact: () => {} } });
   const context = { state, ui: { artifact: () => {} } };
-  setArtifactHost({ printPdf: async () => Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(65 * 1024 * 1024)]) });
+  // Whitespace here leaves the cross-reference table and all its offsets intact.
+  const pdf = pdfFixture({ pages: ["Large"] });
+  const end = pdf.indexOf("\nstartxref");
+  setArtifactHost({ printPdf: async () => Buffer.concat([pdf.subarray(0, end), Buffer.alloc(65 * 1024 * 1024, 32), pdf.subarray(end)]) });
   try {
     const huge = await createArtifactTool({ type: "pdf", title: "Huge", path: folder, html: "<p>x</p>" }, context);
-    assert.equal(huge.ok, true);
+    assert.equal(huge.ok, true, huge.error);
     assert.equal(huge.shown_to_user, false);
     assert.match(huge.note, /larger than 64 MB, too large for the Files panel/);
   } finally { setArtifactHost(null); removeTree(folder); }
@@ -1124,13 +1254,13 @@ test("two artifacts with the same title and no file name both get a file", async
   mkdirSync(folder);
   const state = feature.createState({ ui: {} });
   // Another call takes the chosen name while this one is being printed.
-  setArtifactHost({ printPdf: async () => { writeFileSync(join(folder, "Race.pdf"), "other"); return Buffer.from("%PDF-1.4\n%%EOF"); } });
+  setArtifactHost({ printPdf: async () => { writeFileSync(join(folder, "Race.pdf"), "other"); return pdfFixture(); } });
   try {
     const result = await createArtifactTool({ type: "pdf", title: "Race", path: folder, html: "<p>x</p>" }, { state, ui: {} });
     assert.equal(basename(result.path), "Race 2.pdf", JSON.stringify(result));
     assert.equal(readFileSync(join(folder, "Race.pdf"), "utf8"), "other");
     // A file name the caller gave is never changed.
-    setArtifactHost({ printPdf: async () => { writeFileSync(join(folder, "Named.pdf"), "other"); return Buffer.from("%PDF-1.4\n%%EOF"); } });
+    setArtifactHost({ printPdf: async () => { writeFileSync(join(folder, "Named.pdf"), "other"); return pdfFixture(); } });
     const named = await createArtifactTool({ type: "pdf", title: "Race", path: join(folder, "Named.pdf"), html: "<p>x</p>" }, { state, ui: {} });
     assert.match(named.error, /appeared while the document was being saved/);
     assert.equal(readFileSync(join(folder, "Named.pdf"), "utf8"), "other");

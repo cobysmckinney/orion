@@ -20,7 +20,7 @@ import {
 import { isInternalUserMessage, isRealUserMessage } from "./context.js";
 import { savedKnowledgeHolds, validTaskEvidence } from './task-evidence.js';
 import { validOpenTask, validTaskStart } from './agent/continuation.js';
-import { acknowledgesWork, savedBotHandoff } from './bot-handoff.js';
+import { acknowledgesWork, beforeRevisionLookups, savedBotHandoff } from './bot-handoff.js';
 import { isSuccess } from './outcomes.js';
 import { endsWithPost, validPostId } from './agent/host-posts.js';
 // Per-task feature state (the batch ledger's taskBatch, for example).
@@ -237,7 +237,7 @@ function validTaskWorkspace(value, evidence) {
 
 // Tie the optional draft to a real exchange. A failed edit can be
 // unanswered or have a plain reply reporting a guest failure. Verify
-// every later message so a tool, cancellation or report ends the chain.
+// every later message so a change, cancellation or report ends the chain.
 function conversationHandoff(value, replies, messages, taskId, leadId) {
   const latest = replies.at(-1);
   if (!value || !latest || latest.taskId !== taskId) return null;
@@ -256,6 +256,7 @@ function conversationHandoff(value, replies, messages, taskId, leadId) {
         if (answer?.role !== "assistant" || answer.tool_calls?.length ||
             (!guestFailure(reply) && !acknowledgesWork(messages[end - 1]?.content))) return null;
       } else if (reply.outcome !== "Needs attention") return null;
+      if (!value.direct && !isSuccess(reply.outcome)) end = beforeRevisionLookups(messages, end, reply);
       const message = messages[--end];
       if (!message || !isRealUserMessage(message) || message.sent_at !== reply.sentAt) return null;
     }

@@ -2,7 +2,7 @@ import { decideApproval, loadApprovalRules } from '../approvals.js';
 import { machinePolicy, SCHEDULE_BLOCKED, toolDisabled } from '../machine-policy.js';
 import { addJobAsync, findJob, updateJobsAsync } from '../schedule.js';
 import { WATCH_MODES } from '../outlook-watch.js';
-import { finishWatch, headerText as clean, InboxUnavailable, messageStamp as stamp, sameWatch, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
+import { CLOCK_TOLERANCE_MS, finishWatch, headerText as clean, InboxUnavailable, messageStamp as stamp, sameWatch, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
 import { sameGraphAccount } from './session.js';
 import { sendGraphRequest } from './request.js';
 import { sharedGraphConnection } from './connection.js';
@@ -68,20 +68,29 @@ function reader(connection, expected, send, job, guard) {
   return { account, get, check };
 }
 
+async function selfAddresses(get, account) {
+  const { data: me } = await get('/me', { $select: 'mail,userPrincipalName' });
+  const profile = [me?.mail, me?.userPrincipalName].filter(value => value != null);
+  if (profile.some(value => typeof value !== 'string') || !profile.some(value => value.trim())) throw new Error(incomplete);
+  return [...new Set([account.username, ...profile].map(value => value.trim().toLowerCase()).filter(Boolean))];
+}
+
 // A fixed Inbox read with immutable IDs. An incomplete window cannot
 // authorize a response or advance the event cursor.
 export function outlookInbox(expected, { connection = sharedGraphConnection(), send = sendGraphRequest, guard } = {}) {
   const { account, get, check } = reader(connection, expected, send, null, guard);
   const path = '/me/mailFolders/inbox/messages';
   async function read(since) {
+    const self = await selfAddresses(get, account);
     const result = await get(path, { $select: 'id,receivedDateTime,isDraft,from,sender,subject',
       $filter: 'receivedDateTime ge ' + new Date(since).toISOString(), $top: 50 });
     if (!Array.isArray(result.items) || result.next_link || result.items.length > 50) throw new Error(incomplete);
-    const self = account.username.trim().toLowerCase();
     return result.items.flatMap(row => {
       if (typeof row?.isDraft !== 'boolean') throw new Error(incomplete);
-      const from = address(row.from) || address(row.sender);
-      if (row.isDraft || from === self || address(row.sender) === self) return [];
+      // A delegate can send on another mailbox's behalf. Either address
+      // can identify our own mail, but only From can satisfy a From rule.
+      const from = address(row.from);
+      if (row.isDraft || !from || self.includes(from) || self.includes(address(row.sender))) return [];
       return [{ id: row.id, at: Date.parse(row.receivedDateTime), from, subject: row.subject ?? '' }];
     });
   }
@@ -104,18 +113,23 @@ async function* messagePages(get, query) {
   }
 }
 
-async function readThread(get, id) {
+async function readThread(get, id, now) {
   const messages = [];
+  const seen = new Set();
   const query = { $filter: 'conversationId eq ' + literal(id), $select: fields, $top: 100 };
   for await (const items of messagePages(get, query)) {
     for (const row of items) {
-      if (row?.conversationId !== id || !row.id || typeof row.id !== 'string' ||
-          typeof row.isDraft !== 'boolean' || (!row.isDraft && (!row.parentFolderId ||
-          !Number.isFinite(Date.parse(row.receivedDateTime)) || !(address(row.from) || address(row.sender))))) throw new Error(incomplete);
-      if (!row.isDraft) messages.push(row);
+      if (row?.conversationId !== id || !row.id || typeof row.id !== 'string' || seen.has(row.id) ||
+          typeof row.isDraft !== 'boolean') throw new Error(incomplete);
+      seen.add(row.id);
+      if (row.isDraft) continue;
+      const at = typeof row.receivedDateTime === 'string' ? Date.parse(row.receivedDateTime) : NaN;
+      if (!row.parentFolderId || !Number.isFinite(at) || !(address(row.from) || address(row.sender))) throw new Error(incomplete);
+      messages.push({ ...row, at, stamp: stamp(row.id) });
     }
   }
-  if (!messages.length) throw new Error(incomplete);
+  const checked = now();
+  if (!messages.length || messages.some(row => row.at > checked + CLOCK_TOLERANCE_MS)) throw new Error(incomplete);
   return messages;
 }
 
@@ -159,13 +173,12 @@ export function outlookPicker({ connection = sharedGraphConnection(), send = sen
     const { id, title, account, anchor } = selected;
     const { get } = reader(connection, account, send);
     const { data: sent } = await get('/me/mailFolders/sentitems', { $select: 'id' });
-    const { data: me } = await get('/me', { $select: 'mail,userPrincipalName' });
-    if (!sent?.id || !(me?.mail || me?.userPrincipalName)) throw new Error(incomplete);
-    const self = [...new Set([account.username, me.mail, me.userPrincipalName].filter(Boolean).map(s => s.toLowerCase()))];
+    if (!sent?.id) throw new Error(incomplete);
+    const self = await selfAddresses(get, account);
     // DateTimeReceived can have only second precision. Cover the whole
     // snapshot request, using immutable IDs to exclude mail already seen.
     const started = now();
-    const baseline = await readThread(get, id);
+    const baseline = await readThread(get, id, now);
     const picked = baseline.find(message => message.id === anchor);
     if (!picked) throw new Error(incomplete);
     const checked = now();
@@ -175,7 +188,7 @@ export function outlookPicker({ connection = sharedGraphConnection(), send = sen
     return save({ name: 'Outlook reply watch', botId, kind: 'outlook',
       schedule: 'every ' + minutes + 'm', prompt: 'Check this Outlook thread for incoming replies.',
       outlook: { id, title, account, self, sent: sent.id, ...watchAlerts(mode), minutes, deadline, started, checked,
-        baseline: baseline.map(row => stamp(row.id)), link: outlookLink(picked.webLink) } });
+        baseline: baseline.map(row => row.stamp), link: outlookLink(picked.webLink) } });
   }
   return { threads, watch };
 }
@@ -186,10 +199,9 @@ export function watchView(job) {
 }
 
 function incoming(row, watch) {
-  const at = Date.parse(row.receivedDateTime);
-  return at >= Math.floor(watch.started / 1000) * 1000 && at <= watch.deadline && row.parentFolderId !== watch.sent &&
+  return row.at >= Math.floor(watch.started / 1000) * 1000 && row.at <= watch.deadline && row.parentFolderId !== watch.sent &&
     !watch.self.includes(address(row.from)) && !watch.self.includes(address(row.sender)) &&
-    !watch.baseline.includes(stamp(row.id));
+    !watch.baseline.includes(row.stamp);
 }
 
 // Persist the terminal state under the schedule lock before announcing a
@@ -204,10 +216,12 @@ export async function checkOutlook(job, { connection = sharedGraphConnection(), 
   try {
     if (!watch.account?.username || !watch.account.signed_in_at) throw new Error(accountGap);
     if (!watch.id || !watch.sent || !watch.self?.length || !Array.isArray(watch.baseline) || !watch.baseline.length ||
+        new Set(watch.baseline).size !== watch.baseline.length ||
         !Number.isSafeInteger(watch.started) || !Number.isSafeInteger(watch.deadline) || !WATCH_MODES.includes(watch.mode)) throw new Error(incomplete);
     const { get } = reader(connection, watch.account, send, job);
-    const rows = await readThread(get, watch.id);
-    if (!rows.some(row => watch.baseline.includes(stamp(row.id)))) throw new Error(incomplete);
+    const rows = await readThread(get, watch.id, now);
+    const current = new Set(rows.map(row => row.stamp));
+    if (watch.baseline.some(id => !current.has(id))) throw new Error(incomplete);
     match = rows.find(row => incoming(row, watch));
   } catch (error) {
     gap = [accountGap, permissionGap, SCHEDULE_BLOCKED].includes(error.message) ? error.message : incomplete;
