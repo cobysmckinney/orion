@@ -502,18 +502,45 @@ function revertFolder(current, platform) {
   catch { return { outcome: "reverted", backLink: false }; }
 }
 
-// Undoes a revert: the link at ~/.orion and the no-move file go, and the
-// folder moves now.
+// Keep the pin in the folder until the rename succeeds. Only the reverse
+// link has to go first, and only for the rename itself. A failed forward
+// link ("unlinked") means the data has moved and startup can repair it.
+function movePinnedFolder(current, { platform, rename, link }) {
+  const { legacy, moved } = current;
+  const kind = entryKind(moved);
+  const backLink = kind === "link" && linksTo(moved, legacy, platform);
+  if (!backLink && kind !== "missing") return { outcome: "stayed", reason: "taken" };
+  const id = folderId(legacy);
+  const result = moveFolder(current, { platform, link, rename(from, to) {
+    if (backLink) removeLink(to);
+    rename(from, to);
+  } });
+  if (result.outcome === "stayed") {
+    if (backLink && id && folderId(legacy) === id && entryKind(moved) === "missing") {
+      const restored = completeLink({ legacy: moved, moved: legacy }, { platform });
+      if (restored.outcome !== "repaired") return { ...result, backLink: false };
+    }
+  } else if (id && folderId(moved) === id) {
+    try { unlinkSync(join(moved, NO_MOVE_FILE)); } catch { /* ignored in the new folder */ }
+  }
+  return result;
+}
+
+// Undo a revert under one lock. Both liveness checks and the placement
+// check finish while the pin and the reverse link are still in place.
 export async function moveDataFolderNow({ home = homedir(), env = process.env, platform = process.platform, pid = process.pid,
-  packageRoot = null, inUse = folderInUse, place = placeProblem, temp = tmpdir() } = {}) {
+  packageRoot = null, inUse = folderInUse, place = placeProblem, temp = tmpdir(), rename = renameSync, link = symlinkSync } = {}) {
   if (realHomeUnderTest({ home, env, platform, temp })) return { outcome: "stayed", reason: "test_home" };
   const current = dataFolderState({ home, env, platform });
-  if (current.state === "pinned") {
-    const { reason } = await changeDataFolder(current, { env, platform, packageRoot, pid, inUse }, () => {
-      if (entryKind(current.moved) === "link" && linksTo(current.moved, current.legacy, platform)) removeLink(current.moved);
-      unlinkSync(join(current.legacy, NO_MOVE_FILE));
-    });
-    if (reason) return { outcome: "stayed", reason };
+  if (current.state !== "pinned" || readEnv(env, "SCHEDULED_CHILD") === "1") {
+    return settleDataFolderAtStart({ role: "terminal", home, env, platform, pid, packageRoot, inUse, place, temp });
   }
-  return settleDataFolderAtStart({ role: "terminal", home, env, platform, pid, packageRoot, inUse, place, temp });
+  const preflight = async (folder, options) => {
+    const busy = await inUse(folder, options);
+    return busy || place(current, { env, platform }) || inUse(folder, options);
+  };
+  const { state = current.state, reason, result } = await changeDataFolder(current, { env, platform, packageRoot, pid, inUse: preflight },
+    () => movePinnedFolder(current, { platform, rename, link }));
+  if (state === "moved") return { state, outcome: "none" };
+  return result ? { state, ...result } : { state, outcome: "stayed", reason };
 }
