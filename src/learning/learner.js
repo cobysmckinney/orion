@@ -119,7 +119,10 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
         },
         callModel: (prompt, signal) => event.callModel(prompt, signal, { maxTokens: REFLECTION_MAX_TOKENS * 2 }) });
       recordDiagnostic("learning_curator", { mode: config.mode, count: result.merged.length, items: result.archived.length });
-      if (result.merged.length || result.archived.length || result.suggested) event.notify?.({ kind: "curator", status: "applied", action: "curated", name: "", version: null, text: result.text });
+      // Even an automatic pass can queue a merge based on partial text.
+      const applied = result.merged.length || result.archived.length;
+      if (applied || result.suggested) event.notify?.({ kind: "curator", status: applied ? "applied" : "queued",
+        action: "curated", name: "", version: null, text: result.text });
       return result;
     } catch (error) {
       recordDiagnostic("learning_curator_failed", { error });
