@@ -7,7 +7,7 @@
 import { deleteEnv, childEnv, readEnv } from "./env-names.js";
 import { spawn } from "node:child_process";
 import { killProcessTree, stopChildTree } from "./process-tree.js";
-import { statSync } from "node:fs";
+import { statSync, watchFile, unwatchFile } from "node:fs";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -36,9 +36,10 @@ import { recordDiagnostic } from "./diagnostics.js";
 import { reportIncident } from "./incidents.js";
 import { taskActionCounts, taskReceiptReport } from "./task-evidence.js";
 import { CLIPBOARD_TOOL_NAMES } from "./clipboard.js";
-import { processAlive } from "./process-owner.js";
+import { SCHEDULE_PATH } from "./constants.js";
+import { childRunning, jobChildAlive, ownedChild, trackChild } from "./scheduler-child.js";
 import { LOCK_PATH, INTERRUPTED_STATUS, INTERRUPTED_NOTE, interruptedRuns, recoverInterruptedJobs, withoutChild, checkingEvent, acquireSchedulerLock, beatSchedulerLock,
-  releaseSchedulerLock, schedulerStatus } from "./scheduler-lock.js";
+  releaseSchedulerLock } from "./scheduler-lock.js";
 // Their callers import them from here, as before the lock had a module.
 export { acquireSchedulerLock, beatSchedulerLock, schedulerStatus } from "./scheduler-lock.js";
 import { HOST_RESULT_PREFIX, startsWithMarker } from "./context.js";
@@ -127,7 +128,7 @@ function workspaceMissing(job) {
 const stoppingChildren = new Map();
 
 function watchTimedOutChild(job, child) {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (!childRunning(child)) return;
   stoppingChildren.set(job.id, child);
   child.once("exit", () => {
     if (stoppingChildren.get(job.id) !== child) return;
@@ -162,7 +163,7 @@ export function spawnJobProcess(job, { onSpawn = () => {}, timeoutMs = scheduled
       windowsHide: true, detached: process.platform !== "win32",
     });
     if (child.pid) {
-      try { onSpawn(child.pid); } catch (error) { recordDiagnostic("scheduled_job_spawn_record_failed", { job: job.id, phase: "scheduler", error }); }
+      try { onSpawn(child.pid, child); } catch (error) { recordDiagnostic("scheduled_job_spawn_record_failed", { job: job.id, phase: "scheduler", error }); }
     }
     if (serve) {
       try { serve(child); } catch (error) { recordDiagnostic("scheduled_job_serve_failed", { job: job.id, phase: "scheduler", error }); }
@@ -179,7 +180,7 @@ export function spawnJobProcess(job, { onSpawn = () => {}, timeoutMs = scheduled
     // goes on to its next check.
     const timer = setTimeout(() => {
       timedOut = true;
-      Promise.resolve().then(() => stop(child)).catch(() => {});
+      Promise.resolve().then(() => childRunning(child) && stop(child)).catch(() => {});
       grace = setTimeout(() => {
         recordDiagnostic("scheduled_job_kill_unconfirmed", { job: job.id, phase: "scheduler" });
         watchTimedOutChild(job, child);
@@ -210,27 +211,20 @@ function jobExists(id) {
   return jobs === null || jobs.some(job => job.id === id);
 }
 
-// Stops the run a job has in progress. Only a live scheduler's entry is
-// acted on: it recorded the run's process when it started the run and clears
-// the entry when that process ends. After a scheduler died, the recorded id
-// may belong to another program by now, and the run has been stopped by its
-// own fence (installScheduledJobFence), so nothing is killed then.
-// Returns whether a process was told to stop.
-export function stopJobRun(job, { kill = killProcessTree } = {}) {
-  if (!Number.isSafeInteger(job?.child_pid)) return false;
-  const stopping = stoppingChildren.get(job.id);
-  if (stopping ? stopping.pid !== job.child_pid : job.last_status !== "running") return false;
-  if (!schedulerStatus().running || !processAlive(job.child_pid, job.child_started)) return false;
-  Promise.resolve(kill(job.child_pid)).then((stopped) => {
-    // The tree kill failed (taskkill missing or refused): stop the run itself.
-    if (!stopped) {
-      try {
-        if (stopping) stopping.kill("SIGKILL");
-        else process.kill(job.child_pid, "SIGKILL");
-      } catch { /* already gone */ }
-    }
+// The tree stop can finish after the child has exited. Even the fallback
+// must use the live handle, never a PID read from a task or saved earlier.
+function stopRunChild(child, kill) {
+  if (!childRunning(child)) return false;
+  Promise.resolve(kill(child.pid)).then((stopped) => {
+    if (!stopped && childRunning(child)) child.kill("SIGKILL");
   }).catch(() => {});
   return true;
+}
+
+export function stopJobRun(job, { kill = killProcessTree } = {}) {
+  const child = ownedChild(job);
+  if (!child || (job.last_status !== "running" && stoppingChildren.get(job.id) !== child)) return false;
+  return stopRunChild(child, kill);
 }
 
 // Removes a job and stops its run when one is in progress, so a task or bot
@@ -255,9 +249,17 @@ function afterJobRemoved(job) {
   return job;
 }
 
-function recordChildProcess(job, pid) {
-  updateJobs((jobs) => jobs.map((entry) => entry.id === job.id && entry.last_status === "running"
-    ? { ...entry, child_pid: pid, child_started: Date.now() } : entry));
+function recordChildProcess(job, started, child, kill) {
+  if (!childRunning(child)) return;
+  const fields = trackChild(job.id, started, child);
+  // A different Gizmo process can remove the task. Only this owner can
+  // stop its child, so watch the store even during a long run.
+  const checkRemoval = () => { if (!jobExists(job.id)) stopRunChild(child, kill); };
+  watchFile(SCHEDULE_PATH, { persistent: false, interval: 500 }, checkRemoval);
+  child.once("exit", () => unwatchFile(SCHEDULE_PATH, checkRemoval));
+  const entries = updateJobs(jobs => jobs.map(entry => entry.id === job.id && entry.last_status === "running" && entry.last_run_at === started
+    ? { ...entry, ...fields } : entry));
+  if (!entries.some(entry => entry.id === job.id)) stopRunChild(child, kill);
 }
 
 // The next slot of a stored schedule as an ISO time, or null when it has
@@ -296,7 +298,7 @@ function markStarted(job, now, signals, automatic, policy) {
     } else if (entry.next_run_at !== job.next_run_at || !jobDue(entry, jobs, signals, now)) return entry;
     // A previous run may have timed out without leaving yet, including
     // under another scheduler. Leave its next slot intact until it exits.
-    if (stoppingChildren.has(job.id) || processAlive(entry.child_pid, entry.child_started)) return entry;
+    if (stoppingChildren.has(job.id) || jobChildAlive(entry)) return entry;
     // A new run starts clean: an earlier run's error note no longer applies.
     // pause_after_run: a paused bot queued with Run now (queueBotRun) runs
     // this once and stays paused. The slot's Run now and network-wait marks
@@ -512,7 +514,7 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
   let acquiring = false;
   let stopped = false;
   // The process of the run in progress, and whether stop({ endRun }) ended it.
-  let runPid = null;
+  let runChild = null;
   let runEnded = false;
   // idle() callers, told once no check is running or taking the lock.
   const idleWaiters = new Set();
@@ -552,6 +554,7 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
 
   async function runDue(candidate, automatic) {
     const started = Date.now();
+    const began = new Date(started).toISOString();
     const job = markStarted(candidate, started, signals, automatic, policy);
     if (!job) return;
     signals.checking(job.id);
@@ -561,13 +564,13 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
     let result;
     try {
       result = await runJob(job, {
-        onSpawn: (pid) => { runPid = pid; recordChildProcess(job, pid); },
+        onSpawn: (_pid, child) => { runChild = child; recordChildProcess(job, began, child, killRun); },
         ...(ownerNotifies && notify ? { env: childEnv("OWNER_NOTIFIES", "1") } : {}),
-        ...(automatic && { automatic: { ...automatic, started: new Date(started).toISOString() }, timeoutMs: 4 * 60_000 }),
+        ...(automatic && { automatic: { ...automatic, started: began }, timeoutMs: 4 * 60_000 }),
       });
     }
     catch (error) { result = { outcome: "Failed to start", error: error.message }; }
-    finally { runPid = null; }
+    finally { runChild = null; }
     // Quitting before an event has been claimed only stopped a read.
     // Everything else is recorded as interrupted and never retried.
     if (runEnded) {
@@ -577,7 +580,6 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
     }
     // A process can die after writing its report but before handing the
     // outcome back. Its saved status and session also belong in the task.
-    const began = new Date(started).toISOString();
     if (!result.runRecord && !result.quiet) result = recordedResultSince(job.id, began) ?? result;
     const kept = await keptFields(job, result);
     // The job was removed while it ran, and its process stopped with it
@@ -732,14 +734,7 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
       // A tick taking the lock right now gives it back itself.
       if (!running && !acquiring) { releaseLock(); return; }
       if (!running) return;
-      if (endRun && !runEnded && Number.isSafeInteger(runPid)) {
-        const pid = runPid;
-        runEnded = true;
-        Promise.resolve(killRun(pid)).then((ended) => {
-          // The tree kill failed (taskkill missing or refused): end the run itself.
-          if (!ended) { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
-        }).catch(() => {});
-      }
+      if (endRun && !runEnded) runEnded = stopRunChild(runChild, killRun);
     },
     // Resolves true once no check is running or taking the lock (and, after
     // stop(), the lock file and its lease are released), or false after

@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeTree } from './helpers/fixture-home.js';
+import { childIdentity } from '../src/scheduler-child.js';
 
 const fixturePath = new URL('./fixtures/scheduler-kill-child.js', import.meta.url);
 function launch(home, mode) {
@@ -98,23 +99,31 @@ test('concurrent stale-owner contenders: exactly one reclaims the dead lock and 
   }
 });
 
-test('a dead owner whose job child is still alive stays blocked with a reason; reclaim follows once the child exits', async () => {
+test('a dead owner stays blocked only for a verified surviving child, until that child exits', async () => {
   const root = mkdtempSync(join(tmpdir(), 'edith-scheduler-orphan-lock-'));
   const home = join(root, 'home');
   const config = join(home, '.edith');
   mkdirSync(config, { recursive: true });
   const orphan = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   try {
+    const identity = childIdentity(orphan.pid);
+    if (process.platform === 'linux') assert.ok(identity);
     writeFileSync(join(config, 'scheduler.lock'), JSON.stringify({ pid: 2147483647, owner: 'dead-owner', started: new Date().toISOString() }));
     writeFileSync(join(config, 'schedule.json'), JSON.stringify({ jobs: [{ id: 'orphan-fixture', name: 'Research', schedule: 'every 1h', prompt: 'read only', enabled: true, // markStarted already advanced the slot
       next_run_at: new Date(Date.now() + 3600000).toISOString(), last_run_at: new Date().toISOString(), last_status: 'running', runs: 0,
-      child_pid: orphan.pid, child_started: Date.now() }] }));
+      child_pid: orphan.pid, child_started: Date.now(), ...(identity && { child_identity: identity }) }] }));
     const blocked = launch(home, 'contender');
     const first = await waitFor(blocked, 'done');
     await blocked.exited;
-    assert.equal(first.status.blocked, true);
-    assert.match(first.status.reason, new RegExp(`pid ${orphan.pid}`));
-    assert.equal(first.job.last_status, 'running');
+    if (identity) {
+      assert.equal(first.status.blocked, true);
+      assert.match(first.status.reason, new RegExp(`pid ${orphan.pid}`));
+      assert.equal(first.job.last_status, 'running');
+    } else {
+      assert.equal(first.status.self, true);
+      assert.equal(first.job.last_status, 'Interrupted');
+    }
+    assert.equal(process.kill(orphan.pid, 0), true);
     assert.equal(blocked.messages.some(message => message.type === 'duplicate'), false);
     orphan.kill('SIGKILL');
     await new Promise(resolve => orphan.once('exit', resolve));
@@ -123,6 +132,7 @@ test('a dead owner whose job child is still alive stays blocked with a reason; r
     await reclaimed.exited;
     assert.equal(second.job.last_status, 'Interrupted');
     assert.equal(second.job.child_pid, undefined);
+    assert.equal(second.job.child_identity, undefined);
     assert.equal(second.status.self, true);
     // The interrupted slot is spent; it is not replayed.
     assert.equal(reclaimed.messages.some(message => message.type === 'duplicate'), false);
@@ -151,7 +161,7 @@ test('SIGKILL of scheduled child owner closes the IPC fence before the orphan ef
     assert.throws(() => process.kill(grandchild, 0), { code: 'ESRCH' });
   } finally {
     owner.kill('SIGKILL');
-    if (grandchild) { try { process.kill(grandchild, 'SIGKILL'); } catch {} }
+    // The fixture has its own exit deadline. Its PID may already be reused.
     removeTree(root);
   }
 });
