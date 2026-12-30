@@ -229,7 +229,7 @@ Give the trigger a name you’re comfortable seeing in notifications. Choose how
 
 Choose **Start watching**. Gizmo first records what’s already there. Only new matches produce reports, and checks without matches don’t use a model. Leave [scheduling on](#when-tasks-run) and Gizmo or its background scheduler running. A check can miss a short-lived file or a message that leaves the Inbox between checks. Desktop notifications depend on your system settings.
 
-For a file trigger, **Ping me** can alert you on the first check. **Run a task** waits until the same file has the same size and modification time across two checks, usually about 30 seconds apart. This gives a copy time to finish. For long transfers, use a temporary filename ending in `.part` and rename it when the transfer finishes.
+For a file trigger, **Ping me** can alert you on the first check, even for an empty file. **Run a task** waits until the file contains data and has the same size and file times across two checks, usually about 30 seconds apart. Other ready files can run while an empty file waits. For long transfers, use a temporary filename ending in `.part` and rename it when the transfer finishes.
 
 If the watched source is available but the bot’s working folder is disconnected, **Ping me** still works. **Run a task** checks again after the folder returns. Leave the trigger active and the file in place. If the folder disappears after Gizmo has accepted a match, check the report in Activity before running the task yourself.
 

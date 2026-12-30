@@ -439,6 +439,48 @@ test("a link cannot substitute for a managed workspace and an unavailable source
   }
 });
 
+test("an empty placeholder waits through other deliveries and cooldown until two nonempty checks agree", async () => {
+  const empty = name => writeFileSync(join(folder, name), "");
+  empty("existing.pdf");
+  const action = await trigger({ action: "run", prompt: "Process new deliveries." });
+  const ping = await trigger();
+  let at = Date.now();
+  const poll = (job, elapsed = 0) => {
+    at += elapsed;
+    return checkEventTask(findJob(job.id), { now: () => at });
+  };
+  write("existing.pdf");
+  write("ready.pdf");
+  empty("report.pdf");
+  const alert = await poll(ping);
+  assert.match(alert.reply, /report\.pdf/);
+  assert.match(alert.reply, /ready\.pdf/);
+  assert.doesNotMatch(alert.reply, /existing\.pdf/);
+  assert.equal((await poll(action)).quiet, true);
+  const first = await poll(action, 31_000);
+  assert.match(first.context, /ready\.pdf/);
+  assert.doesNotMatch(first.context, /report\.pdf|existing\.pdf/);
+  assert.equal(findJob(action.id).event.pendingFiles.length, 1);
+
+  // Truncating a seen file is still an edit. The empty new file alone
+  // stays pending even when its metadata is unchanged after the cooldown.
+  empty("ready.pdf");
+  assert.equal((await poll(action, 300_000)).quiet, true);
+  const pending = findJob(action.id);
+  assert.equal(eventReady(pending, readJobs(), { changed: () => false }, at), true);
+  assert.equal(pending.event.pendingFiles.length, 1);
+  write("ready.pdf");
+  write("report.pdf");
+  assert.equal((await poll(action, 31_000)).quiet, true);
+  const second = await poll(action, 31_000);
+  assert.match(second.context, /report\.pdf/);
+  assert.doesNotMatch(second.context, /ready\.pdf|existing\.pdf/);
+  assert.equal(findJob(action.id).event.pendingFiles, undefined);
+  assert.equal((await poll(action, 300_000)).quiet, true);
+  assert.equal((await poll(ping)).quiet, true);
+  assert.doesNotMatch(readFileSync(SCHEDULE_PATH, "utf8"), /ready\.pdf|report\.pdf|existing\.pdf/);
+});
+
 test("a file the bot created cannot retrigger it, and concurrent arrivals still count after the cooldown", async () => {
   const job = await trigger({ action: "run", prompt: "Prepare the incoming invoice." }, {}, "auto");
   write("invoice.pdf");
