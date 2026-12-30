@@ -118,6 +118,23 @@ test("a capped shell output file is described as incomplete", () => {
   assert.doesNotMatch(result.note, /complete stdout and stderr/);
 });
 
+test("shell guidance uses the actual saved byte count to choose a reader", async () => {
+  const { MAX_TEXT_FILE_BYTES } = await import("../src/binary.js");
+  for (const bytes of [MAX_TEXT_FILE_BYTES, MAX_TEXT_FILE_BYTES + 1]) {
+    const capture = createShellCapture({ spool: () => ({
+      append() {}, finish: () => ({ path: "saved.txt", bytes, truncated: false }),
+    }) });
+    capture.append("stdout", "🚀".repeat(13_000));
+    const result = capture.applyTo({});
+    assert.equal(result.full_output_path, "saved.txt");
+    assert.match(result.note, /complete stdout and stderr/);
+    if (bytes > MAX_TEXT_FILE_BYTES) {
+      assert.match(result.note, /run_shell/);
+      assert.doesNotMatch(result.note, /read_file|search_files/);
+    } else assert.match(result.note, /read_file.*search_files/);
+  }
+});
+
 test("session script keeps the one-off exit-code rules and quotes cwd literally", () => {
   const script = buildSessionScript("Write-Output hi", "C:\\it's [odd]");
   assert.match(script, /\$__edith_ok = \$\?/);

@@ -3,7 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { workspaceDirectory } from "./workspace.js";
 import { shellFolder } from "./paths.js";
-import { createOutputSpool } from "./output-files.js";
+import { createOutputSpool, outputReaderAdvice } from "./output-files.js";
 import { stopChildTree } from "./process-tree.js";
 import { watchChild } from "./child-completion.js";
 import { shellEnvironment } from "./shell-environment.js";
@@ -252,8 +252,9 @@ function truncationNote(buffers, saved) {
     .map(([name, buffer]) => `${name} had ${buffer.totalChars.toLocaleString("en-US")} characters`);
   const next = !saved?.path ? "Redirect output to a file and read it in pages for the full text."
     : saved.truncated ? "The file at full_output_path also reached its size limit and is incomplete. For future commands, narrow the output or redirect it directly to a file."
-    : "The complete stdout and stderr are saved, labeled, in the file at full_output_path. Read it in pages with read_file or search it with search_files.";
-  return `Output was shortened. ${parts.join(", ")}. Each shortened stream shows up to the first ${SHELL_HEAD_CHARS.toLocaleString("en-US")} and last ${SHELL_TAIL_CHARS.toLocaleString("en-US")} characters. The middle is omitted. ${next}`;
+    : "The complete stdout and stderr are saved, labeled, in the file at full_output_path.";
+  return `Output was shortened. ${parts.join(", ")}. Each shortened stream shows up to the first ${SHELL_HEAD_CHARS.toLocaleString("en-US")} and last ${SHELL_TAIL_CHARS.toLocaleString("en-US")} characters. The middle is omitted. ${next}` +
+    (saved?.path ? ` ${outputReaderAdvice(saved)}` : "");
 }
 
 // Collects a command's stdout and stderr: head+tail text for the tool result,

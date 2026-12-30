@@ -67,6 +67,49 @@ test("one-shot output files are removed when the disk reports an error on close"
   assert.deepEqual(leftovers(root), []);
 });
 
+test("a JSON Lines save stops at the last complete UTF-8 record, including its newline", () => {
+  const root = newRoot();
+  const first = JSON.stringify({ message: "✓🚀\nfirst" }) + "\r\n";
+  const second = JSON.stringify({ message: "日本語" }) + "\n";
+  const text = first + second;
+  for (const [maxBytes, expected] of [
+    [0, ""], [Buffer.byteLength(first) - 1, ""], [Buffer.byteLength(first), first],
+    [Buffer.byteLength(text) - 1, first], [Buffer.byteLength(text), text],
+  ]) {
+    const saved = writeOutputFile({ root, extension: "jsonl", text, maxBytes });
+    assert.equal(saved.truncated, expected !== text);
+    assert.equal(saved.bytes, Buffer.byteLength(expected));
+    assert.deepEqual(readFileSync(saved.path), Buffer.from(expected));
+  }
+});
+
+test("record saves stop pulling after overflow and remove partial files on a producer error", () => {
+  const root = newRoot();
+  function* records() {
+    yield "🙂\n";
+    yield "ü\n";
+    throw new Error("read past the limit");
+  }
+  const saved = writeOutputFile({ root, records: records(), maxBytes: 7 });
+  assert.equal(saved.truncated, true);
+  assert.equal(saved.bytes, 5);
+  assert.equal(readFileSync(saved.path, "utf8"), "🙂\n");
+  const failed = newRoot();
+  assert.throws(() => writeOutputFile({ root: failed, records: records(), maxBytes: 8 }), /read past the limit/);
+  assert.deepEqual(leftovers(failed), []);
+});
+
+test("plain text saves include any truncation notice in the byte budget", () => {
+  for (const maxBytes of [5, 65]) {
+    const saved = writeOutputFile({ root: newRoot(), text: "🚀".repeat(100), maxBytes });
+    const bytes = readFileSync(saved.path);
+    assert.ok(bytes.length <= maxBytes);
+    assert.equal(bytes.length, saved.bytes);
+    assert.equal(saved.truncated, true);
+    assert.match(new TextDecoder("utf-8", { fatal: true }).decode(bytes), /^🚀/);
+  }
+});
+
 test("a write that makes no progress is an error, not an endless loop", (t) => {
   mockFs(t, "writeSync", () => 0);
   const root = newRoot();

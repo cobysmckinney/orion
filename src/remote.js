@@ -41,6 +41,7 @@ import { runPowerShellJson, PS_JSON_READER, PS_PLAIN_TEXT } from "./powershell-j
 import { psQuote, psEmbeddedText } from "./powershell-quote.js";
 import { recordDiagnostic } from "./diagnostics.js";
 import { mapLimit } from "./map-limit.js";
+import { saveOutputRecords } from "./output-files.js";
 import { chatPowerShellSession } from "./ps-session.js";
 import { refuseLiveRemoteUnderTests } from "./test-remote-guard.js";
 
@@ -620,19 +621,20 @@ function rowFor(result, host, budget) {
   return row;
 }
 
-function fullOutputText(rows, results, targets) {
-  const sections = [`Gizmo run_remote full output, saved ${new Date().toISOString()}`, `hosts: ${targets.length}`, ""];
-  targets.forEach((host, index) => {
+function* hostOutputRecords(rows, results, targets) {
+  yield `Gizmo run_remote output, saved ${new Date().toISOString()}\nhosts: ${targets.length}\n\n`;
+  for (const [index, host] of targets.entries()) {
     const result = results[index] ?? {};
     const row = rows[index];
     const status = row.outcome_unknown ? "outcome unknown" : row.ok ? "ok" : "failed";
-    sections.push(`===== ${host.name} (${host.transport}, ${status}, exit ${row.exit_code ?? "none"}, ${row.duration_ms ?? "?"} ms) =====`);
+    const sections = [`===== ${host.name} (${host.transport}, ${status}, exit ${row.exit_code ?? "none"}, ${row.duration_ms ?? "?"} ms) =====`];
     if (result.error) sections.push(`error: ${result.error}`);
+    if (row.output_truncated) sections.push("[Gizmo: output from this host was truncated]");
     sections.push(String(result.output ?? ""));
     if (String(result.stderr ?? "").trim()) sections.push("----- stderr -----", String(result.stderr));
-    sections.push(`===== end of ${host.name} =====`, "");
-  });
-  return sections.join("\n");
+    sections.push(`===== end of ${host.name} =====`, "", "");
+    yield sections.join("\n");
+  }
 }
 
 // run_remote. `deps`: { winrm(request), ssh(host, command, options), hosts, writeOutput }.
@@ -670,8 +672,7 @@ export async function runRemote(args = {}, { signal, state, winrm, ssh = runSsh,
   };
   const result = { summary, results: rows };
   if (writeOutput && results.some((entry) => entry.output || entry.stderr || entry.error)) {
-    try { result.full_output_path = writeOutput({ kind: "run-remote", text: fullOutputText(rows, results, targets) }).path; }
-    catch (error) { result.full_output_error = error.message; }
+    saveOutputRecords(result, writeOutput, { kind: "run-remote", records: hostOutputRecords(rows, results, targets) });
   }
   // Carry uncertainty to the tool receipt so a retry cannot repeat a
   // possible change just because another host returned a result.
