@@ -46,10 +46,11 @@ async function drive() {
   const packs = () => { try { return readdirSync(join(dataDir, 'debug')).filter(name => name.endsWith('incident-previous_run_unclean.txt')); } catch { return []; } };
   await until("!!document.getElementById('input') && !!document.querySelector('#bots-list [data-bot-id=main].selected')");
 
-  const send = text => js(`(() => {
+  const send = text => js(`(async () => {
     const field = document.getElementById('input');
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, ${JSON.stringify(text)});
+    field.value = ${JSON.stringify(text)};
     field.dispatchEvent(new Event('input', { bubbles: true }));
+    await Promise.resolve();
     field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   })()`);
 

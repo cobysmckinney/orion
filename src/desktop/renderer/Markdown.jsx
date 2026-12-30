@@ -1,8 +1,120 @@
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { createContext, useContext, useLayoutEffect, useMemo, useRef } from 'react';
 import { createMarkdownView, safeLinkUrl } from '../markdown.js';
+import { botMentions } from '../../bot-mentions.js';
+import { sentMessageParts } from './composer-input.js';
+import { referenceRanges, replyFileId } from './references.js';
 import { copyText } from './clipboard.js';
 
 const api = window.orion;
+export const ChatReferences = createContext(null);
+export const ReplyReferences = createContext(null);
+
+// A path in a message is text, not authority to open a file. Only an
+// unambiguous match in this reply can use its existing Show in folder action.
+function referenceRenderer(peers, reply, submitted) {
+  // A sent message uses the same complete input as the invitation parser
+  // in the composer. Trimming table cells or formatting text cannot create
+  // a new invitation. Streaming replies only parse their unfinished lines.
+  const { prompt, attachments } = submitted === null ? { prompt: null } : sentMessageParts(submitted);
+  const invitations = prompt === null ? null : botMentions(prompt, peers).invited;
+  function append(parent, reference, raw) {
+    const { kind, label, value } = reference;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'reference-chip';
+    button.dataset.kind = kind;
+    button.dataset.raw = raw;
+    const name = document.createElement('span');
+    name.className = 'truncate';
+    name.textContent = label;
+    button.append(name);
+    const id = reply?.onReveal && replyFileId(reference, reply.files);
+    if (id) {
+      button.title = 'Show in folder · ' + value;
+      button.addEventListener('click', () => reply.onReveal(id));
+    } else {
+      button.title = 'Copy · ' + value;
+      button.addEventListener('click', () => {
+        const show = result => { name.textContent = result; setTimeout(() => { name.textContent = label; }, 1500); };
+        copyText(value).then(() => show('Copied'), () => show('Copy failed'));
+      });
+    }
+    button.setAttribute('aria-label', value.includes(label) ? button.title : label + ' · ' + button.title);
+    parent.append(button);
+  }
+  return {
+    prompt,
+    // Filenames are separate from the user's Markdown. Even an unfinished
+    // code block must leave them outside the code and its copy action.
+    appendAttachments(parent) {
+      if (!attachments?.length) return;
+      const list = document.createElement('p');
+      for (const name of attachments) {
+        if (list.childNodes.length) list.append('\n');
+        append(list, { kind: 'attachment', value: name, label: name }, '📎 ' + name);
+      }
+      parent.append(list);
+    },
+    localLink(parent, label, url) {
+      if (safeLinkUrl(url)) return false;
+      const [file] = referenceRanges(url);
+      if (!file || file.start || file.end !== url.length) return false;
+      append(parent, label === url ? file : { ...file, label }, '[' + label + '](' + url + ')');
+      return true;
+    },
+    inline(source, offset) {
+      const invited = invitations ?? botMentions(source, peers).invited;
+      return (parent, text, from, appendText) => {
+        const ranges = referenceRanges(text, invited, reply?.files, invitations ? offset + from : from);
+        if (!ranges.length) return false;
+        let start = 0;
+        for (const range of ranges) {
+          if (start < range.start) appendText(text.slice(start, range.start));
+          append(parent, range, text.slice(range.start, range.end));
+          start = range.end;
+        }
+        if (start < text.length) appendText(text.slice(start));
+        return true;
+      };
+    },
+  };
+}
+
+// Chromium puts line breaks around inline buttons when copying a selection.
+// Flatten just the selected references, keeping quotes and full paths. Use
+// the browser's normal paragraph, list and table spacing on an inert copy.
+function selectedText(range) {
+  const ancestor = range.commonAncestorContainer;
+  const element = ancestor.nodeType === Node.TEXT_NODE ? ancestor.parentElement : ancestor;
+  const selector = 'button.reference-chip[data-raw]';
+  const single = element.closest(selector);
+  if (single) return single.dataset.raw;
+  if (!element.querySelector(selector)) return;
+  const fragment = range.cloneContents();
+  const chips = fragment.querySelectorAll(selector);
+  if (!chips.length) return;
+  for (const chip of chips) chip.replaceWith(chip.textContent ? chip.dataset.raw : '');
+  for (const control of fragment.querySelectorAll('.copy-code, .message-actions')) control.remove();
+  const plain = document.createElement('div');
+  plain.className = 'message-content';
+  plain.inert = true;
+  plain.style.position = 'fixed';
+  plain.style.opacity = '0';
+  plain.append(fragment);
+  document.body.append(plain);
+  try { return plain.innerText; } finally { plain.remove(); }
+}
+
+export function copyMessageSelection(event) {
+  const selection = getSelection();
+  if (event.defaultPrevented || !event.clipboardData || !selection.rangeCount || selection.isCollapsed) return;
+  const range = selection.getRangeAt(0);
+  if (!event.currentTarget.contains(range.commonAncestorContainer)) return;
+  const text = selectedText(range);
+  if (text === undefined) return;
+  event.clipboardData.setData('text/plain', text);
+  event.preventDefault();
+}
 
 // Adds a copy button to each code block that does not have one yet. The
 // button sits in the <pre>, outside the <code> the streaming view appends to.
@@ -38,14 +150,21 @@ function handleClick(event) {
 
 // One streaming view per message: finished blocks render once, and each
 // update only rebuilds the unfinished tail. Model text never becomes HTML.
-export function Markdown({ text, className = '' }) {
+export function Markdown({ text, className = '', user = false }) {
   const target = useRef(null);
   const view = useRef(null);
+  const peers = useContext(ChatReferences);
+  const reply = useContext(ReplyReferences);
+  const submitted = user ? String(text ?? '') : null;
+  const references = useMemo(() => peers && referenceRenderer(peers, reply, submitted), [peers, reply, submitted]);
   useLayoutEffect(() => {
-    if (!target.current) return;
-    view.current ??= createMarkdownView(target.current);
-    view.current.update(text);
+    target.current.replaceChildren();
+    view.current = createMarkdownView(target.current, references);
+  }, [references]);
+  useLayoutEffect(() => {
+    view.current.update(references?.prompt ?? text);
+    references?.appendAttachments(target.current);
     addCopyButtons(target.current);
-  }, [text]);
+  }, [text, references]);
   return <div className={`message-content ${className}`} ref={target} onClick={handleClick} />;
 }

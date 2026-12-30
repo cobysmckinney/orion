@@ -13,7 +13,8 @@ import { ChatMenu } from './ChatMenu.jsx';
 import { Message } from './Message.jsx';
 import { Turn, Spinner } from './Turn.jsx';
 import { restoredRequest } from './turns.js';
-import { Markdown } from './Markdown.jsx';
+import { ChatReferences, copyMessageSelection, Markdown } from './Markdown.jsx';
+import { invitationPeers } from '../../bot-mentions.js';
 import { SidePanel, SIDE_CLOSE_MS } from './SidePanel.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { BRAND } from './brand.js';
@@ -131,7 +132,7 @@ const Conversation = memo(function Conversation({ groups, latest, turns, current
   // A run that has produced nothing yet still shows its live status.
   const waitingTurn = currentTurn && turns[currentTurn] && !turns[currentTurn].finishedAt &&
     !lastPart.has(currentTurn) ? turns[currentTurn] : null;
-  return <div id="messages" role="group" aria-label="Messages">
+  return <div id="messages" role="group" aria-label="Messages" onCopy={copyMessageSelection}>
     {count > 0 && <SavedMessages groups={groups} count={count} first={first} author={author}
       onLearnedAction={onLearnedAction} onHelp={onHelp} />}
     {groups.slice(count).map((group, offset) => {
@@ -394,6 +395,10 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
   const presence = botPresence(profile, summary);
   const { color } = useBotProfiles().lookFor(profile.id);
   const accent = useMemo(() => botAccentStyle(color), [color]);
+  // A status refresh replaces the bot directory. Only changes to names
+  // affect the transcript. Keep its text selection and copy buttons intact.
+  const names = useMemo(() => JSON.stringify([profiles, botGroups], ['id', 'name', 'handle']), [profiles, botGroups]);
+  const peers = useMemo(() => invitationPeers(profiles, botGroups, summary?.botId), [names, summary?.botId]);
 
   return <main className="chat" aria-label={profile.qualifiedName ?? profile.name} style={accent}>
     <ErrorBoundary area="chat-header">
@@ -429,6 +434,7 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
         </div>}
         {empty && <Greeting bot={bot} state={presence.state} />}
         {/* A reply that cannot be shown leaves the composer and the prompt working (#771). */}
+        <ChatReferences.Provider value={peers}>
         <ErrorBoundary area="conversation">
         <SpeakingBot.Provider value={bot?.id}>
         <ReplyChat.Provider value={chat.id}>
@@ -440,6 +446,7 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
         </SpeakingBot.Provider>
         </ErrorBoundary>
         <QueuedFollowUp followUp={chat.followUp} reader={bot?.name} />
+        </ChatReferences.Provider>
         {chat.prompt && <ErrorBoundary area="prompt"><PromptCard prompt={chat.prompt} onAnswer={value => actions.answer(chat.id, chat.prompt.id, value)}
           onCredential={value => actions.answerCredential(chat.id, chat.prompt.id, value)} /></ErrorBoundary>}
       </div>

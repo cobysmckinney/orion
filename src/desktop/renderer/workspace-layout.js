@@ -44,7 +44,7 @@ function focusChatAfterRender() {
     const arrived = prompt !== previousPrompt && prompt?.contains(active);
     if (active !== from && active !== document.body && !returned && !arrived) return;
     // A task finishing in another process has a disabled composer.
-    (prompt ?? document.querySelector('#input:enabled') ?? document.getElementById('conversation'))?.focus();
+    (prompt ?? document.querySelector('#input:not([aria-disabled=true])') ?? document.getElementById('conversation'))?.focus();
   });
 }
 

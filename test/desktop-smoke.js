@@ -415,7 +415,10 @@ function fakeProvider(request, response, body, models) {
     return;
   }
   // Token counts feed the Usage page and the conversation's usage line.
-  sse(response, { choices: [{ index: 0, delta: { content: answeredTool ? 'The command was not run.' : REPLY } }] },
+  const written = messages.some(message => message.tool_call_id === 'call_write') &&
+    !messages.some(message => message.role === 'assistant' && message.content?.includes('smoke-summary.md'))
+    ? '\n\nSaved **smoke-summary.md**. See [the Q4 report](/reports/other.md) and `code.js`.' : '';
+  sse(response, { choices: [{ index: 0, delta: { content: answeredTool ? 'The command was not run.' : REPLY + written } }] },
     { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 1200, completion_tokens: 300 } });
 }
 
@@ -768,6 +771,7 @@ try {
     await until("!document.querySelector('.follow-up-bar') && " + input + ".value === 'Work alone.'");
     await fill('#input', '');
     await fill('#input', 'Draft @Price-watch-bot actual plan and @Price-watch-bot later.');
+    assert.equal(await js("document.querySelectorAll('#input [data-kind=mention]').length"), 2);
     await js(input + ".setSelectionRange(23, 29, 'backward')");
     await clickBot('.invited-bots button');
     await until(`${input}.value === 'Draft actual plan and later.'`);
@@ -792,12 +796,30 @@ try {
     await shot('invite-a-bot');
     await key({ key: 'Escape' }, input);
     assert.equal(await js(input + '.value'), 'Review the price with @Price-watch-bot ');
-    await fill('#input', 'Review the price with @Price-watch-bot and @Giz');
+    const folder = 'U:\\Team Files\\Quarterly Reviews\\Q4 Checklists';
+    const request = '📎 Review the price with @Price-watch-bot in "' + folder + '"\n\n' +
+      'See C:\\Team\\Q1 Plans then open docs/readme.md. **@Price-watch-bot** and @Gizmo';
+    const labels = ['@Price-watch-bot', 'Q4 Checklists', 'Q1 Plans', 'readme.md', '@Gizmo'];
+    await fill('#input', request.slice(0, -2));
     await key({ key: 'Enter' }, input);
     await until("document.querySelectorAll('.invited-bots li').length === 2");
+    assert.equal(await js(input + '.value.trim()'), request);
+    assert.deepEqual(await js("[...document.querySelectorAll('#input .reference-chip')].map(chip => chip.dataset.label)"), labels);
     await shot('bots-invited');
     await clickBot('#send');
     await until("!!document.querySelector('.work-summary .board-team') && " + idle);
+    const sent = "[...document.querySelectorAll('#messages .message-user')].at(-1)";
+    assert.deepEqual(await js(`[...${sent}.querySelectorAll('.reference-chip')].map(chip => chip.textContent)`), labels);
+    assert.equal(await js(`${sent}.querySelector('strong').textContent`), '@Price-watch-bot', 'emphasis alone never invites');
+    assert.equal(await js(`(() => {
+      const message = ${sent}.querySelector('.message-content');
+      const selection = getSelection(), clipboardData = new DataTransfer();
+      selection.selectAllChildren(message);
+      message.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData }));
+      selection.removeAllRanges();
+      return clipboardData.getData('text/plain');
+    })()`), request.replaceAll('**', ''), 'a selection keeps quotes, full paths and paragraph breaks without new lines around chips');
+    await shot('message-references');
     assert.equal(await js("document.querySelectorAll('.work-summary .board-team .bot-avatar').length"), 2);
     assert.ok(await js("[...document.querySelectorAll('#messages .answer')].at(-1).textContent.includes('The quote is current.')"));
     await clickBot('.work-summary:has(.board-team)');
@@ -807,6 +829,29 @@ try {
     assert.equal(await js("!!document.querySelector('.board-post b')"), false);
     await until("window.orion.learning.teamwork().then(view => view.pairs.length === 3 && view.pairs.every(pair => pair.tasks > 0))");
     await shot('bot-board');
+    await watchClipboard(async copied => {
+      await window.webContents.executeJavaScript(`${sent}.querySelector('[data-kind=folder]').click()`, true);
+      assert.ok(await copiedBecomes(copied, text => text === folder), 'the chip copies the full folder path');
+      await window.webContents.executeJavaScript(`${sent}.querySelector('[data-kind=file]').click()`, true);
+      assert.ok(await copiedBecomes(copied, text => text === 'docs/readme.md'), 'a second chip copies only the relative path');
+      await window.webContents.executeJavaScript(`${sent}.querySelector('.message-actions button').click()`, true);
+      assert.ok(await copiedBecomes(copied, text => clipboardLines(text) === request), 'the whole message keeps paths and handles');
+    });
+    const examples = '~~~text\n@Price-watch-bot docs/readme.md\n~~~\n\n| Example |\n| --- |\n|@Price-watch-bot|\n\n```txt\nexample.txt';
+    await fill('#input', examples);
+    assert.equal(await js("document.querySelectorAll('#input .reference-chip, .invited-bots li').length"), 0);
+    await js(`(() => {
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File(['Quarterly totals'], 'Q4 notes.txt', { type: 'text/plain' }));
+      document.getElementById('input').dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    })()`);
+    await until("document.querySelector('.attachment-chip .attachment-name')?.textContent === 'Q4 notes.txt'");
+    await clickBot('#send');
+    await until(`${sent}.querySelector('td')?.textContent === '@Price-watch-bot' && ${idle}`);
+    assert.equal(await js(`${sent}.querySelector('pre code').textContent.trim()`), '@Price-watch-bot docs/readme.md');
+    assert.equal(await js(`${sent}.querySelector('pre:last-of-type code').textContent.trim()`), 'example.txt', 'Copy code excludes the attachment');
+    assert.deepEqual(await js(`[...${sent}.querySelectorAll('.reference-chip')].map(chip => [chip.dataset.kind, chip.textContent])`),
+      [['attachment', 'Q4 notes.txt']], 'the file stays outside the open fence and formatting cannot create recipients');
 
     // No composer guests. The lead picks the suggested specialist, then
     // that guest asks for another. Check both questions before approval.
@@ -938,6 +983,7 @@ try {
     await until("document.querySelector('#suggestions strong')?.textContent === 'Admin Team'");
     await key({ key: 'Tab' }, input);
     await until(`${input}.value === 'Check orders with @Admin-Team ' && document.querySelectorAll('.group-recipients li').length === 2`);
+    assert.equal(await js("document.querySelector('#input [data-kind=mention]').dataset.label"), '@Admin-Team');
     await shot('group-invitation');
     await clickBot('#send');
     await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The orders total $12.') && " + idle);
@@ -1436,6 +1482,8 @@ try {
       return await body(async () => clipboard.readText());
     } finally { if (typeof saved === 'string') clipboard.writeText(saved); }
   }
+  // Windows uses CRLF on the system clipboard. Keep every other character.
+  const clipboardLines = text => text.replace(/\r\n/g, '\n');
   const copiedBecomes = async (copied, check) => {
     for (let i = 0; i < 40; i++) { if (check(await copied())) return true; await new Promise(resolve => setTimeout(resolve, 50)); }
     return false;
@@ -1679,6 +1727,9 @@ try {
     }
     await until("(lastTurn().querySelector('.reply-file-name')?.textContent ?? '') === 'smoke-summary.md'");
     assert.equal(await js("lastTurn().querySelector('.reply-file-kind').textContent"), 'Created');
+    assert.deepEqual(await js("[...lastTurn().querySelectorAll('.answer .reference-chip')].map(chip => [chip.textContent, chip.title])"),
+      [['smoke-summary.md', 'Show in folder · smoke-summary.md'], ['the Q4 report', 'Copy · /reports/other.md']],
+      'only the saved file can be revealed, a local link keeps its label and code stays literal');
     // Written in the chat's folder: the row says which, and the file is there.
     const written = join(await js("lastTurn().querySelector('.reply-file-folder').textContent"), 'smoke-summary.md');
     assert.equal(written, summaryPath);
@@ -1691,11 +1742,10 @@ try {
       await window.webContents.executeJavaScript("lastTurn().querySelector('.message-actions button').click()", true);
       // The answer (after the file step the fixture model sends its usual
       // reply) copies as its Markdown source, not the rendered text.
-      const lines = text => text.replace(/\r\n/g, '\n');
-      assert.ok(await copiedBecomes(copied, text => lines(text).startsWith('## Ready\n\nA **clean** reply with [the docs](https://example.com/docs)')), 'a reply copies as its Markdown');
+      assert.ok(await copiedBecomes(copied, text => clipboardLines(text).startsWith('## Ready\n\nA **clean** reply with [the docs](https://example.com/docs)')), 'a reply copies as its Markdown');
       await openMenuFor('copy-conversation');
       await window.webContents.executeJavaScript("document.getElementById('copy-conversation').click()", true);
-      assert.ok(await copiedBecomes(copied, text => lines(text).includes('### You\n\nWrite the summary file\n\n### Gizmo\n\n## Ready\n\nA **clean** reply')),
+      assert.ok(await copiedBecomes(copied, text => clipboardLines(text).includes('### You\n\nWrite the summary file\n\n### Gizmo\n\n## Ready\n\nA **clean** reply')),
         'the conversation copies as Markdown, without the work steps');
     });
     await closeMenu();
@@ -2464,15 +2514,17 @@ try {
     const narrow = await js(`(() => {
       const title = document.querySelector('.chat-heading h1');
       const input = document.getElementById('input');
-      const placeholder = getComputedStyle(input, '::placeholder');
+      const placeholder = getComputedStyle(input, '::before');
       const style = getComputedStyle(input);
       const context = document.createElement('canvas').getContext('2d');
       context.font = style.font;
       const room = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      return { title: title.scrollWidth <= title.clientWidth, whiteSpace: placeholder.whiteSpace, fits: context.measureText(input.placeholder).width <= room,
+      // Chromium preserves spaces in a plaintext editing host, so its
+      // white-space shorthand can be "pre" even with wrapping disabled.
+      return { title: title.scrollWidth <= title.clientWidth, wrapping: placeholder.textWrapMode, fits: context.measureText(input.placeholder).width <= room,
         labels: [...document.querySelectorAll('.chat-header .header-label')].every(label => getComputedStyle(label).display === 'none') };
     })()`);
-    assert.deepEqual(narrow, { title: true, whiteSpace: 'nowrap', fits: true, labels: true });
+    assert.deepEqual(narrow, { title: true, wrapping: 'nowrap', fits: true, labels: true });
     await shot('chat-beside-browser-1024');
     window.setSize(1100, 800);
     await js("document.getElementById('input').focus()");
