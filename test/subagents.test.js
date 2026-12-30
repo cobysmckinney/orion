@@ -155,13 +155,39 @@ test("report checks: redirects, failed reads, conflicts and unsettled changes ke
   assert.equal(failed.status, "failed");
 });
 
-// A subagent's redone work is judged like Gizmo's own (#643).
 const endRuns = (ui) => ui.events.filter((event) => event[0] === "endRun").map((event) => event[1]);
 function outcomeUi() {
   const ui = mockUi();
   ui.endRun = (outcome) => ui.events.push(["endRun", outcome]);
   return ui;
 }
+
+for (const [kind, submission, status] of [
+  ["an empty summary", { summary: "" }, "partial"],
+  ["only whitespace", { summary: " \n\t " }, "partial"],
+  ["a substantive summary", { summary: " Launch is March 4. " }, "complete"],
+  ["a finding alone", { summary: " ", findings: [{ key: "launch", value: "March 4" }] }, "complete"],
+]) {
+  test(`a worker reporting complete with ${kind} leaves the report ${status} and the parent agrees`, async t => {
+    const { api } = router({
+      root: delegating(["delegate_task", { agent: "worker", task: "Report the launch date" }]),
+      child: () => report(submission),
+    });
+    const { agent, ui } = await agentWith(api, outcomeUi());
+    t.after(() => agent.quit());
+    await agent.submit("When is the launch?");
+    const [result] = reports(agent);
+    assert.equal(result.status, status);
+    assert.equal(result.summary, submission.summary.trim());
+    assert.deepEqual(result.findings.map(({ key, value }) => ({ key, value })), submission.findings ?? []);
+    assert.deepEqual(result.gaps, status === "partial" ? ["No result returned."] : []);
+    assert.equal(agent.conversation.at(-1).content, "All done.");
+    assert.deepEqual(endRuns(ui), [status === "partial" ? "Partial" : "Finished"]);
+    assert.equal(agent.sessionSnapshot().openTask?.outcome, status === "partial" ? "Partial" : undefined);
+  });
+}
+
+// A subagent's redone work is judged like Gizmo's own (#643).
 // The worker edits `path`: a wrong old_str first when `miss`, then the right
 // one, then reads the file back and reports complete.
 function redoingWorker(path, { miss = true } = {}) {
