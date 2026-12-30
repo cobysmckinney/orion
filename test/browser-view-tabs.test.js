@@ -1421,6 +1421,11 @@ test("bookmarking an unloaded tab saves its address without loading it (#995)", 
     const saved = await later(2_000, () => browser.run("bookmark", { tab }, a));
     assert.equal(saved.ok, true, JSON.stringify(saved));
     assert.equal(saved.bookmark.url, "https://a-995.example/page");
+    assert.equal(saved.bookmark.title, "Page at a-995.example");
+    await browser.user.updateBookmark(saved.bookmark.id, { title: "Weekly orders" });
+    const noted = await browser.run("bookmark", { tab, note: "Review" }, a);
+    assert.equal(noted.bookmark.title, "Weekly orders");
+    assert.equal(bookmarks.get(saved.bookmark.id).title, "Weekly orders");
     assert.equal(bookmarks.list()[0].url, "https://a-995.example/page");
     assert.equal(created.length, pages, "no page was made for it");
     assert.equal((await browser.run("tabs", {}, a)).tabs[0].unloaded, true, "the tab stays unloaded");
@@ -1432,6 +1437,7 @@ test("bookmarking an unloaded tab saves its address without loading it (#995)", 
     const again = await browser.run("bookmark", { tab }, a);
     assert.equal(again.ok, true, JSON.stringify(again));
     assert.equal(again.bookmark.url, "https://a-995.example/page");
+    assert.equal(again.bookmark.title, "Page at a-995.example");
   } finally { browser.dispose(); }
 });
 
