@@ -91,7 +91,7 @@ Run the checks from the repository root in a clean checkout of the revision
 to publish. The built demo is committed.
 
 ```sh
-node --import=./test/helpers/machine-guard.js --test test/site-worker.test.js test/site.test.js test/build-inputs.test.js
+node --import=./test/helpers/machine-guard.js --test test/site-worker.test.js test/site-demo.test.js test/site.test.js test/build-inputs.test.js
 npx wrangler@4 deploy --config site/worker/wrangler.jsonc --dry-run
 ```
 
@@ -434,7 +434,14 @@ The host page drives the demo with same-origin `postMessage` calls.
 `visible` starts the first scenario once. `run` types a scenario's request
 into the composer. The page starts with Research on a wide screen and
 Scheduling on a narrow one. With reduced motion, it waits for the visitor
-to choose a task. The demo takes keyboard focus only after the visitor clicks or types
+to choose a task. Both starts carry a request ID. The driver echoes it and
+the scenario in its `busy` messages when typing starts and ends. The page
+highlights a task only after the matching start and sends the latest queued
+choice, including the film's Invoices link, when typing ends. If the frame
+fails to load or goes ten seconds without acknowledging a start, the page
+offers a retry. Choosing a task reloads the frame.
+
+The demo takes keyboard focus only after the visitor clicks or types
 in it (`site/demo/focus-gate.js`; the driver's own typing does not count), so
 it never scrolls the page or steals focus. Requests that match no
 recording get a short reply listing the ones that do, and anything else the

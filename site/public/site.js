@@ -113,42 +113,74 @@ openPrivacyAnswer();
 // --- The live demo ------------------------------------------------------------
 const frame = document.querySelector('[data-frame]');
 const demo = document.querySelector('[data-demo]');
+const demoError = document.querySelector('[data-demo-error]');
 const tasks = [...document.querySelectorAll('[data-scenario]')];
 
-const post = message => demo.contentWindow?.postMessage({ source: 'edith-site', ...message }, location.origin);
 const markRunning = running => { for (const task of tasks) task.setAttribute('aria-pressed', String(task === running)); };
-let demoLoaded = false, demoVisible = false, demoStarted = false, pendingTask;
+let demoLoaded = false, demoVisible = false, demoStarted = false;
+let currentReplay, queuedReplay, startTimeout, nextRequestId = 0;
 function wake() {
   if (!demoLoaded || !demoVisible || demoStarted) return;
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   // A short conversation fits a phone better than the four-column comparison.
   if (frame.clientWidth < 540) return runTask(tasks.find(task => task.dataset.scenario === 'schedule'));
-  post({ type: 'visible' });
-  markRunning(tasks[0]);
-  demoStarted = true;
+  runTask(tasks[0], 'visible');
 }
-function runTask(task) {
+function runTask(task, type = 'run') {
   demoStarted = true;
-  pendingTask = task;
-  if (!demoLoaded) demo.loading = 'eager';
+  // Keep only the latest choice, coalescing double clicks on the same task.
+  queuedReplay = currentReplay?.task === task ? null : { task, type };
+  if (!demoLoaded) {
+    demo.loading = 'eager';
+    if (!demoError.hidden) {
+      demoError.hidden = true;
+      demo.hidden = false;
+      demo.src = demo.src;
+    }
+    waitForStart();
+    return;
+  }
   playPendingTask();
 }
 function playPendingTask() {
-  // The film can end while the demo is still typing a different example.
-  // The driver ignores requests until it has finished typing.
-  if (!demoLoaded || !pendingTask || pendingTask.disabled) return;
-  markRunning(pendingTask);
-  post({ type: 'run', scenario: pendingTask.dataset.scenario });
-  pendingTask = null;
+  // Reserve the driver before posting. A film click can arrive on either
+  // side of the start acknowledgment, even while the buttons are disabled.
+  if (!queuedReplay || currentReplay) return;
+  if (!demo.contentWindow) return demoFailed();
+  currentReplay = { ...queuedReplay, requestId: ++nextRequestId, accepted: false };
+  queuedReplay = null;
+  waitForStart();
+  const { task, type, requestId } = currentReplay;
+  demo.contentWindow.postMessage({
+    source: 'edith-site', type, requestId, scenario: task.dataset.scenario,
+  }, location.origin);
+}
+function waitForStart() {
+  // An iframe can fire load even for an error page or a missing script.
+  clearTimeout(startTimeout);
+  startTimeout = setTimeout(demoFailed, 10_000);
+}
+function demoFailed() {
+  clearTimeout(startTimeout);
+  currentReplay = queuedReplay = null;
+  demoLoaded = false;
+  demoStarted = true;
+  demo.hidden = true;
+  demoError.hidden = false;
+  markRunning(null);
+  for (const task of tasks) task.disabled = false;
 }
 function demoReady() {
+  if (!demo.contentDocument) return demoFailed();
+  if (demo.hidden || demo.contentDocument.URL === 'about:blank') return;
   demoLoaded = true;
   playPendingTask();
   wake();
 }
+demo.addEventListener('error', demoFailed);
 demo.addEventListener('load', demoReady);
 // The cached frame can finish before this deferred script arrives.
-if (demo.contentDocument?.readyState === 'complete' && demo.contentDocument.URL !== 'about:blank') demoReady();
+if (demo.contentDocument?.readyState === 'complete') demoReady();
 new IntersectionObserver(([entry]) => {
   demoVisible = entry.isIntersecting;
   wake();
@@ -159,7 +191,16 @@ for (const task of tasks) task.addEventListener('click', () => {
 });
 addEventListener('message', event => {
   if (event.origin !== location.origin || event.source !== demo.contentWindow || event.data?.source !== 'edith-demo') return;
-  if (event.data.type !== 'busy') return;
-  for (const task of tasks) task.disabled = Boolean(event.data.busy);
-  if (!event.data.busy) playPendingTask();
+  const { type, requestId, scenario, busy } = event.data;
+  if (type !== 'busy' || !currentReplay || requestId !== currentReplay.requestId || scenario !== currentReplay.task.dataset.scenario) return;
+  if (busy === true) {
+    clearTimeout(startTimeout);
+    currentReplay.accepted = true;
+    markRunning(currentReplay.task);
+    for (const task of tasks) task.disabled = true;
+  } else if (busy === false && currentReplay.accepted) {
+    currentReplay = null;
+    for (const task of tasks) task.disabled = false;
+    playPendingTask();
+  }
 });
