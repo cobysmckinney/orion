@@ -33,14 +33,19 @@ function track(promise) {
 function skillOutcome(info) {
   if (isFailure(info.outcome)) return false;
   if (!isCompleted(info.outcome)) return null;
-  const failed = workCalls(info.toolLog).filter((call) => call.failed).length;
-  return failed > resolvedFailures(info.toolLog).length ? false : true;
+  const calls = workCalls(info.toolLog);
+  // A text-only task can use a skill. A log of bookkeeping alone gives
+  // no evidence that the attempted work succeeded.
+  if (info.toolLog?.length && !calls.length) return null;
+  const failed = calls.filter(call => call.failed).length;
+  return !failed || failed === resolvedFailures(calls).length;
 }
 
 function recordUsage(info) {
+  if (!info.usedSkills?.length) return;
   const outcome = skillOutcome(info);
   if (outcome === null) return;
-  for (const name of new Set(info.usedSkills ?? [])) {
+  for (const name of new Set(info.usedSkills)) {
     try { recordSkillUse(name, outcome, { replyId: info.replyId }); } catch (error) { recordDiagnostic("learning_stats_failed", { error }); }
   }
 }
