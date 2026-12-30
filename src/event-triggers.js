@@ -10,7 +10,7 @@ import { checkEventOptions, eventLabel, isEventTask, mailSource } from "./event-
 import { BotComputerChanged, eventSnapshot, verifyTarget } from "./event-sources.js";
 import { LinearWatchProblem } from "./apps/linear-watch.js";
 import { MAX_FILES, outputStamp, sameFileInputs } from "./event-files.js";
-import { destinationIdentity } from "./document-readiness.js";
+import { workspaceIdentity } from "./document-readiness.js";
 import { schedulingGuard, schedulingState } from "./config.js";
 import { checkingEvent, INTERRUPTED_STATUS } from "./scheduler-lock.js";
 import { isSuccess } from "./outcomes.js";
@@ -379,7 +379,7 @@ export async function checkEventTask(job, deps = {}) {
     if (!batch.gap && batch.items.length && job.event.action === "run") {
       const missing = jobWorkspaceMissing(entry, jobs);
       if (batch.files) {
-        destination = !missing && destinationIdentity(job.workspace);
+        destination = !missing && workspaceIdentity(job.workspace);
         if (!destination) batch = waitForFolder({ ...job.event, pendingFiles: pendingRevisions(batch) });
       } else if (missing) return entry;
     }
@@ -414,7 +414,7 @@ export async function checkEventTask(job, deps = {}) {
       if (batch.files) return false;
       throw new Error("The task’s working folder is unavailable. No action was taken.");
     }
-    return !batch.files || (destinationIdentity(job.workspace) === destination && sameFileInputs(job.event.binding, batch.files));
+    return !batch.files || (workspaceIdentity(job.workspace) === destination && sameFileInputs(job.event.binding, batch.files));
   }
   // Only the scheduler, before submit, can return an unstarted batch.
   // Restore the read-only marker with the pending files. Never undo a

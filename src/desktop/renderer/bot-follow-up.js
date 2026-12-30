@@ -8,9 +8,12 @@ import { botFollowUpRequest, isBotRetry } from '../../bot-mentions.js';
 // Match an instruction to the lead, not words the user is asking it to
 // put in a draft (for example, “a flyer that says no specialists needed”).
 const solo = /^(?:work (?:on (?:this|it) )?alone|no (?:other )?(?:bots|helpers|specialists)(?: needed)?|keep (?:it|this) (?:private|between us))(?: please| this time)?$/i;
-const exclusion = /^(?:(?:don['’]t|do not) (?:ask|use|involve|invite|consult)|without(?: (?:asking|using|involving|inviting|consulting))?|(leave|keep)) /i;
+const exclusion = /^(?:(?:don['’]t|do not) (?:ask|use|involve|invite|consult)|without(?: (?:asking|using|involving|inviting|consulting)| (?:any )?(?:help|input) from)?|not|no|skip|(leave|keep)) /i;
+const leftOut = /^ (?:(?:should not|shouldn['’]t|does not need to|doesn['’]t need to) (?:be (?:asked|included|involved)|help))(?: please| this time| again| in this)?$/;
 const guests = /^(?:(?:anyone|anybody)(?: else)?|others|(?:any |the |another |a )?(?:other )?(?:bots?|helpers?|specialists?|agents?))\b/i;
 const clauseEnd = /[,:;.!?…—–\n]| - |\b(?:but|and)\b|$/gi;
+// "Writer or Editor" is a list of people to leave out, not a new clause.
+const nameEnd = /[,:;.!?…—–\n]| - |\b(?:but|and|n?or)\b|$/i;
 // An apostrophe inside a word (don't, don’t) doesn't close a quote.
 const quoted = /"[^"]*"|“[^“”]*”|`[^`]*`|‘(?:[^‘’]|’(?=\w))*’|(?<!\w)'(?:[^'\n]|'(?=\w))*'(?!\w)/g;
 const literalLine = /\b(?:add a line|to say|to read|example):[^.!?\n]*/g;
@@ -20,15 +23,19 @@ const normalized = value => value.normalize('NFKC').toLowerCase().replace(/[^\S\
 // “Dr. Writer” and “Research and Writing” both contain clause breaks.
 function excludesGuest(request, choices) {
   const prefix = exclusion.exec(request);
-  if (!prefix) return false;
-  const who = request.slice(prefix[0].length);
-  const ending = prefix[1] ? /^ out(?: of (?:it|this))?$/ : /^(?: (?:again )?(?:for|to) help)?(?: please| this time| again| in this)?$/;
-  const matches = name => {
+  const listed = prefix ? request.slice(prefix[0].length) : request;
+  // Any one of the names is enough: "without Editor or Writer".
+  const sentence = listed.slice(0, listed.search(/[:;!?…—–\n]|\.(?= |$)|$/));
+  const starts = prefix ? [0, ...Array.from(sentence.matchAll(/\bn?or /g), found => found.index + found[0].length)] : [0];
+  const ending = !prefix ? leftOut : prefix[1] ? /^ out(?: of (?:it|this))?$/
+    : /^(?:['’]s (?:help|input|involvement))?(?: (?:again )?(?:for|to) help)?(?: please| this time| again| in this)?$/;
+  const matches = name => starts.some(start => {
+    const who = listed.slice(start);
     if (!who.startsWith(name)) return false;
     const rest = who.slice(name.length);
-    return ending.test(rest.slice(0, rest.search(clauseEnd)).trimEnd());
-  };
-  const group = guests.exec(who)?.[0];
+    return ending.test(rest.slice(0, rest.search(nameEnd)).trimEnd());
+  });
+  const group = prefix && guests.exec(listed)?.[0];
   if (group && matches(group)) return true;
   const named = value => {
     const name = normalized(value);
@@ -48,7 +55,9 @@ function workAlone(text, choices) {
     const request = botFollowUpRequest(clause);
     // Keep the rest of the message available in case this clause ends mid-name.
     const full = value.slice(end.index - request.length);
-    if (solo.test(request.trimEnd()) || excludesGuest(full, choices)) return true;
+    // "No Writer this time" loses its first word as an opening.
+    if (solo.test(request.trimEnd()) || excludesGuest(full, choices) ||
+        excludesGuest(value.slice(end.index - clause.length), choices)) return true;
     const action = request.split(/\bwithout\b/, 1)[0].trimEnd();
     if (!edit.test(action) && !style.test(action) && !continuation.test(action) &&
         !/^(?:do|handle|write|answer|retry|continue)\b/i.test(action)) continue;
