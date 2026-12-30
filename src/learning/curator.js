@@ -200,15 +200,19 @@ async function writeMerge(group, callModel, signal, limit) {
   return { held: true, complete: sources.complete, merge: { into: group.into, from: group.from, skill, reason, expected } };
 }
 
-// Each group commits independently. If a later request or write fails,
-// report what is already saved without treating the pass as complete.
+function hasReviewOutcome(results) {
+  return Boolean(results.merged.length || results.archived.length || results.suggested || results.duplicates || results.deferred);
+}
+
+// Each group commits independently. A later failure must still report
+// pending and deferred decisions, even if this pass saved nothing.
 export async function runCurator(options) {
   const results = { merged: [], archived: [], suggested: 0, rejected: 0, unused: [], requests: 0 };
   let outcome;
   try {
     outcome = await curate(options, results);
   } catch (error) {
-    if (!results.merged.length && !results.archived.length && !results.suggested) throw error;
+    if (!hasReviewOutcome(results)) throw error;
     results.text = changeSummary(results, "The skill review stopped early.");
     // Live callers can show both the saved changes and the original error.
     // Preserve provider failures and the caller's cancellation unchanged.
@@ -220,8 +224,9 @@ export async function runCurator(options) {
     throw new Error(results.text, { cause: error });
   }
   // Withdrawing permission stops the pass without throwing. A merge that
-  // already committed still needs its own versioned Undo notice.
-  if (outcome?.interrupted) options.onPartial?.(outcome);
+  // already committed still needs its own versioned Undo notice, and pending
+  // or deferred decisions are reported as they are after a failure.
+  if (outcome?.interrupted && hasReviewOutcome(outcome)) options.onPartial?.(outcome);
   return outcome;
 }
 
@@ -242,7 +247,9 @@ async function curate({ skills, callModel, signal, mode = "auto", readMode = () 
     return permitted;
   }
   function suggest(change) {
-    if (queueSuggestion(change, { ifRoom: true })) results.suggested++;
+    const { status } = queueSuggestion(change);
+    if (status === "queued") results.suggested++;
+    else if (status === "duplicate") results.duplicates = (results.duplicates ?? 0) + 1;
     else results.deferred = (results.deferred ?? 0) + 1;
   }
   // A different chat may own the provider. Reserve only when admitted,
@@ -318,7 +325,7 @@ async function curate({ skills, callModel, signal, mode = "auto", readMode = () 
   // Even a local inactivity check covers the week. Otherwise rejecting an
   // archive for the only skill would bring it back on the next turn.
   if (currentMode() !== "off") markCurated(next);
-  else if (results.requests || results.archived.length || results.suggested) results.interrupted = true;
+  else if (results.requests || hasReviewOutcome(results)) results.interrupted = true;
   results.text = results.interrupted
     ? changeSummary(results, "The skill review stopped early.")
     : curatorSummary(results, records.length, permitted);
@@ -333,7 +340,9 @@ function curatorSummary(results, total, mode) {
   }
   const parts = [changeSummary(results, intro)];
   if (mode === "off") parts.push("Learning is off.");
-  else if (!results.merged.length && !results.archived.length && !results.suggested) parts.push(results.unused.length ? `Unused: ${results.unused.join(", ")}.` : "Nothing to change.");
+  else if (!hasReviewOutcome(results)) {
+    parts.push(results.unused.length ? `Unused: ${results.unused.join(", ")}.` : "Nothing to change.");
+  }
   return parts.join(" ");
 }
 
@@ -344,7 +353,8 @@ function changeSummary(results, intro) {
   // The desktop shows only the first 300 characters. Keep pending decisions
   // visible even when the lists of completed changes are long.
   if (results.suggested) parts.unshift(`${results.suggested} ${results.suggested === 1 ? "change" : "changes"} queued for review on the Skills page.`);
-  if (results.deferred) parts.push(`Skipped ${results.deferred} suggestions already pending or beyond the queue limit.`);
+  if (results.duplicates) parts.push(`${results.duplicates} ${results.duplicates === 1 ? "suggestion is" : "suggestions are"} already pending.`);
+  if (results.deferred) parts.push(`The suggestion queue is full. Deferred ${results.deferred} more.`);
   if (results.merged.length) parts.push(`Merged: ${results.merged.join("; ")}.`);
   if (results.warnings) parts.push(...results.warnings);
   if (results.archived.length) parts.push(`Archived (unused ${UNUSED_DAYS} days): ${results.archived.join(", ")}.`);

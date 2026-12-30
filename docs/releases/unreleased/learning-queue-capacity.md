@@ -1,0 +1,1 @@
+Repeated skill and memory suggestions take up one spot, even when a merge lists the same skills in a different order. Gizmo keeps pending decisions in order and reports a full queue even if the review stops early.
