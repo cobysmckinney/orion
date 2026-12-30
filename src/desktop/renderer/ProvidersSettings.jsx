@@ -65,7 +65,7 @@ function EnvisionModels({ preset, values, provider, checking, onChange, onCheck 
       {added.map(model => <span key={model} className="tag">{model}
         <Button variant="text" small aria-label={`Remove ${model}`} onClick={() => remove(model)}>Remove</Button></span>)}
     </div>}
-    <small>Text only. Replies arrive all at once. Tools use the text bridge. Gizmo shortens messages to fit the 256 KiB request limit. Sampling settings and output limits do not apply. Add model sends “Reply with OK” to check the name.</small>
+    <small>Text only. Add model sends “Reply with OK” to check the name.</small>
   </>;
 }
 
@@ -204,9 +204,9 @@ export function ProviderAddress({ preset, setup, ...input }) {
   if (preset && !envision && !preset.customAddress) return null;
   const palantir = preset?.id === 'palantir';
   const google = preset?.dialect === 'google';
-  const hint = envision ? 'Paste the complete HTTPS address, including the version. Gizmo verifies the address before sending your token.'
-    : palantir ? PALANTIR_HINT : google ? 'Google-compatible base URL, without /models. Most end in /v1beta.'
-    : 'OpenAI-compatible base URL, without /chat/completions. Most end in /v1.';
+  const hint = envision ? 'The complete HTTPS address with its version; Gizmo verifies it before sending your token.'
+    : palantir ? PALANTIR_HINT : google ? 'Google-compatible base URL without /models, usually ending in /v1beta.'
+    : 'OpenAI-compatible base URL without /chat/completions, usually ending in /v1.';
   const placeholder = envision ? undefined : palantir ? 'https://foundry.example.com' : google ? 'https://example.com/v1beta' : 'https://example.com/v1';
   const field = <Field label={envision ? 'Envision query URL' : setup ? 'Server address' : 'API endpoint'} hint={hint}>
     <input type="url" {...input} autoComplete="off" spellCheck={false} placeholder={placeholder} required={!setup} />
@@ -230,23 +230,23 @@ function ProviderTroubleshooting({ prefix, setup, values, preset, input, connect
         {envision && <Button disabled={checking} onClick={() => onCheck(values.model, true)}>Test capabilities</Button>}
       </div>
       {apiService && <small className="wide">{envision
-        ? 'Check connection sends “Reply with OK”. Test capabilities sends up to three prompts with a simulated file listing. It reads no files.'
-        : 'With a model selected, the check tests tool calls with a simulated file listing. It reads no files.'}</small>}
+        ? 'Both send short test prompts and read none of your files.'
+        : 'The check sends short test prompts and reads none of your files.'}</small>}
       {check?.probe ? <div className="wide check-row wrap-row"><CheckResult check={check} /></div>
         : detailed && check.message && <p className="wide check-detail">{check.message}</p>}
       {apiService && !envision && <Field label="Tool mode" hint={checkedMode
-        ? `The check suggests ${checkedMode}. A mode you choose here takes priority.`
-        : 'Use the check result unless your service requires a specific mode. Later checks keep your saved mode.'}>
+        ? `The check suggests ${checkedMode}; a mode you choose here takes priority.`
+        : 'Keep the check’s result unless your service needs a specific mode.'}>
         <Select id={`${prefix}-tool-mode`} {...input('toolMode')}>
           <option value="">Use connection check</option>
           <option value="native">Native function calling</option><option value="bridge">Text bridge</option>
         </Select>
       </Field>}
       {!setup && apiService && <>
-        {envision && <Field label="Query timeout (seconds)" hint="Allow 1 to 300 seconds for a complete reply. A shorter global request timeout still applies.">
+        {envision && <Field label="Query timeout (seconds)" hint="1 to 300 seconds; a shorter global request timeout still applies.">
           <input type="number" min="1" max="300" required {...connection('timeoutSeconds')} />
         </Field>}
-        <Field label="Context window" hint={envision ? 'Tokens this model takes. Blank: Envision’s 256 KiB request limit decides.' : 'Tokens this model takes. Blank: what the server reports, else 32,000 assumed.'}>
+        <Field label="Context window" hint={envision ? 'Tokens; leave blank to use Envision’s 256 KiB request limit.' : 'Tokens; leave blank to use what the server reports, or 32,000.'}>
           <input inputMode="numeric" {...input('contextTokens')} placeholder="Detected" aria-label="Context window in tokens" />
         </Field>
         {!envision && <Field label="Model profile" hint={`${profiles.description} It decides how Gizmo lays out requests for this provider.`}>
@@ -439,6 +439,7 @@ function QuotaFallback({ provider, view, onChanged, onError }) {
           {view.providers.some(entry => entry.id !== other.id && entry.name === other.name) ? ` · ${other.apiUrl}` : ''}</option>)}
       </Select>
     </div>
+    <div className="row-sub">A backup receives your conversation, tool results and attachments.</div>
     {selected && provider.quotaFallbackReady === false && <div className="row-sub" role="status">
       No backup available for {view.model}. Check the backup’s key, usage limit and model list.
     </div>}
@@ -465,10 +466,10 @@ function BalancingSettings({ view, onChanged, onError }) {
   if (view.providers.length < 2 && !view.balance?.enabled) return null;
   return <div className="balance-settings vstack">
     {(apiProviders.length >= 2 || view.balance?.enabled) && <Toggle id="provider-balance" label="Load balance across API providers" checked={view.balance?.enabled === true} disabled={busy}
-      description="Allow any compatible API provider to receive requests, including a second copy when the first is slow. This overrides each API provider’s quota choice until you turn it off."
+      description="Any compatible API provider can receive requests, sometimes two at once. This overrides each API provider’s quota choice."
       onChange={enabled => run(() => api.setBalancing(enabled))} />}
     {apiProviders.length > 0 && <div className="balance-status spread">
-      <p>{view.balance?.enabled ? balanceSummary(view) : 'Backups must offer the same model, API format and tool mode. Refresh to check saved providers for more models.'}</p>
+      <p>{view.balance?.enabled ? balanceSummary(view) : 'Backups must offer the same model, API format and tool mode.'}</p>
       <Button variant="text" small disabled={busy} onClick={() => run(() => api.refreshProviderCatalogs())}>
         {busy ? 'Refreshing…' : 'Refresh model lists'}
       </Button>
@@ -492,7 +493,7 @@ export function ProvidersSettings({ view, onChanged, onUse, onError }) {
   const useFirstModel = provider => provider.models[0] ? onUse(provider.id, provider.models[0]) : setEditing(provider.id);
   const addButton = editing !== 'new' && <Button small className="add-provider" icon="plus" onClick={() => setEditing('new')}> Add a provider</Button>;
   return <SettingsGroup id="settings-providers" title="Providers" action={addButton}
-    description="Each request stays with your chosen provider by default. A backup can receive your conversation, tool results and attachments when that provider runs out of quota.">
+    description="Each request goes only to the provider you use, unless you choose a backup.">
       {view.providers.map(provider => editing === provider.id
         ? <ProviderEditor key={provider.id} provider={provider} onSaved={saved} onCancel={() => setEditing(null)} claudeCode={view.claudeCode} />
         : <div key={provider.id} className="provider-row hstack">
@@ -531,7 +532,7 @@ function WindowRow({ item, onChanged, onError }) {
     onChanged(await api.setModelWindow(item.providerId, item.model, value));
   }, onError);
   const assumed = (item.assumedTokens ?? 32_000).toLocaleString('en-US');
-  return <SettingRow label={item.model} description={`${item.provider ? `On ${item.provider}. ` : ''}The server does not report it; Gizmo assumes ${assumed} tokens.`}>
+  return <SettingRow label={item.model} description={`${item.provider || 'The server'} does not report it, so Gizmo assumes ${assumed} tokens.`}>
     <form className="window-form wrap-row" aria-busy={saving} onSubmit={save}>
       <input className="short-input" inputMode="numeric" disabled={saving} value={tokens} onChange={event => setTokens(event.target.value)} placeholder={assumed}
         aria-label={`Context window of ${item.model} in tokens`} aria-invalid={problem ? true : undefined} />
@@ -548,8 +549,8 @@ export function ContextWindowSettings({ unknown = [], view, onChanged, onError, 
   const open = unknown.filter(item => !savedWindow(view, item));
   if (!open.length && !requested) return null;
   return <SettingsGroup id="settings-context-window" title="Context window"
-    description="How many tokens a model takes. A larger window lets Gizmo keep more of your message history before it needs to shorten it.">
-    {!open.length && <p className="subtext">No models need a window size right now. If a model doesn’t report its limit, you can enter it here.</p>}
+    description="How many tokens a model can take at once.">
+    {!open.length && <p className="subtext">No models need a window size right now.</p>}
     {open.map(item => <WindowRow key={`${item.providerId}\n${item.model}`} item={item} onChanged={onChanged} onError={onError} />)}
   </SettingsGroup>;
 }

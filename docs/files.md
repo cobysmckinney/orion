@@ -2,7 +2,7 @@
 
 <!-- help: administrators -->
 
-Run `gizmo data-folder` to find the folder on this computer. A new installation stores its settings, schedules and conversations in `~/.orion` (on Windows, `%USERPROFILE%\.orion`). Open Settings, Data and transfer to check space usage. Uninstalling keeps these files unless you ask to remove them. See [Moving to another computer](installing.md#moving-to-another-computer) for export and import.
+Run `gizmo data-folder` to find the folder on this computer. A new installation stores its settings, schedules and conversations in `~/.orion` (on Windows, `%USERPROFILE%\.orion`). Open Settings, Data to check space usage. Uninstalling keeps these files unless you ask to remove them. See [Moving to another computer](installing.md#moving-to-another-computer) for export and import.
 
 ## Data folders on upgrade
 
@@ -31,7 +31,7 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `memory/` | Gizmo’s memories, one Markdown file each. |
 | `skills/` | Gizmo’s personal and learned skills. The `.history` folder keeps earlier versions and `.archive` holds retired skills. |
 | `learning/` | Gizmo’s suggestions, undo records and skill usage counts, plus the daily review count for all bots. |
-| `learning/teamwork.json` | [Earlier agreements](bots-and-schedules.md#earlier-agreements) and counts preserved for older versions. You can inspect or forget them in Data and transfer. |
+| `learning/teamwork.json` | [Earlier agreements](bots-and-schedules.md#earlier-agreements) and counts preserved for older versions. You can inspect or forget them in Settings, Data. |
 | `learning/group-duties.json` | [Group duties and reviewed workflows](bots-and-schedules.md#assign-duties-to-a-group) for this lead, with membership and profile revisions, source reply identifiers and choices about repeat suggestions. |
 | `tools/` | Custom JavaScript tools; see [Tools](tools.md#custom-tools). |
 | `subagents/` | Personal subagents and `settings.json`; see [Skills and subagents](skills-and-subagents.md#subagents). |

@@ -32,9 +32,8 @@ export function DictationSetup({ view, onDownload, onCancel, onRemove }) {
   const partial = !installed && !downloading && retainedBytes > 0;
   const percent = progress?.total ? Math.min(100, Math.floor((progress.received / progress.total) * 100)) : 0;
   return <div className="dictation-setup vstack">
-    <p>Dictation turns your speech into text on this computer with {model.name}. Your voice never leaves it.
-      {!installed && !partial && ` It needs a one-time ${byteLabel(model.size)} download.`}</p>
-    <small className="page-note">{model.license}{model.licenseUrl && <> (<a href={model.licenseUrl} onClick={event => { event.preventDefault(); api.openExternal(model.licenseUrl).catch(() => {}); }}>terms</a>)</>}.</small>
+    <p>Your speech becomes text on this computer and never leaves it.</p>
+    <small className="page-note">{model.name}: {model.license}{model.licenseUrl && <> (<a href={model.licenseUrl} onClick={event => { event.preventDefault(); api.openExternal(model.licenseUrl).catch(() => {}); }}>terms</a>)</>}.</small>
     {downloading && <div className="dictation-progress hstack" role="status">
       <progress max={100} value={percent} aria-label="Download progress" />
       <span>{percent}% of {byteLabel(model.size)}</span>
@@ -96,15 +95,14 @@ function DictationOptions() {
     change({ microphone: device ? { id: device.id, label: device.named ? device.label : '' } : null });
   };
   return <>
-    <SettingSelect label="Microphone" description="Which microphone dictation listens to." value={selected} onChange={pick}>
+    <SettingSelect label="Microphone" value={selected} onChange={pick}>
       <option value="">System default{defaultLabel ? ` (${defaultLabel})` : ''}</option>
       {selected === 'missing' && <option value="missing" disabled>{prefs.microphone.label || 'The chosen microphone'} (not connected)</option>}
       {microphones.map(device => <option key={device.id} value={device.id}>{device.label}</option>)}
     </SettingSelect>
-    <Toggle label="Remove filler words" description="Leave out um, uh, er and hmm. Words such as like or so are kept."
+    <Toggle label="Remove filler words" description="Leaves out um, uh, er and hmm."
       checked={prefs.removeFillers} onChange={value => change({ removeFillers: value })} />
-    <SettingSelect label="Stop when I pause" description="Dictation ends by itself after this much silence."
-      value={prefs.autoStopSeconds} onChange={seconds => change({ autoStopSeconds: Number(seconds) })} choices={PAUSE_CHOICES.map(seconds => [seconds, pauseLabel(seconds)])} />
+    <SettingSelect label="Stop when I pause" value={prefs.autoStopSeconds} onChange={seconds => change({ autoStopSeconds: Number(seconds) })} choices={PAUSE_CHOICES.map(seconds => [seconds, pauseLabel(seconds)])} />
   </>;
 }
 

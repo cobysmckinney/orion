@@ -102,7 +102,7 @@ function AutomaticUpdates({ view, working, onTurnOn }) {
 function UpdateDetails({ view }) {
   const { current, last } = view;
   return <SettingsGroup id="settings-update-details" title="How updates work"
-    description={view.blocker || 'Gizmo checks every few hours and downloads updates in the background. It verifies the release signature and each file before installing.'}>
+    description={view.blocker || 'Gizmo checks every few hours and verifies each download before installing it.'}>
     <dl className="update-facts">
       <div><dt>Build</dt><dd><code>{releaseDetails(current, view.channel)}</code>{current.checkout && ' (git checkout)'}</dd></div>
       {current.releasedAt && <div><dt>Released</dt><dd>{day(current.releasedAt)}</dd></div>}

@@ -11,7 +11,7 @@ export function CustomToolsSettings({ onError }) {
   const open = () => api.openFolder('tools').catch(onError);
   const tools = data?.tools ?? [];
   return <SettingsGroup id="settings-custom-tools" title="Custom tools"
-    description="JavaScript modules in your tools folder that give Gizmo extra tools. Send /tools new <name> to Gizmo for a template."
+    description="JavaScript modules that give Gizmo extra tools; send /tools new <name> for a template."
     action={<span className="folder-list">
       <Button variant="text" small onClick={() => reload()}>Refresh</Button>
       <Button small icon="folder" onClick={open}> Open folder</Button>
