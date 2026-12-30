@@ -1763,6 +1763,24 @@ test("an artifact joins the conversation: listed once, a card in its reply, show
   assert.deepEqual(applyChatEvent(chat, { type: "reset" }).artifacts, []);
 });
 
+test("each reply that shows a file has its card, also when the file is unchanged (#1555)", () => {
+  const { createChat, hydrateChat, receiveChatEvent } = chatStore;
+  const shown = { type: "artifact", artifact: { id: "a1", kind: "html", title: "Report", name: "report.html", bytes: 20, version: 1, updatedAt: 1 }, show: true, card: true, previewOnly: true };
+  // The second reply shows it twice, as when the bot repeats a call.
+  const events = [{ type: "run-start" }, shown, { type: "finished", outcome: "Finished" },
+    { type: "run-start" }, shown, shown, { type: "finished", outcome: "Finished" }].map((event, index) => ({ ...event, seq: index + 1 }));
+  const live = events.reduce((chat, event) => receiveChatEvent(chat, event, 1000 + event.seq), { ...createChat("chat-000000000001"), hydrated: true });
+  // A chat opened later is rebuilt from its events, whichever release sent them.
+  const rebuilt = hydrateChat(createChat("chat-000000000001"), { seq: events.length, events }, 5000);
+  for (const chat of [live, rebuilt]) {
+    const cards = chat.entries.filter((entry) => entry.role === "ARTIFACT");
+    assert.deepEqual(cards.map((entry) => entry.turnId), ["turn-1", "turn-4"], "one card in each reply");
+    assert.equal(new Set(cards.map((entry) => entry.id)).size, 2, "each with its own id");
+    assert.deepEqual(chat.groups.map((group) => artifactCards(group.entries).map((item) => item.title)), [["Report"], ["Report"]]);
+    assert.equal(chat.artifacts.length, 1, "still one file");
+  }
+});
+
 test("a request to show an artifact opens the panel only while its chat is on screen (#402)", () => {
   const A = "chat-000000000001", B = "chat-000000000002";
   let last = null;
