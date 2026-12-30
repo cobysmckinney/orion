@@ -145,6 +145,8 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
   const refSpans = createRefSpans();
   // The page's own requests for data (fetch, XHR) in flight: when each started.
   const requests = new Map();
+  // A whole request can start and finish between two wait_for polls.
+  let lastDataEnd = 0;
   // When the operation in hand started: what it set going is waited for.
   let operationStarted = 0;
   // Whether the operation in hand has started sending the page its input
@@ -225,6 +227,8 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     page.world = null;
     frames.clear();
     refSpans.clear();
+    requests.clear();
+    lastDataEnd = 0;
   }
 
   debug.on("message", (_event, method, params, sessionId) => {
@@ -243,7 +247,10 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       if (TRACKED_REQUESTS.has(params.type) && requests.size < MAX_TRACKED_REQUESTS) requests.set(params.requestId, Date.now());
       return;
     }
-    if (method === "Network.loadingFinished" || method === "Network.loadingFailed") { requests.delete(params.requestId); return; }
+    if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
+      if (requests.delete(params.requestId)) lastDataEnd = Date.now();
+      return;
+    }
     if (method === "Fetch.requestPaused") {
       const asked = parseDialogRequest(params.request?.url, dialogToken);
       // Anything else matching the pattern is the site's own request.
@@ -308,7 +315,6 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     await debug.sendCommand("Page.setInterceptFileChooserDialog", { enabled: true });
     await debug.sendCommand("Target.setAutoAttach", FRAME_CONNECTIONS);
     // Which requests are in flight, for settling; no response is kept.
-    requests.clear();
     await debug.sendCommand("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }).catch(() => {});
   }
 
@@ -552,6 +558,13 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
 
   // Whether a request for data the operation in hand set going is still in flight.
   const awaitingData = () => [...requests.values()].some((started) => started >= operationStarted);
+
+  // An explicit settled wait includes data requests from earlier operations.
+  // Both the page and its requests must have been quiet for the full interval.
+  function quietForWait(state, stableSince) {
+    if (requests.size || !Number.isFinite(state.age)) return 0;
+    return Math.min(state.age, Date.now() - Math.max(stableSince, lastDataEnd));
+  }
 
   // Waits (bounded) until the page has not changed for a moment and has no
   // answer to wait for: what an action set going (a list filling in from
@@ -1006,19 +1019,22 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       const limit = AbortSignal.timeout(timeoutMs);
       const waiting = signal ? AbortSignal.any([signal, limit]) : limit;
       const interval = Math.min(POLL_MS, Math.ceil(timeoutMs / 4));
-      let previous = null;
+      let previous = null, stableSince = started;
       try {
         for (;;) {
           await waitOrAbort(nudge(), waiting);
           const state = await waitOrAbort(evaluate("waitState", { text: text ?? textGone, settled: settled === true }, { signal: waiting }), waiting);
           waiting.throwIfAborted();
+          const current = settled && state.ready === "complete" && !webContents.isLoadingMainFrame() ? `${state.url} ${state.size}` : null;
+          if (current !== previous) stableSince = Date.now();
+          const quietMs = current ? quietForWait(state, stableSince) : 0;
           const satisfied = text !== undefined ? state.found === true
             : textGone !== undefined ? state.found === false
             : urlContains !== undefined ? state.url.includes(urlContains)
-            : state.ready === "complete" && !webContents.isLoadingMainFrame() && previous === `${state.url} ${state.size}`;
+            : quietMs >= QUIET_MS;
           if (satisfied) return { ok: true, satisfied: true, elapsed_ms: Date.now() - started, ...location() };
-          previous = settled ? `${state.url} ${state.size}` : null;
-          await sleep(interval, waiting);
+          previous = current;
+          await sleep(Math.min(interval, QUIET_MS - quietMs), waiting);
         }
       } catch (error) {
         signal?.throwIfAborted();
