@@ -1,7 +1,7 @@
-import { canonicalEntryPath, canonicalPath, currentCanonicalPath, resolveAbsPath } from './paths.js';
+import { canonicalEntryPath, canonicalName, canonicalPath, currentCanonicalPath, resolveAbsPath } from './paths.js';
 import { artifactDestination } from './artifacts/create.js';
 import { createHash } from 'node:crypto';
-import { isAbsolute, normalize } from 'node:path';
+import { basename, isAbsolute, normalize } from 'node:path';
 import { toolOperationKey, toolResultState } from './tool-results.js';
 import { MAX_TASK_TEXT_CHARS as MAX_OBJECTIVE_CHARS } from './message-input.js';
 
@@ -141,23 +141,39 @@ function fileTarget(value, canonicalize = canonicalPath) {
   return target.length <= MAX_TARGET_CHARS ? target : null;
 }
 
+// Windows paths are compared in lower case. Keep the file's own name beside
+// such a target, only to show it (#1572). Records without it, and readers
+// that do not know it (6.4), show the target's name.
+const lastPart = path => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+function ownName(item) {
+  const { fileName, target } = item;
+  return typeof fileName === 'string' && typeof target === 'string' && fileName !== lastPart(target) &&
+    fileName.toLowerCase() === lastPart(target).toLowerCase() ? { fileName } : null;
+}
+function namedTarget(value, entry = false) {
+  const target = fileTarget(value, entry ? canonicalEntryPath : canonicalPath);
+  if (!target || process.platform !== 'win32') return { target };
+  const path = resolveAbsPath(value);
+  return { target, ...ownName({ target, fileName: entry ? basename(path) : canonicalName(path) }) };
+}
+
 // A move renames the entry itself, even when it is a link. Resolve parent
 // folders only, so both endpoints keep their identity after the move.
 // A writer's receipt names the final file (including a generated suffix).
 function actionPaths(name, args, result = {}, pending) {
   if (TRANSFERS.has(name)) {
     const source = fileTarget(result.source ?? args.source, canonicalEntryPath);
-    const target = fileTarget(result.destination ?? args.destination, canonicalEntryPath);
-    return source && target ? { source, target } : { target: null };
+    const named = namedTarget(result.destination ?? args.destination, true);
+    return source && named.target ? { source, ...named } : { target: null };
   }
   if (name === 'create_artifact' && !result.path && args.type) {
     // Do not choose a new name if the proposed file may now exist.
     if (pending) return { target: pending.target };
-    try { return { target: fileTarget(artifactDestination(args).path) }; }
+    try { return namedTarget(artifactDestination(args).path); }
     catch { return { target: null }; } // A malformed request or inaccessible folder.
   }
-  if (FILE_OUTPUTS.has(name)) return { target: fileTarget(result.path ?? args.path) };
-  return { target: PATH_TOOLS.has(name) ? fileTarget(args.path ?? args.file_path ?? result.path) : null };
+  if (FILE_OUTPUTS.has(name)) return namedTarget(result.path ?? args.path);
+  return PATH_TOOLS.has(name) ? namedTarget(args.path ?? args.file_path ?? result.path) : { target: null };
 }
 
 // Older receipts for these tools have just the argument digest. Keep it
@@ -165,6 +181,11 @@ function actionPaths(name, args, result = {}, pending) {
 // across an upgrade. Older readers allow operationHash only on null targets.
 function actionIdentity(name, args, result, pending) {
   const paths = actionPaths(name, args, result, pending);
+  // The name was read before the call ran: a deleted file has none left.
+  if (pending && paths.target !== null && pending.target === paths.target) {
+    delete paths.fileName;
+    Object.assign(paths, ownName(pending));
+  }
   if (paths.target !== null && !FILE_OUTPUTS.has(name)) return paths;
   const hash = pending?.requestHash ?? pending?.operationHash ?? operationHash(name, args);
   return paths.target === null ? { ...paths, operationHash: hash } : { ...paths, requestHash: hash };
@@ -176,6 +197,7 @@ function validFileIdentity(item) {
     (item.requestHash === undefined || FILE_OUTPUTS.has(item.name) && item.target !== null && revision(item.requestHash));
 }
 const fileIdentityFields = item => ({
+  ...ownName(item),
   ...(item.source && { source: item.source }),
   ...(item.requestHash && { requestHash: item.requestHash }),
 });
@@ -320,7 +342,7 @@ export function describeAction(action) {
   const target = typeof action?.target === 'string' ? action.target : '';
   const name = String(action?.name ?? 'action');
   if (name === 'run_shell') return 'a shell command';
-  if (FILE_MUTATIONS.has(name) && target) return `${name} on ${target.split(/[\\/]/).filter(Boolean).at(-1) ?? target}`;
+  if (FILE_MUTATIONS.has(name) && target) return `${name} on ${ownName(action)?.fileName ?? lastPart(target)}`;
   if (name === 'computer') {
     const place = target.startsWith('window:') ? ` in window ${target.slice(7, 40)}` : target.startsWith('browser:') ? ' in a browser tab'
       : target === 'clipboard' ? ' on the clipboard' : '';
@@ -850,6 +872,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
       const identity = actionIdentity(name, args, result, existing);
       const { target } = identity;
       delete action.source;
+      delete action.fileName;
       delete action.requestHash;
       delete action.operationHash;
       Object.assign(action, { name, ...identity, state, expectedRevision: revision(result.revision), observedAt });

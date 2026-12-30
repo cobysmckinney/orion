@@ -43,6 +43,10 @@ const SWEEP_INTERVAL_MS = 60 * 60_000;
 export const STORED_RESULT_NOTE = "This result was too long to send whole: the complete text is saved at full_output_path. " +
   "Read the part you need with read_file (start_line; the outline gives line numbers) or find it with search_files, instead of running the call again.";
 
+// Said as full_output_error, the field a command's own failed save uses.
+const UNSAVED_RESULT_NOTE = "The full output was not kept: no file could be saved. The other fields are what the tool reported. " +
+  "Ask for a smaller part if you need the output, and do not repeat a change to see it.";
+
 // When a custom payload can't be shortened, its file is the payload.
 // Keep the fields used by toolResultState, feature waits and task evidence
 // so an export, a helper's changes or an interruption keeps its outcome.
@@ -58,10 +62,22 @@ function operationReceipt(result) {
   return Object.freeze(Object.fromEntries(fields.filter(key => Object.hasOwn(result, key)).map(key => [key, result[key]])));
 }
 
+// Losing the output does not change what the tool reported (#1554): send
+// its receipt and say that the rest is gone. Per-operation receipts that
+// cannot fit are themselves the outcome, so that one stays unknown (#646).
+function withUnsavedReceipt(preview, receipt, limit) {
+  const sent = { ...receipt, truncated: true, full_output_error: UNSAVED_RESULT_NOTE };
+  if (typeof sent.error === "string" && JSON.stringify(sent).length > limit) {
+    sent.error = textPreview(sent.error, OTHER_HEAD_CHARS, OTHER_TAIL_CHARS, "and not kept");
+  }
+  return JSON.stringify(sent).length <= limit ? sent : preview;
+}
+
 // A mixed result may still fit as a shorter text and a shorter list. Only
 // fall back to its receipt once those previews have all been tried.
-function withSavedReceipt(preview, receipt, note, limit) {
-  if (!preview.result_omitted || !preview.full_output_path || receipt.result_omitted) return preview;
+function withReceipt(preview, receipt, note, limit) {
+  if (!preview.result_omitted || receipt.result_omitted) return preview;
+  if (!preview.full_output_path) return withUnsavedReceipt(preview, receipt, limit);
   const { full_output_path, full_output_chars } = preview;
   const saved = { ...receipt, full_output_path, full_output_chars, truncated: true };
   if (note) saved.full_output_note = note;
@@ -80,7 +96,10 @@ function withSavedReceipt(preview, receipt, note, limit) {
 
 // A page of a source the model can read again: a file read by lines, a
 // list or document read by items, output a tool already saved whole.
+// What is left of a result whose output was not kept is not saved either: its
+// file would pass for the whole result.
 function readableAgain(result) {
+  if (result.full_output_error === UNSAVED_RESULT_NOTE) return true;
   if (typeof result.full_output_path === "string" && result.full_output_path) return true;
   if (typeof result.path !== "string") return false;
   return Number.isInteger(result.start_line) || Number.isInteger(result.start);
@@ -109,7 +128,7 @@ function storedText(texts) {
 }
 
 // The beginning and end of a text, cut at line ends where that loses little.
-export function textPreview(text, head = HEAD_CHARS, tail = TAIL_CHARS) {
+export function textPreview(text, head = HEAD_CHARS, tail = TAIL_CHARS, rest = `here: all ${text.length} are in the file at full_output_path`) {
   if (text.length <= head + tail + 200) return text;
   let start = text.slice(0, head);
   const lineEnd = start.lastIndexOf("\n");
@@ -118,7 +137,7 @@ export function textPreview(text, head = HEAD_CHARS, tail = TAIL_CHARS) {
   const lineStart = end.indexOf("\n");
   if (lineStart >= 0 && lineStart < tail / 2) end = end.slice(lineStart + 1);
   const omitted = text.length - start.length - end.length;
-  return `${start}\n[... ${omitted} characters omitted here: all ${text.length} are in the file at full_output_path ...]\n${end}`;
+  return `${start}\n[... ${omitted} characters omitted ${rest} ...]\n${end}`;
 }
 
 // Markdown headings with their line numbers in the saved file, then links,
@@ -257,15 +276,22 @@ export function referenceLargeResult(result, options = {}) {
   let text;
   try { text = JSON.stringify(result); } catch { return boundToolResult(result, limit); }
   if (text === undefined || text.length <= limit) return result;
-  return referenceData(JSON.parse(text), text, limit, options);
+  const large = asRecord(JSON.parse(text), text);
+  return referenceData(large.data, large.text, limit, options);
+}
+
+// A tool may return a plain list. One too long to send is saved or
+// receipted under `result`, as a plain value already is (#391).
+function asRecord(data, text) {
+  if (isRecord(data)) return { data, text };
+  return { data: { result: data }, text: '{"result":' + text + "}" };
 }
 
 function referenceData(result, text, limit, storage, check) {
-  if (!isRecord(result)) return boundResultData(result, limit, text.length);
   const receipt = operationReceipt(result);
   const preview = saveOrShorten(result, text, limit, storage, check);
   const note = preview.full_output_path === result.full_output_path ? result.full_output_note : STORED_RESULT_NOTE;
-  return withSavedReceipt(preview, receipt, note, limit);
+  return withReceipt(preview, receipt, note, limit);
 }
 
 function saveOrShorten(result, text, limit, storage, check) {
@@ -283,8 +309,13 @@ function saveOrShorten(result, text, limit, storage, check) {
 
 // Serialize saves so concurrent calls cannot trim a file while another
 // is still writing it. Never pass the tool context or handler to a worker.
+// Results wait their turn however many there are; only the text they hold
+// is bounded. Stop leaves a save that has started STOP_GRACE_MS to finish.
+const MAX_WAITING_CHARS = 64 * 1024 * 1024;
+const STOP_GRACE_MS = 2_000;
 const saveInWorker = createWorkerQueue(new URL("./result-store-worker.js", import.meta.url),
-  { label: "Tool result", timeoutMs: 120_000, cooperative: true, scoped: false });
+  { label: "Tool result", timeoutMs: 120_000, cooperative: true, scoped: false,
+    stopGraceMs: STOP_GRACE_MS, sizeOf: input => input.text.length, maxPendingSize: MAX_WAITING_CHARS });
 
 // Dispatch waits for one file before closing the step. If the worker is
 // unavailable or cancelled, bound both views locally without a file write.
@@ -302,11 +333,12 @@ export async function prepareResultViews(raw, { conversationId, tool, root = TOO
 // Only the worker receives storage. The step, request and repeat detector
 // all use the same snapshot, even if the tool defines a custom toJSON.
 export function resultViews({ text, tool, storage }, check) {
-  const data = JSON.parse(text);
+  let data = JSON.parse(text);
   // Timing alone can push the same read or failure over the save limit.
   // Compare the original content even when saving fails or a preview omits it.
   const observed = hash("sha256", toolResultFingerprint(data, tool, text));
   if (text.length <= SENT_RESULT_CHARS) return { result: data, preview: data, observed };
+  ({ data, text } = asRecord(data, text));
   const preview = referenceData(data, text, SENT_RESULT_CHARS, storage, check);
   const saved = preview?.full_output_path && preview.full_output_path !== data.full_output_path;
   // Put the locator first in the capped step detail, replacing any empty
