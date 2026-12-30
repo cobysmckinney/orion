@@ -4483,8 +4483,7 @@ try {
   if (process.argv.includes('--events')) {
     const { checkEventTriggers } = await import('./desktop-event-triggers.js');
     await checkEventTriggers({ window, fixture, js, fill, click: clickBot, until, shot, shotAcross, withGmailMailbox, refreshSchedule });
-    await until("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'b0b0b0b0')?.inferredSpecialty === 'Order intake')");
-    assert.equal(startupSuggestions, 1, 'an opted-in, unlabeled bot is classified once at startup');
+    assert.equal(startupSuggestions, 0, 'even with automatic work allowed, nobody asked for a specialty label');
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Automatic first message, follow-up controls, event setup, scheduling, pings, reports and pause/resume passed.');

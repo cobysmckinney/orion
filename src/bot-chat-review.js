@@ -164,7 +164,7 @@ export function createChatReviewer({ idleMs = REVIEW_IDLE_MS, readConfig = readN
       hooks.notify?.({ kind: "notebook", status: "queued", action: "update", name: botId, suggestionId: result.suggestionId,
         text: `${result.name} suggested a change to its standing instructions. Review it in Memory.` });
     } else if (result.status === "queue_full") {
-      hooks.activity?.("This bot’s suggestion queue is full. Review pending suggestions in Skills.", "warning");
+      hooks.activity?.("This bot’s suggestion queue is full. Review pending suggestions in Skills or Memory to make room.", "warning");
     } else if (result.status === "rejected") {
       hooks.activity?.(`Bot notebook review: the proposed notebook was refused (${result.reason}); nothing was changed.`, "warning");
     }
