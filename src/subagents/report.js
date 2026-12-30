@@ -4,7 +4,7 @@
 // actually read, and the record of what it changed comes from the task
 // evidence, never from the model's own account.
 import { resolveAbsPath } from "../paths.js";
-import { wasRetried } from "../task-evidence.js";
+import { recordedActions, wasRetried } from "../task-evidence.js";
 import { isToolFailure, unsettledChange } from "../tool-results.js";
 import { toolDefinition, param } from "../features/tool-definition.js";
 
@@ -113,12 +113,13 @@ function checkFindings(findings, observed, requireSources, gaps) {
 export function changesFrom(evidence, actionIds) {
   if (!evidence || !actionIds?.size) return [];
   // The child's IDs are in dispatch order. A snapshot can move any verified
-  // edit to the archive, leaving an earlier failed attempt in the active list.
-  const receipts = new Map(evidence.actions.map((action) => [action.id, action]));
+  // edit to the archive while a failed attempt rolls into the pending list.
+  const actions = recordedActions(evidence);
+  const receipts = new Map(actions.map((action) => [action.id, action]));
   for (const action of evidence.archived ?? []) receipts.set(action.id, { ...action, state: "verified" });
   return Array.from(actionIds, (id) => receipts.get(id)).filter(Boolean).map((action) => ({
     id: action.id, tool: action.name, state: action.state, ...(typeof action.target === "string" ? { target: action.target } : {}),
-    ...(wasRetried(action, evidence.actions, evidence.archived) ? { retried: true } : {}),
+    ...(wasRetried(action, actions, evidence.archived) ? { retried: true } : {}),
   }));
 }
 
