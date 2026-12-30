@@ -250,7 +250,10 @@ for (const command of ["/task new", "/learn how to file reports", "/author-skill
     release.resolve();
     await run;
     assert.equal(agent.sessionSnapshot().openTask.outcome, "Paused");
-    if (command === "/stop") await agent.submit("/task"); // cancels the timer, but the task is still paused
+    if (command === "/stop") {
+      await agent.submit("/tools bridge"); // the task stays paused after its timer is cancelled
+      assert.ok(ui.events.some(([name, text]) => name === "activity" && text === "Automatic continuation cancelled."));
+    }
     // Fail while preparing the linked turn, just before it takes ownership
     // of the saved follow-up. The desktop still returns the text on finish.
     if (command === "Failed continuation") {
