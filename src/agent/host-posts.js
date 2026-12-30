@@ -35,7 +35,7 @@ export function postNote(label, note) {
 // precedes one; otherwise null.
 export function postedLabel(message) {
   if (message?.role !== "user" || typeof message.content !== "string") return null;
-  const lines = message.content.split("\n");
+  const lines = message.content.split("\n", 2);
   const mark = [GIZMO_POST_MARK, POST_MARK, PREVIOUS_POST_MARK, LEGACY_POST_MARK].find((prefix) => lines[1]?.startsWith(prefix));
   if (!isMarkerLine(lines[0], CLIENT_NOTE_PREFIX) || !mark) return null;
   const label = lines[1].slice(mark.length);
