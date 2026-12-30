@@ -33,6 +33,7 @@ export function ScheduleRow({ entry, focused, onAction, onEdit, onOpenSession })
       {health && <span className={healthTagClass(job)}>Health check</span>}</>}
     sub={<><div className="row-sub">
       {job?.event ? eventLabel(job.event) + (job.event.action === 'run' ? ' · Run a task' : ' · Ping me') : describeSchedule(item.schedule)}
+      {job?.lastDay && ` · Last day ${job.lastDay}`}
       {job?.notificationMode && ` · Alerts · ${NOTIFICATION_MODES[job.notificationMode]}`}
       {health && healthSummaryText(job) && ` · Last: ${healthSummaryText(job)}`}
     </div>{job?.recoveredPaused && <div className="row-error" role="status">Paused after an older version changed your schedule. Review before resuming.</div>}

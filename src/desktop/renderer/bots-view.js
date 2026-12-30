@@ -21,6 +21,7 @@ export const runTone = outcome => outcomeTone(outcome);
 export function botStatus(bot) {
   if (!bot || typeof bot !== 'object') return null;
   const phase = executionPhase(bot);
+  if (bot.ended && !['running', 'queued'].includes(phase)) return { label: 'Ended', className: PAUSED_TAG };
   if (phase === 'disabled') return { label: 'Paused by administrator', className: PAUSED_TAG };
   if (phase === 'running') return { label: 'Running', className: RUNNING_TAG };
   if (phase === 'paused') return { label: 'Paused', className: PAUSED_TAG };

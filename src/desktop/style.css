@@ -137,7 +137,7 @@ h1, h2, h3, p { margin: 0; }
 .danger-button:hover:not(:disabled) { background: var(--danger-tint); }
 .small-button { height: 30px; padding: 0 11px; font-size: var(--t-small); }
 
-input[type=text], input[type=email], input[type=url], input[type=password], input[type=search], input[type=number], input[type=datetime-local], input[type=time], input:not([type]), select, textarea {
+input[type=text], input[type=email], input[type=url], input[type=password], input[type=search], input[type=number], input[type=datetime-local], input[type=time], .when-fields input[type=date], input:not([type]), select, textarea {
   width: 100%; min-height: 38px; padding: 8px 11px; border: 1px solid var(--line-strong); border-radius: var(--radius);
   background: var(--ground); color: var(--ink); outline: 0;
 }
@@ -1138,6 +1138,8 @@ dialog .toast { max-height: 20dvh; }
 .when-fields .field { flex: 1 1 132px; }
 .when-fields select { min-height: 42px; }
 .when-fields .field:first-child { flex-basis: 185px; }
+.when-fields:has(input[type=date]) .field:first-child { flex-basis: 165px; }
+.when-fields .field:has(input[type=date]) { flex-basis: 155px; }
 .when-fields .field:has(.model-row,input[type=datetime-local]) { flex-basis: 248px; }
 .when-fields .model-row input { min-width: 70px; }
 .bot-editor .editor-actions, .avatar-editor .editor-actions, .bot-notebook .editor-actions {
@@ -1157,6 +1159,11 @@ dialog .toast { max-height: 20dvh; }
 }
 :is(.avatar-dialog,.task-dialog,.look-dialog)::backdrop { background: var(--scrim); }
 .task-dialog { width: min(560px, 94vw); }
+.task-dialog:has(.when-fields input[type=date]) { scroll-padding-bottom: 84px; }
+.task-dialog .bot-editor:has(.when-fields input[type=date]) .editor-actions {
+  position: sticky; bottom: calc(-1 * clamp(14px, 3vw, 30px)); background: var(--ground);
+  margin-bottom: calc(-1 * clamp(14px, 3vw, 30px)); padding-block: 14px;
+}
 .task-dialog .profile-header { margin-bottom: 22px; }
 .task-dialog .profile-header h2 { margin-bottom: 0; }
 .task-shortcuts { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 16px; }

@@ -27,7 +27,7 @@ import { readScheduledResult } from "../task-results.js";
 import { assessEvent, watchEvent, watchEventDefinition } from "../event-tool.js";
 import { eventLabel, isEventTask } from "../event-task.js";
 import { RUNS_KEPT_PER_JOB } from "../run-report-text.js";
-import { readJobs, SCHEDULE_TOOL_DEFINITIONS, scheduleTaskTool, listScheduledTasksTool, cancelScheduledTaskTool, updateScheduledTaskTool, jobModeFromChat, newJobApproval } from "../schedule.js";
+import { readJobs, SCHEDULE_TOOL_DEFINITIONS, scheduleTaskTool, listScheduledTasksTool, cancelScheduledTaskTool, updateScheduledTaskTool, jobModeFromChat, newJobApproval, assessTaskTiming } from "../schedule.js";
 import { removeScheduledJob } from "../scheduler.js";
 import { botChatField } from "./session-fields.js";
 import { toolDefinition as definition, param } from "./tool-definition.js";
@@ -220,6 +220,7 @@ const handlers = {
     const { bot, tasks } = entry;
     return { ...botSummary(entry), mission: bot.prompt, workspace: bot.workspace, notebook: readNotebook(bot.id) || "(empty)",
       tasks: tasks.map(task => ({ id: task.id, name: task.name, schedule: task.schedule, enabled: task.enabled, next_run_at: task.next_run_at,
+        ...(task.last_day && { last_day: task.last_day, ended: task.disabled_reason === "ended" }),
         ...(isEventTask(task) && { event: eventLabel(task.event), response: task.event.action }) })),
       recent_runs: recentRuns(bot.id, 5, undefined, 600).map(({ started, outcome, report, truncated, taskName }) => ({ started, outcome,
         ...(taskName ? { task: taskName } : {}), report, ...(truncated && { truncated }) })) };
@@ -368,7 +369,8 @@ export default {
   readOnly: ["bot_list", "bot_get", "list_scheduled_tasks", "read_scheduled_result"],
   handlers: { ...handlers, list_scheduled_tasks: listScheduledTasksTool, read_scheduled_result: readScheduledResult },
   assess: Object.fromEntries(UNATTENDED_REFUSED.map(name => [name, (args, options) =>
-    assessUnattended(name, args, options) ?? (name === "watch_event" ? assessEvent(args) : null)])),
+    assessUnattended(name, args, options) ?? (name === "watch_event" ? assessEvent(args)
+      : name === "schedule_task" || name === "update_scheduled_task" ? assessTaskTiming(args, name === "update_scheduled_task") : null)])),
   context: botsContext,
   guidance: "For scheduled results use list_scheduled_tasks and read_scheduled_result. For this bot use schedule_task for times, watch_event for new files, mail, Linear status changes or task results. Confirm what to do. " +
     "Use bot_create when the user wants a separate specialist. Save lessons with bot_notebook (bot_get first, then send the full updated notebook).",

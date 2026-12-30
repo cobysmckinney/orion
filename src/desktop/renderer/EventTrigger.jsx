@@ -121,7 +121,7 @@ export function EventTrigger({ api, owner, onSave, onCancel, scheduler }) {
   const { values } = form;
   const { source, action, allowChanges, condition, minutes, sender, subject, suffix, prompt } = values;
   const botId = owner.id === MAIN_BOT ? null : owner.id;
-  const tasks = owner.tasks.filter(task => !task.event && !task.watch?.closed && !task.completedOneOff);
+  const tasks = owner.tasks.filter(task => !task.event && !task.watch?.closed && !task.completedOneOff && !task.ended);
   const taskId = source === 'task' && tasks.some(task => task.id === values.taskId) ? values.taskId : null;
   // A slow mailbox response must not become the next source's choice.
   const key = [owner.id, source, taskId].join('/');

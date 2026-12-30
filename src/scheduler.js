@@ -14,8 +14,8 @@ import { randomUUID } from "node:crypto";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { hasTaskThread, ownerOf } from "./bot-tasks.js";
 import { mayStartMission, missionArgument, parseMissionArgument, prepareAutomaticWork } from "./automatic-work.js";
-import { readJobs, intactJobs, updateJobs, findJob, removeJob, removeJobAsync, isBotJob, isRunNow, jobRunMode, jobWorkspaceMissing } from "./schedule.js";
-import { slotAfterStart } from "./schedule-spec.js";
+import { readJobs, intactJobs, updateJobs, findJob, removeJob, removeJobAsync, isBotJob, isRunNow, jobRunMode, jobWorkspaceMissing, endIfPast } from "./schedule.js";
+import { slotAfterStart, eligibleStart } from "./schedule-spec.js";
 import { writeRunRecord, recordedResultSince, removeRunRecords } from "./run-records.js";
 import { reportExcerpt } from "./run-report-text.js";
 import { isSuccess, isCompleted } from "./outcomes.js";
@@ -268,18 +268,24 @@ function unreadableSchedule(entry, error) {
 
 function jobDue(job, jobs, signals, now) {
   if (!job.enabled || !job.next_run_at || job.last_status === "running") return false;
-  return isEventTask(job) ? eventReady(job, jobs, signals, now) : Date.parse(job.next_run_at) <= now;
+  if (isEventTask(job)) return eventReady(job, jobs, signals, now);
+  const slot = Date.parse(job.next_run_at);
+  return slot <= now && (isRunNow(job) || eligibleStart(job.last_day, slot, now));
 }
 
 // Only these checks can overlap a task. In particular, a matching event
 // action can start a model, and a direct health job can take many minutes.
 const alertOnly = job => isReplyWatch(job) || (isEventTask(job) && job.event?.action === "notify");
 
-function markStarted(job, now, signals, automatic, policy) {
+function markStarted(job, signals, automatic, policy) {
   let claimed = null;
   let unreadable = false;
   updateJobs((jobs) => jobs.map((entry) => {
     if (entry.id !== job.id) return entry;
+    // A provider check, another job or even waiting for this file lock
+    // can cross midnight. Sample the actual start under the lock.
+    const now = Date.now();
+    entry = endIfPast(entry, now);
     if (automatic) {
       // Never consume a queued Run now or change a timed mission, even
       // if the user edited this slot while the model was deciding.
@@ -301,14 +307,15 @@ function markStarted(job, now, signals, automatic, policy) {
     catch (error) { unreadable = true; return unreadableSchedule(entry, error); }
     // The user may have edited this very slot while an earlier job ran
     // or the network check was pending. Use the entry we claimed.
-    claimed = entry;
+    claimed = { job: entry, started: now };
     // A bot with no further slot stays active and waits to be run again.
     const enabled = !pauseAfterRun && Boolean(next || isBotJob(entry));
     const paused = pauseAfterRun && stoppedFor !== "completed";
     const started = new Date(now).toISOString();
-    return { ...withoutChild(rest), last_run_at: started, last_status: "running",
+    const reason = stoppedFor === "ended" ? "ended" : paused ? "paused" : "completed";
+    return endIfPast({ ...withoutChild(rest), last_run_at: started, last_status: "running",
       ...(isEventTask(entry) && { event_check: { started, last: entry.last_run_at, status: entry.last_status } }),
-      next_run_at: next, enabled, ...(!enabled && !isBotJob(entry) && { disabled_reason: paused ? "paused" : "completed" }) };
+      next_run_at: next, enabled, ...(!enabled && !isBotJob(entry) && { disabled_reason: reason }) }, now);
   }));
   if (unreadable) recordDiagnostic("scheduled_job_schedule_unreadable", { job: job.id, phase: "scheduler" });
   return claimed;
@@ -560,10 +567,10 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
   }
 
   async function runDue(candidate, automatic, run) {
-    const started = Date.now();
+    const claimed = markStarted(candidate, signals, automatic, policy);
+    if (!claimed) return;
+    const { job, started } = claimed;
     const began = new Date(started).toISOString();
-    const job = markStarted(candidate, started, signals, automatic, policy);
-    if (!job) return;
     signals.checking(job.id);
     const timing = automatic ? { automatic: true } : startDelay(job, started);
     recordDiagnostic("scheduled_job_started", { job: job.id, duration_ms: timing.delayMs });

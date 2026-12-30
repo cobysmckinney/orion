@@ -4,8 +4,8 @@
 // logic, kept out of JSX so it can be tested in Node. Nothing here runs a
 // task, calls a model or writes anything: the times come from
 // src/schedule-preview.js and the rest from views the page already has.
-import { upcomingRuns, NETWORK_WAIT_MINUTES } from '../../schedule-preview.js';
-import { localScheduleSlot, parseSchedule, sameSchedule, scheduleSlot } from '../../schedule-spec.js';
+import { previewSlot, NETWORK_WAIT_MINUTES } from '../../schedule-preview.js';
+import { sameSchedule } from '../../schedule-spec.js';
 import { UNATTENDED_MODE_NOTES } from '../../approval-wording.js';
 import { MAIN_BOT } from './bot-appearance.js';
 
@@ -37,40 +37,22 @@ function queuedTime(item) {
 function queuedPreview(at, item, now, stopAfter = item.pauseAfterRun) {
   return { at, iso: new Date(at).toISOString(), text: `Run now queued · ${runTimeText(at, now)}`,
     note: !stopAfter ? 'Runs with the saved changes as soon as the scheduler is ready.'
-      : item.completedOneOff ? 'Runs once more. No further runs are scheduled.' : 'Runs once with the saved changes, then stays paused.' };
-}
-
-// The editor sends the schedule even for a name change. A queued Run now
-// survives a real change too. A paused interval previews immediate resume.
-function previewSlot(spec, item, now) {
-  const schedule = parseSchedule(spec);
-  const same = item && sameSchedule(spec, item.schedule);
-  const reactivating = item?.completedOneOff && !same;
-  const paused = item?.enabled === false && !reactivating;
-  const scheduled = scheduleSlot(schedule, now, item?.lastRunAt, paused);
-  if (!same && scheduled === null) throw new Error('Choose a date and time in the future.');
-  const kept = Date.parse(item?.nextRunAt ?? '');
-  const manual = queuedTime(item) !== null;
-  // The editor may still have the previous zone's snapshot.
-  const first = manual ? kept : same && !paused && Number.isFinite(kept)
-    ? localScheduleSlot(schedule, kept, item) : scheduled;
-  return { first, manual, schedule, stopAfter: item?.pauseAfterRun && !reactivating };
+      : item.completedOneOff || item.ended ? 'Runs once more. No further runs are scheduled.' : 'Runs once with the saved changes, then stays paused.' };
 }
 
 // The next times as the editor lists them: [{ at, iso, text, note }], or
 // { error } for a schedule that cannot run. An edit that keeps its schedule
 // keeps the task's slot. item: the task being edited (its view), or null.
-export function previewTimes(spec, item = null, now = Date.now()) {
+export function previewTimes(spec, item = null, now = Date.now(), lastDay = item?.lastDay ?? null) {
   if (!spec) {
     // Switching a bot mission to On demand keeps an already queued run.
     const at = queuedTime(item);
     return { runs: at === null ? [] : [queuedPreview(at, item, now)] };
   }
   try {
-    const { first, manual, schedule, stopAfter } = previewSlot(spec, item, now);
-    const runs = upcomingRuns(schedule, { now, first, manual, count: manual && stopAfter ? 1 : undefined });
-    if (!runs.length) return { error: 'Choose a date and time in the future.' };
-    return { runs: runs.map(({ at, clock }, index) => {
+    const { manual, stopAfter, runs, review, zone, ended, restarting, schedule } = previewSlot(spec, item, now, lastDay);
+    if (!runs.length && !ended) return { error: lastDay ? 'No automatic runs remain. Choose a later Last day.' : 'Choose a date and time in the future.' };
+    return { ...(review && { review, zone, lastDay, ended, restarting, once: schedule.kind === 'once' }), runs: runs.map(({ at, clock }, index) => {
       if (manual && index === 0) return queuedPreview(at, item, now, stopAfter);
       const iso = new Date(at).toISOString();
       const text = runTimeText(at, now);
@@ -82,7 +64,9 @@ export function previewTimes(spec, item = null, now = Date.now()) {
 }
 
 // Why the listed times may not happen as shown, or ''.
-export function previewStateText({ item, scheduler, spec } = {}) {
+export function previewStateText({ item, scheduler, spec, times } = {}) {
+  if (times?.ended) return 'Ended. Change Last day and review the new times to start again. Run now still works once.';
+  if (times?.restarting) return 'Saving turns this ended task back on. Missed runs from the old schedule stay skipped.';
   if (item?.runsDisabled || scheduler?.runsDisabled) return 'Your administrator has paused scheduled runs. These are the times it would run.';
   if (scheduler && scheduler.enabled === false) return 'Scheduled tasks are turned off in Settings. These are the times it would run.';
   if (item?.completedOneOff && spec && !sameSchedule(spec, item.schedule)) return 'Saving a new schedule turns this completed task back on.';
@@ -130,23 +114,24 @@ function approvalFact(mode, direct) {
 
 // background: the sign-in status from main (`background`). The scheduler
 // runs a time it missed once, not once per missed time (markStarted).
-function missedFact(scheduler, background, direct) {
+function missedFact(scheduler, background, direct, lastDay) {
   const once = 'A time missed while the computer was off or asleep runs once when it can, not once for each missed time.';
   const host = background?.enabled && !background.switchedOffElsewhere
     ? 'Runs while Gizmo is closed, too: the background scheduler starts when you sign in.'
     : 'Runs only while Gizmo is open. A time missed while it was closed runs once when Gizmo opens.';
   const network = direct ? '' : ` If the model provider can’t be reached, a run waits up to ${NETWORK_WAIT_MINUTES} minutes for the network, then runs and reports what failed.`;
   const tone = scheduler?.blocked && !scheduler.runsDisabled ? 'warning' : undefined;
+  if (lastDay) return { tone, text: 'Missed runs catch up once, only through Last day. A network wait cannot delay a start past that date. A run already in progress can finish.' };
   return { tone, text: `${host} ${once}${network}` };
 }
 
 // The facts under the times: [{ id, label, text, tone? }]. owner: the bot
 // the task belongs to (its view); item: the task being edited, or null;
 // approvalMode: the editor's; microsoft: as accountText takes it.
-export function previewFacts({ owner = null, item = null, approvalMode = 'auto', scheduler = null, background = null, microsoft = null, direct = false } = {}) {
+export function previewFacts({ owner = null, item = null, approvalMode = 'auto', scheduler = null, background = null, microsoft = null, direct = false, lastDay = null } = {}) {
   const folder = text(item?.workspace) || text(owner?.workspace);
   const browser = browserFact(owner, scheduler, direct);
-  const missed = missedFact(scheduler, background, direct);
+  const missed = missedFact(scheduler, background, direct, lastDay);
   return [
     { id: 'account', label: 'Account', text: accountText(microsoft, direct) },
     { id: 'folder', label: 'Working folder', text: folder || 'Gizmo’s workspace' },

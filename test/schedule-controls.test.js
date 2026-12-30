@@ -10,6 +10,7 @@ const { ReplyWatch, WatchDetails } = await import('../src/desktop/renderer/Outlo
 const { TaskEditor } = await import('../src/desktop/renderer/BotEditor.jsx');
 const { EventDetails } = await import('../src/desktop/renderer/EventTrigger.jsx');
 const { SettingsPanel } = await import('../src/desktop/renderer/SettingsPanel.jsx');
+const { ScheduleRow } = await import('../src/desktop/renderer/ScheduleRow.jsx');
 const { ScheduleHistory } = await import('../src/desktop/renderer/ScheduleHistory.jsx');
 const { ScheduleFooter, ScheduleFileNotice } = await import('../src/desktop/renderer/ScheduleParts.jsx');
 const owner = { id: 'main', name: 'Gizmo' };
@@ -74,7 +75,25 @@ test('a recurring task editor offers all four notification choices and a separat
   assert.match(editor, /<option value="digest" selected="">Daily digest/);
   assert.match(editor, /first run of a new local day/);
   assert.doesNotMatch(editor, /first run after 24 hours/);
+  assert.match(editor, /type="date"[^>]*aria-label="Last day"/);
   assert.match(markup(ScheduleHistory, { job }), /<summary>Task history<\/summary>/);
+});
+
+test('an ended task offers its history, Edit and one Run now instead of a Resume switch', () => {
+  const job = { id: 'abc12345', name: 'Delivery', prompt: 'Check.', enabled: false,
+    schedule: '0 9 * * 1-5', lastDay: '2027-03-12', ended: true, nextRunAt: null };
+  const entry = { type: 'job', item: job };
+  const editor = markup(TaskEditor, { entry, owner, host });
+  assert.match(editor, /type="date"[^>]*value="2027-03-12"/);
+  assert.match(editor, /Ended\. Change Last day/);
+  assert.doesNotMatch(editor, /Next [123] times|Make this task a bot/);
+  const row = markup(ScheduleRow, { entry, onEdit() {} });
+  assert.match(row, />Ended</);
+  assert.match(row, /aria-label="Run now · Delivery"/);
+  assert.match(row, /aria-label="Edit Delivery"/);
+  assert.doesNotMatch(row, /Resume schedule|Schedule for Delivery/);
+  const once = { ...entry, item: { ...job, schedule: 'at 2027-03-12 09:00', lastDay: undefined, ended: false } };
+  assert.doesNotMatch(markup(TaskEditor, { entry: once, owner, host }), /aria-label="Last day"/);
 });
 
 test('the brief chooses the Gmail tab but cannot start a watch before a validated choice arrives', () => {

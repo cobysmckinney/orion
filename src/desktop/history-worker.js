@@ -219,8 +219,9 @@ async function jobMatch({ job, type, stem, at }, owner, words) {
   const title = [plain(job.name), subject].filter(Boolean).join(' · ').slice(0, 200);
   const row = { type, jobId: job.id, title, at };
   if (type === 'task') {
-    return match({ ...row, status: job.last_status === 'running' ? 'Running' : oneOffRan(job) ? 'Done' : job.enabled ? 'Scheduled' : 'Paused' }, words,
-      [job.prompt, job.schedule].filter(Boolean).join(' · '));
+    const status = job.last_status === 'running' ? 'Running' : oneOffRan(job) ? 'Done'
+      : job.enabled ? 'Scheduled' : job.disabled_reason === 'ended' ? 'Ended' : 'Paused';
+    return match({ ...row, status }, words, [job.prompt, job.schedule, job.last_day].filter(Boolean).join(' · '));
   }
   const run = await readRunAsync(job.id, stem);
   if (!run) throw new Error('Report unavailable.');

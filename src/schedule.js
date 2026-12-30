@@ -8,6 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { isExistingDirectory, workspaceDirectory } from "./workspace.js";
 import { botComputer, checkBotFolder, isManagedFolder, withComputer } from "./bot-computer.js";
+import { botKnowledge } from "./bot-knowledge.js";
 import { SCHEDULE_PATH } from "./constants.js";
 import { readTunables } from "./config.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
@@ -23,7 +24,8 @@ import { oneLine } from "./plain-text.js";
 import { JOB_APPROVAL_MODES, UNATTENDED_MODE_NOTES, modeName } from "./approval-wording.js";
 import { toolDefinition, param } from "./features/tool-definition.js";
 import { MAX_PROMPT_CHARS, MAX_NAME_CHARS, ONE_TIME, parseSchedule, nextRunAfter, sameSchedule, scheduleSlot,
-  cronWallTime, localScheduleSlot } from "./schedule-spec.js";
+  cronWallTime, localScheduleSlot, checkLastDay, eligibleStart } from "./schedule-spec.js";
+import { previewSlot } from "./schedule-preview.js";
 export { parseSchedule, nextRunAfter, sameSchedule };
 
 const MAX_JOBS = 100;
@@ -41,7 +43,8 @@ const scheduleRefs = Symbol("schedule refs");
 const validRef = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 const WATCH_LISTS = [...WATCH_KINDS, "event"];
 const isWatch = job => isReplyWatch(job) || isEventTask(job);
-const supplemental = job => isWatch(job) || isBriefFollowUp(job);
+const bounded = job => job?.last_day !== undefined;
+const supplemental = job => isWatch(job) || isBriefFollowUp(job) || bounded(job);
 
 function profileWithoutRef(job, refs) {
   if (!job || typeof job !== "object" || !("schedule_ref" in job)) return job;
@@ -50,7 +53,7 @@ function profileWithoutRef(job, refs) {
   return profile;
 }
 
-function reconcileSchedule(current, previous) {
+function recoverSiblings(current, previous) {
   // The older writer never produced any of the new sibling lists.
   if (Object.keys(current).length !== 1 || !current.jobs.every(identifiedJob) || current.jobs.some(supplemental)) return;
   const refs = current[scheduleRefs];
@@ -72,19 +75,49 @@ function reconcileSchedule(current, previous) {
   // reinstate a queued run or restore prior authority to check an account.
   const jobs = [...current.jobs];
   let missing = !lost.length;
+  // With only standalone bounded tasks there was nowhere to put a
+  // schedule_ref. Preserve those records after a legacy { jobs: [] }
+  // rewrite, never their permission to run or a pending manual request.
+  const standalone = !jobs.length && before?.jobs.every(task => bounded(task) && !task.ownerBotId);
   for (const task of lost) {
-    if (!matches.size || (task.ownerBotId && !matches.has(task.ownerBotId)) ||
+    if ((!matches.size && !standalone) || (task.ownerBotId && !matches.has(task.ownerBotId)) ||
         jobs.some(item => item.id === task.id) || task.child_pid || task.last_status === "running") {
       missing = true;
       continue;
     }
     const { run_now_at, waiting_for_network, pause_after_run, ...entry } = task;
-    const done = isReplyWatch(task) ? task[task.kind].closed : task.disabled_reason === "completed";
+    const done = isReplyWatch(task) ? task[task.kind].closed : task.disabled_reason === "completed" || task.disabled_reason === "ended";
     jobs.push({ ...entry, enabled: false, next_run_at: null,
       ...(!done && { disabled_reason: "paused", recovered_paused: true }),
       ...(isWatch(task) && { watch_revision: randomUUID() }) });
   }
   return { jobs, ...(missing && { schedule_interrupted: randomUUID() }) };
+}
+
+// Ending never removes a task or interrupts its current run. Latch the
+// decision even if the computer later moves back across the date line.
+export function endIfPast(job, now) {
+  if (!bounded(job)) return job;
+  const manual = job.enabled && isRunNow(job);
+  const slot = job.enabled && !manual ? Date.parse(job.next_run_at) : now;
+  if (job.disabled_reason !== "ended" && eligibleStart(job.last_day, slot, now)) return job;
+  if (job.disabled_reason === "ended" && !job.waiting_for_network &&
+      (manual ? job.pause_after_run : !job.enabled && !job.next_run_at)) return job;
+  const { waiting_for_network, run_now_at, pause_after_run, recovered_paused, ...rest } = job;
+  return { ...rest, enabled: manual, disabled_reason: "ended", next_run_at: manual ? run_now_at : null,
+    ...(manual && { run_now_at, pause_after_run: true }) };
+}
+
+function reconcileSchedule(current, previous) {
+  const recovered = recoverSiblings(current, previous);
+  const schedule = recovered ?? current;
+  if (!schedule.jobs.some(bounded)) return recovered;
+  const now = Date.now();
+  const jobs = schedule.jobs.map(job => endIfPast(job, now));
+  if (sameJobs(schedule.jobs, jobs)) return recovered;
+  // The store rechecks both copies before persisting a repair on a read.
+  if (!recovered) previous();
+  return { ...schedule, jobs };
 }
 
 function parseScheduleFile(text) {
@@ -95,15 +128,32 @@ function parseScheduleFile(text) {
   // next ordinary store update persists the scope without a migration write.
   const refs = new Map();
   const jobs = scheduledEntries(profiles.map(job => profileWithoutRef(job, refs))).map(withBriefScope);
+  if (jobs.some(bounded)) throw new Error("A task with a last day must be stored separately.");
   // Earlier readers ignore the sibling lists. They must never interpret
   // a watch as an agent task or run a follow-up without its read-only guard.
   const ids = new Set(jobs.map(job => job?.id));
+  const limited = rest.boundedTasks;
+  delete rest.boundedTasks;
+  if (limited !== undefined) {
+    if (!Array.isArray(limited)) throw new Error("Invalid tasks with a last day.");
+    for (const task of limited) {
+      if (!isBotId(task?.id) || ids.has(task.id) || !recurringTask(task) || isBriefFollowUp(task) ||
+          typeof task.prompt !== "string" || (task.ownerBotId !== undefined && !isBotId(task.ownerBotId))) {
+        throw new Error("Invalid task with a last day.");
+      }
+      checkLastDay(task.last_day, parseSchedule(task.schedule));
+      ids.add(task.id);
+      const owner = task.ownerBotId && jobs.find(job => isBotJob(job) && job.id === task.ownerBotId);
+      if (task.ownerBotId && !owner) continue;
+      jobs.push(withBriefScope(owner ? { ...task, workspace: owner.workspace } : task));
+    }
+  }
   const followUps = rest.briefFollowUps;
   delete rest.briefFollowUps;
   if (followUps !== undefined) {
     if (!Array.isArray(followUps)) throw new Error("Invalid brief follow-ups.");
     for (const task of followUps) {
-      if (!isBotId(task?.id) || ids.has(task.id) || task.kind !== undefined || !isBriefFollowUp(task) ||
+      if (!isBotId(task?.id) || ids.has(task.id) || task.kind !== undefined || !isBriefFollowUp(task) || bounded(task) ||
           typeof task.prompt !== "string" || typeof task.schedule !== "string" ||
           (task.ownerBotId !== undefined && !isBotId(task.ownerBotId))) throw new Error("Invalid brief follow-up.");
       ids.add(task.id);
@@ -118,7 +168,7 @@ function parseScheduleFile(text) {
     delete rest[key];
     if (!Array.isArray(watches)) throw new Error("Invalid watches.");
     for (const watch of watches) {
-      if (!isBotId(watch?.id) || ids.has(watch.id) || watch.kind !== kind || !watch[kind] ||
+      if (!isBotId(watch?.id) || ids.has(watch.id) || watch.kind !== kind || !watch[kind] || bounded(watch) ||
           typeof watch[kind] !== "object" || Array.isArray(watch[kind]) ||
           (watch.ownerBotId != null && !isBotId(watch.ownerBotId))) throw new Error("Invalid watch.");
       ids.add(watch.id);
@@ -133,6 +183,8 @@ function parseScheduleFile(text) {
 function formatSchedule(data) {
   const ordinary = data.jobs.filter(job => !supplemental(job));
   const stored = { ...data, jobs: storedProfiles(ordinary.map(storedJobTime)) };
+  const limited = data.jobs.filter(bounded);
+  if (limited.length) stored.boundedTasks = limited.map(storedJobTime);
   const followUps = data.jobs.filter(isBriefFollowUp);
   if (followUps.length) stored.briefFollowUps = followUps.map(storedJobTime);
   for (const kind of WATCH_LISTS) {
@@ -216,7 +268,7 @@ export function detachScheduleProcesses(data) {
     detach(job);
     if (isBotJob(job) && Array.isArray(job.bot_tasks)) job.bot_tasks.forEach(detach);
   }
-  for (const list of ["briefFollowUps", ...WATCH_LISTS.map(kind => kind + "Watches")]) {
+  for (const list of ["boundedTasks", "briefFollowUps", ...WATCH_LISTS.map(kind => kind + "Watches")]) {
     if (Array.isArray(data?.[list])) data[list].forEach(detach);
   }
   return changed;
@@ -373,12 +425,29 @@ export const jobModeFromChat = (chatMode) => (chatMode === "auto" ? "auto" : "as
 // shows: its name, when it runs, the mode its runs will work in (the chat's,
 // jobModeFromChat) and its instruction. The user's view only; the model
 // never reads it. A definition's approvalDetail (src/agent/tool-dispatch.js).
-export function newJobApproval({ name, schedule, instruction, specialty }, context = {}) {
-  const mode = jobModeFromChat(context.approvalMode?.());
+export function newJobApproval({ name, schedule, instruction, specialty, timing = [], mode }, context = {}) {
+  mode ??= jobModeFromChat(context.approvalMode?.());
   const when = typeof schedule === "string" && schedule.trim() ? oneLine(schedule, 120) : "only when it is run";
   return { approval_text: [`Name: ${oneLine(String(name ?? ""), MAX_NAME_CHARS)}`,
-    ...(specialty ? [`Specialty shared with all bots: ${specialty}`] : []), `When: ${when}`,
+    ...(specialty ? [`Specialty shared with all bots: ${specialty}`] : []), `When: ${when}`, ...timing,
     `Unattended runs: ${modeName(mode)}. ${UNATTENDED_MODE_NOTES[mode]}`, "", String(instruction ?? "").slice(0, MAX_PROMPT_CHARS)].join("\n") };
+}
+
+// The timing facts used in both the task editor and a chat review.
+export function taskTiming(job, now, suspended) {
+  return { enabled: job.enabled, nextRunAt: suspended ? null : job.next_run_at, lastRunAt: job.last_run_at,
+    ...(bounded(job) && { lastDay: job.last_day, ended: job.disabled_reason === "ended" }),
+    ...(!suspended && isRunNow(job) && { runNow: true, pauseAfterRun: Boolean(job.pause_after_run) }),
+    ...(oneOffRan(job, now) && { completedOneOff: true }) };
+}
+
+function taskPreview(schedule, job, lastDay, now, review) {
+  if (job && (job.kind !== undefined || isBriefFollowUp(job))) throw new Error("Last day is for repeating tasks only.");
+  const item = job ? { ...taskTiming(job, now, machinePolicy().disableScheduledRuns),
+    id: job.id, schedule: job.schedule, createdAt: job.created_at } : null;
+  const plan = previewSlot(schedule, item, now, lastDay);
+  if (review !== undefined && review !== plan.review) throw new Error("The schedule changed. Review a fresh preview before saving.");
+  return plan;
 }
 
 // kind "bot" jobs are persistent task bots (src/bots.js): `prompt` is the
@@ -409,6 +478,10 @@ function createJob(fields, now = Date.now()) {
   const brief = scoped && !followUp ? briefFields(fields.briefSource) : null;
   const mode = approvalMode === undefined ? undefined : checkJobApprovalMode(approvalMode);
   const parsed = kind === "bot" && isOnDemand(schedule) ? null : parseSchedule(schedule);
+  if (fields.lastDay !== undefined) {
+    if (kind || followUp) throw new Error("Last day is for repeating tasks only.");
+    checkLastDay(fields.lastDay, parsed);
+  }
   if (fields.notificationMode !== undefined && (kind !== undefined || parsed.kind === "once")) {
     throw new Error("Notification choices apply to recurring tasks.");
   }
@@ -421,7 +494,8 @@ function createJob(fields, now = Date.now()) {
     ...(brief && { scope: brief.scope, briefSource: brief.briefSource }),
     ...(followUp && { scope: fields.scope }),
     ...(fields.notificationMode !== undefined && { notification_mode: checkNotificationMode(fields.notificationMode) }),
-    schedule: parsed ? parsed.spec : null, prompt: instruction, workspace, ...(mode ? { approval_mode: mode } : {}),
+    schedule: parsed ? parsed.spec : null, ...(fields.lastDay && { last_day: fields.lastDay }),
+    prompt: instruction, workspace, ...(mode ? { approval_mode: mode } : {}),
     // Desktop control is gone (27.1); the field stays false so 6.4 reads the job as it wrote them.
     allow_computer: false, enabled: true, created_at: new Date(now).toISOString(),
     next_run_at: next ? new Date(isReplyWatch(fields) ? Math.min(next, options.deadline) : next).toISOString() : null,
@@ -454,9 +528,14 @@ function addJobPlan(fields, check) {
   const first = isBotJob(job) && fields.firstTask;
   const task = first ? createJob({ name: first.name, schedule: first.schedule, prompt: first.prompt,
     approvalMode: first.approvalMode, scope: first.scope, briefSource: first.briefSource, notificationMode: first.notificationMode,
-    workspace: job.workspace }) : null;
+    lastDay: first.lastDay, workspace: job.workspace }) : null;
   return {
     change: (jobs) => {
+      const limited = task ?? job;
+      if (bounded(limited)) {
+        const plan = taskPreview(limited.schedule, null, limited.last_day, Date.now(), (first || fields).timingReview);
+        limited.next_run_at = new Date(plan.first).toISOString();
+      }
       check?.(jobs);
       if (jobs.length + (task ? 2 : 1) > MAX_JOBS) throw new Error(`At most ${MAX_JOBS} scheduled tasks.`);
       if (job.id === task?.id || jobs.some(item => item.id === job.id || item.id === task?.id)) throw new Error("Could not assign a unique task id. Try again.");
@@ -546,28 +625,35 @@ export function oneOffRan(job, now = Date.now()) {
 }
 
 // Changes a scheduled task in place: its id, run count and run history stay.
-// changes: { name?, schedule?, prompt?, approvalMode? }, checked as on
+// changes: { name?, schedule?, lastDay?, prompt?, approvalMode? }, checked as on
 // creation; approvalMode comes from the Bots page only, never from a tool. A
 // direct job kind takes only name and schedule (what it runs is its
 // options). Only a real schedule change moves the next run, so renaming a
 // task does not push it out and a queued Run now survives; the same schedule
 // spelled another way is not a change, and stays as it was written
 // (sameSchedule). Bots are changed through updateBot (src/bots.js).
-export function updateJob(id, changes = {}, path = SCHEDULE_PATH, now = Date.now()) {
+export function updateJob(id, changes = {}, path = SCHEDULE_PATH, now) {
   return writeJobs(updateJobPlan(id, changes, now), path);
 }
 
-export async function updateJobAsync(id, changes = {}, path = SCHEDULE_PATH, now = Date.now()) {
+export async function updateJobAsync(id, changes = {}, path = SCHEDULE_PATH, now) {
   return writeJobsAsync(updateJobPlan(id, changes, now), path);
 }
 
-function updateJobPlan(id, changes, now) {
+function updateJobPlan(id, changes, at) {
   const found = { job: null };
   const change = (jobs) => jobs.map((job) => {
     if (job.id !== id) return job;
     if (isBotJob(job)) throw new Error(`${id} is a bot; change it with bot_update.`);
     if (isEventTask(job)) throw new Error("Create a new trigger to change the event or response.");
     if (isReplyWatch(job)) throw new Error("Create a new watch to change the thread, timing or alert.");
+    // The task that will run must still be the one the user approved,
+    // even if another writer got the schedule lock first.
+    if (changes.reviewedJob && ["id", "created_at", "ownerBotId", "workspace", "name", "prompt", "schedule",
+      "scope", "briefSource", "approval_mode"].some(key => changes.reviewedJob[key] !== job[key])) {
+      throw new Error("The task changed. Review a fresh preview before saving.");
+    }
+    const now = at ?? Date.now();
     const next = { ...job };
     if (changes.name !== undefined) next.name = checkJobName(changes.name);
     if (changes.prompt !== undefined && !isDirectKind(job.kind)) next.prompt = checkJobPrompt(changes.prompt);
@@ -575,22 +661,31 @@ function updateJobPlan(id, changes, now) {
       next.briefSource = briefFields(changes.briefSource).briefSource;
     }
     if (changes.approvalMode !== undefined && !isDirectKind(job.kind)) next.approval_mode = checkJobApprovalMode(changes.approvalMode);
-    if (changes.schedule !== undefined) {
-      const parsed = parseSchedule(changes.schedule);
-      if (!sameSchedule(parsed.spec, job.schedule)) {
-        const slot = scheduleSlot(parsed, now, job.last_run_at);
+    if (changes.schedule !== undefined || changes.lastDay !== undefined) {
+      const parsed = parseSchedule(changes.schedule === undefined ? job.schedule : changes.schedule);
+      const lastDay = changes.lastDay === undefined ? job.last_day : changes.lastDay;
+      const plan = bounded(job) || changes.lastDay !== undefined
+        ? taskPreview(parsed.spec, job, lastDay, now, changes.timingReview) : null;
+      if (plan?.restarting && !changes.timingReview) throw new Error("Review a fresh schedule preview before restarting this task.");
+      if (lastDay === null) delete next.last_day;
+      else if (lastDay !== undefined) next.last_day = lastDay;
+      if (!sameSchedule(parsed.spec, job.schedule) || plan?.restarting) {
+        const slot = plan?.first ?? scheduleSlot(parsed, now, job.last_run_at);
         if (!slot) throw new Error("That schedule never runs in the future.");
         next.schedule = parsed.spec;
         // A one-off that has had its run was turned off by the scheduler, not
         // paused by the user: a new schedule puts it back on (#675).
-        if (oneOffRan(job, now)) {
+        if (oneOffRan(job, now) || plan?.restarting) {
           next.enabled = true;
           delete next.disabled_reason;
           delete next.pause_after_run;
         }
         // A queued run (Run now) is kept; otherwise the next run follows the
         // new schedule. A paused task stays paused.
-        if (!isRunNow(job)) next.next_run_at = next.enabled ? new Date(slot).toISOString() : null;
+        if (!isRunNow(job)) {
+          next.next_run_at = next.enabled ? new Date(slot).toISOString() : null;
+          delete next.waiting_for_network;
+        }
       }
     }
     if (changes.notificationMode !== undefined) {
@@ -633,6 +728,7 @@ function convertJobPlan(id, maxBots) {
       if (job.id !== id) return job;
       if (isBotJob(job)) throw new Error(`${job.name} is already a bot.`);
       if (job.ownerBotId) throw new Error("This task already belongs to a bot.");
+      if (bounded(job)) throw new Error("Remove Last day before turning this task into a bot.");
       if (isEventTask(job)) throw new Error("An event trigger cannot become a bot.");
       if (job.kind !== undefined) throw new Error("Only a task Gizmo carries out with a model can become a bot; this one runs checks directly.");
       if (job.last_status === "running") throw new Error(`${job.name} is running; make it a bot once the run has finished.`);
@@ -680,6 +776,11 @@ function enabledPlan(id, enabled, now) {
   const found = { job: null };
   const change = (jobs) => jobs.map((job) => {
     if (job.id !== id) return job;
+    if (job.disabled_reason === "ended") {
+      if (enabled) throw new Error("This schedule has ended. Edit Last day and review the new times to start it again.");
+      found.job = endIfPast({ ...job, enabled: false }, now);
+      return found.job;
+    }
     const { pause_after_run: _queuedRun, disabled_reason: _reason, recovered_paused: _recovered, ...rest } = job;
     // A second Resume must not postpone a due slot or cancel Run now.
     // If this was a single run of a paused task, leave it on afterwards.
@@ -689,9 +790,13 @@ function enabledPlan(id, enabled, now) {
     }
     if (enabled && isEventTask(job)) throw new Error("Resume the trigger from Tasks to check its source first.");
     const next = enabled ? resumeSlot(job, now) : null;
-    found.job = { ...rest, enabled, next_run_at: next ? new Date(next).toISOString() : null,
+    // The new slot must not inherit a manual exemption or network wait
+    // from a run the user canceled, even if the clock repeats its instant.
+    delete rest.run_now_at;
+    delete rest.waiting_for_network;
+    found.job = endIfPast({ ...rest, enabled, next_run_at: next ? new Date(next).toISOString() : null,
       ...(isWatch(job) && { watch_revision: randomUUID() }),
-      ...(!enabled && !isBotJob(job) && { disabled_reason: "paused" }) };
+      ...(!enabled && !isBotJob(job) && { disabled_reason: "paused" }) }, now);
     return found.job;
   });
   return { change, result: foundJob(found, id) };
@@ -733,7 +838,7 @@ function queueRunPlan(id, now) {
     const slot = new Date(now).toISOString();
     found.job = { ...job, enabled: true, next_run_at: slot, run_now_at: slot, ...(job.enabled ? {} : { pause_after_run: true }) };
     delete found.job.recovered_paused;
-    if (!job.enabled && !isBotJob(job)) found.job.disabled_reason = oneOffRan(job, now) ? "completed" : "paused";
+    if (!job.enabled && !isBotJob(job) && job.disabled_reason !== "ended") found.job.disabled_reason = oneOffRan(job, now) ? "completed" : "paused";
     return found.job;
   });
   return { change, result: foundJob(found, id) };
@@ -753,20 +858,81 @@ export function isWaitingForNetwork(job) {
 export function describeJob(job) {
   const next = job.enabled && isWaitingForNetwork(job) ? "waiting for the network"
     : job.enabled && job.next_run_at ? new Date(job.next_run_at).toLocaleString() : job.enabled ? "not scheduled"
-    : oneOffRan(job) || (isReplyWatch(job) && job[job.kind]?.closed) ? "none" : "paused";
+    : job.disabled_reason === "ended" ? "Ended" : oneOffRan(job) || (isReplyWatch(job) && job[job.kind]?.closed) ? "none" : "paused";
   const last = job.last_run_at ? `${new Date(job.last_run_at).toLocaleString()} (${job.last_status})` : "never";
-  const timing = isEventTask(job) ? `${eventLabel(job.event)} · checks ${job.schedule}` : job.schedule ?? "on demand";
+  const timing = isEventTask(job) ? `${eventLabel(job.event)} · checks ${job.schedule}`
+    : bounded(job) ? `${job.schedule} through ${job.last_day} (${Intl.DateTimeFormat().resolvedOptions().timeZone})` : job.schedule ?? "on demand";
   return `${job.id}  ${job.name}${isBotJob(job) ? " (bot)" : job.ownerBotId ? ` (bot ${job.ownerBotId})` : ""}\n  ${timing} · next: ${next} · last: ${last}\n  ${job.workspace}`;
+}
+
+// An explicit last day (including its removal) or a change of timing on
+// a bounded task always gets a fresh review, even in an automatic chat.
+const scheduleReviews = new WeakMap();
+
+function timingProposal(args, editing, owner) {
+  if (args.last_day === undefined && (!editing || args.schedule === undefined)) return null;
+  const job = editing ? findJob(args.id) : null;
+  if (editing && (!job || (owner && job.ownerBotId !== owner))) throw new Error("Choose a task from list_scheduled_tasks.");
+  if (args.last_day === undefined && !bounded(job)) return null;
+  const schedule = args.schedule === undefined ? job?.schedule : args.schedule;
+  const lastDay = args.last_day === "none" && bounded(job) ? null
+    : args.last_day === undefined ? job.last_day : checkLastDay(args.last_day, parseSchedule(schedule));
+  const plan = taskPreview(schedule, job, lastDay, Date.now());
+  return { job, plan, schedule, lastDay };
+}
+
+export function assessTaskTiming(args, editing) {
+  scheduleReviews.delete(args);
+  try {
+    if (!timingProposal(args, editing, botKnowledge().id)) return null;
+    return { policy: { reasons: ["Review the automatic start times and last day."] } };
+  } catch (error) { return { invalid: true, blocked: { error: error.message, not_executed: true } }; }
+}
+
+function reviewTaskTiming(args, context, editing) {
+  scheduleReviews.delete(args);
+  const owner = context.state?.botId ?? botKnowledge().id;
+  const proposal = timingProposal(args, editing, owner);
+  if (!proposal) return editing ? null : newJobApproval({ name: args.name, schedule: args.schedule, instruction: args.prompt }, context);
+  const { job, plan, schedule, lastDay } = proposal;
+  const mode = job ? jobRunMode(job) : jobModeFromChat(context.approvalMode?.());
+  const timing = [`Local time zone: ${plan.zone}`,
+    lastDay ? `Last day: ${lastDay}. No automatic starts after this local day, including missed runs.`
+      : plan.schedule.kind === "once" ? "Remove Last day and run once." : "Remove Last day. Automatic runs will have no end date.",
+    plan.restarting ? "This turns the ended schedule back on." : plan.ended ? "This schedule stays ended."
+      : plan.paused ? "Stays paused. Times assume you resume now." : "Next runs:",
+    ...plan.runs.map(({ at }, index) => (plan.manual && !index ? "Run now queued · " : at < Date.now() ? "Due since " : "") + new Date(at).toLocaleString())];
+  scheduleReviews.set(args, { owner, editing, mode, job, input: JSON.stringify(args), lastDay, timingReview: plan.review });
+  return newJobApproval({ name: args.name ?? job?.name, schedule, timing, mode, instruction: args.prompt ?? job?.prompt }, context);
+}
+
+function reviewedTiming(args, owner, job, mode) {
+  const reviewed = scheduleReviews.get(args);
+  scheduleReviews.delete(args);
+  if (!reviewed && args.last_day === undefined && !(bounded(job) && args.schedule !== undefined)) return {};
+  if (!reviewed || reviewed.owner !== (owner ?? null) || reviewed.editing !== Boolean(job) ||
+      reviewed.mode !== mode || reviewed.input !== JSON.stringify(args)) {
+    throw new Error("Review a fresh schedule preview in this bot’s chat first.");
+  }
+  return { lastDay: reviewed.lastDay, timingReview: reviewed.timingReview, reviewedJob: reviewed.job };
+}
+
+function timingResult(job) {
+  if (!bounded(job)) return {};
+  const plan = taskPreview(job.schedule, job, job.last_day, Date.now());
+  return { last_day: job.last_day, time_zone: plan.zone, ended: plan.ended,
+    next_runs: plan.paused ? [] : plan.runs.map(run => new Date(run.at).toISOString()) };
 }
 
 // context.approvalMode(): the creating chat's mode (the dispatch context);
 // the task runs in it (jobModeFromChat), never in a freer one.
 export function scheduleTaskTool(args = {}, context = {}) {
   try {
+    const approvalMode = jobModeFromChat(context.approvalMode?.());
     const job = addJob({ name: args.name, schedule: args.schedule, prompt: args.prompt, botId: context.state?.botId,
-      approvalMode: jobModeFromChat(context.approvalMode?.()) });
+      approvalMode, ...reviewedTiming(args, context.state?.botId, null, approvalMode) });
     return { action: "task_scheduled", id: job.id, name: job.name, schedule: job.schedule, next_run_at: job.next_run_at,
-      ...(job.ownerBotId ? { bot_id: job.ownerBotId } : {}),
+      ...timingResult(job), ...(job.ownerBotId ? { bot_id: job.ownerBotId } : {}),
       note: "Gizmo runs scheduled tasks while open. Check Settings, General for background startup options. Each run saves a report and sends a notification." };
   } catch (error) { return { error: error.message }; }
 }
@@ -776,8 +942,10 @@ export function updateScheduledTaskTool(args = {}, owner = null) {
     const job = findJob(args.id);
     if (!job || (owner && job.ownerBotId !== owner)) return { error: `No scheduled task with id ${args.id}. Use list_scheduled_tasks.` };
     if (isBotJob(job)) return { error: `${args.id} is a bot; change it with bot_update.` };
-    const updated = updateJob(args.id, { name: args.name, schedule: args.schedule, prompt: args.prompt });
-    return { action: "task_updated", id: updated.id, name: updated.name, schedule: updated.schedule, next_run_at: updated.enabled ? updated.next_run_at : null, enabled: updated.enabled };
+    const updated = updateJob(args.id, { name: args.name, schedule: args.schedule, prompt: args.prompt,
+      ...reviewedTiming(args, owner, job, jobRunMode(job)) });
+    return { action: "task_updated", id: updated.id, name: updated.name, schedule: updated.schedule,
+      next_run_at: updated.enabled ? updated.next_run_at : null, enabled: updated.enabled, ...timingResult(updated) };
   } catch (error) { return { error: error.message }; }
 }
 
@@ -805,7 +973,7 @@ export function listScheduledTasksTool(_args, { state } = {}) {
   const jobs = stored.filter(job => !isBotJob(job) && (!state?.botId || job.ownerBotId === state.botId)).map((job) => {
     const { id, name, schedule, prompt, enabled, next_run_at, last_run_at, last_status, workspace, kind } = job;
     return { id, name, ...(job.ownerBotId ? { bot_id: job.ownerBotId } : {}), ...(kind ? { kind } : {}), schedule, prompt: String(prompt ?? "").slice(0, 300), enabled, next_run_at, last_run_at, last_status, workspace,
-      ...listedFieldsOf(job) };
+      ...timingResult(job), ...listedFieldsOf(job) };
   });
   return { count: jobs.length, jobs };
 }
@@ -832,6 +1000,7 @@ export const SCHEDULE_TOOL_DEFINITIONS = [
     "Give the current bot an independent task to run once or repeatedly. Each bot can own several tasks. Confirm the schedule first. The bot runs without anyone watching, so give it complete instructions including what to report.",
     {
       name: param.string("Short name shown in notifications and lists."),
+      last_day: param.string("Optional inclusive local YYYY-MM-DD for repeating tasks. No automatic starts later, even for missed runs."),
       schedule: param.string("Local time. Cron \"minute hour day month weekday\" (\"0 8 * * 1-5\" = weekdays 8:00), \"every 30m\"/\"every 2h\"/\"every 1d\", or \"at 2026-09-26 09:00\" for once."),
       prompt: param.string("Complete instruction for the scheduled run."),
     }, ["name", "schedule", "prompt"]),
@@ -841,6 +1010,7 @@ export const SCHEDULE_TOOL_DEFINITIONS = [
       id: param.string("Task id."),
       name: { type: "string" },
       schedule: param.string("As in schedule_task."),
+      last_day: param.string("Inclusive local YYYY-MM-DD or none to remove. Changing an ended task’s date restarts it after review."),
       prompt: param.string("Replaces the whole instruction."),
     }, ["id"]),
   toolDefinition("list_scheduled_tasks",
@@ -852,6 +1022,8 @@ export const SCHEDULE_TOOL_DEFINITIONS = [
 ];
 
 for (const definition of SCHEDULE_TOOL_DEFINITIONS) {
-  if (definition.function.name === "schedule_task") definition.approvalDetail = (args = {}, context) => newJobApproval({ name: args.name, schedule: args.schedule, instruction: args.prompt }, context);
+  if (["schedule_task", "update_scheduled_task"].includes(definition.function.name)) {
+    definition.approvalDetail = (args = {}, context = {}) => reviewTaskTiming(args, context, definition.function.name === "update_scheduled_task");
+  }
   if (["schedule_task", "update_scheduled_task", "cancel_scheduled_task"].includes(definition.function.name)) definition.subagents = false;
 }

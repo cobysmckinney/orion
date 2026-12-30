@@ -949,7 +949,11 @@ export function botChatBrief(bot) {
     botBrowserLine(bot),
     botStateLine(bot, tasks.length > 0),
     ...(tasks.length ? [`YOUR SCHEDULED TASKS (${tasks.length}, use list_scheduled_tasks for details)`,
-      ...tasks.slice(0, 12).map(task => `- ${task.id} ${clipLine(task.name, 80)} (${isEventTask(task) ? eventLabel(task.event) : task.schedule}${task.enabled ? "" : ", paused"})`)] : []),
+      ...tasks.slice(0, 12).map(task => {
+        const when = isEventTask(task) ? eventLabel(task.event) : task.schedule;
+        const state = task.disabled_reason === "ended" ? ", ended" : task.enabled ? "" : ", paused";
+        return `- ${task.id} ${clipLine(task.name, 80)} (${when}${task.last_day ? " through " + task.last_day : ""}${state})`;
+      })] : []),
     "",
     "MISSION (set by the user)",
     bot.prompt,

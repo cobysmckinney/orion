@@ -51,6 +51,29 @@ function cronShortestGap(minute, hour) {
 export const INTERVAL = /^every (\d+) ?(m|min|minutes?|h|hours?|d|days?)$/i;
 export const ONE_TIME = /^(?:at|once) (\d{4}-\d{2}-\d{2})[T ](\d{1,2}):(\d{2})$/i;
 
+// A last day is a civil date, not an instant. Validate its calendar fields
+// independently of the local zone (even midnight can be skipped).
+export function checkLastDay(day, schedule) {
+  if (!schedule || schedule.kind === "once") throw new Error("Last day is for repeating tasks only.");
+  if (typeof day !== "string" || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(day) ||
+      new Date(day + "T00:00:00Z").toJSON()?.slice(0, 10) !== day) {
+    throw new Error("Choose a valid Last day in YYYY-MM-DD format.");
+  }
+  return day;
+}
+
+function localDay(at) {
+  const date = new Date(at);
+  const pad = n => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+// A Friday slot cannot be caught up on Saturday. Check both dates in the
+// current zone, including for intervals, which keep their original instant.
+export function eligibleStart(lastDay, slot, now) {
+  return lastDay == null || (Number.isFinite(slot) && localDay(slot) <= lastDay && localDay(now) <= lastDay);
+}
+
 export function parseSchedule(text) {
   const spec = String(text ?? "").trim().replace(/\s+/g, " ");
   const every = INTERVAL.exec(spec);

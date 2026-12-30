@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLoader } from './ui.jsx';
 import { botRoster, welcomeSchedule } from './bots-view.js';
 import { scheduleLoadError } from './schedule-view.js';
+import { eligibleStart } from '../../schedule-spec.js';
 import { receiveEvents, hydrate, selectChat, localError, setReasoning, chatsNeedingSnapshot, snapshotTargets, markLearnedUndone, dismissSide, inputRestored, unsentInput,
   errorNeedsToast, failedSend, resolveFailedSend, draftAnswer } from './chat-store.js';
 
@@ -152,6 +153,21 @@ export function useBots(refresh) {
   const { data, reload } = directory;
   const { data: schedule, reload: reloadSchedule } = timetable;
   const tasks = Array.isArray(schedule?.jobs) ? schedule.jobs : null;
+  // An expired slot produces no run event. Refresh an open Activity view
+  // on the first minute of the next day, even if scheduling is turned off
+  // or another process holds the scheduler lease.
+  useEffect(() => {
+    const active = tasks?.filter(task => task.lastDay && !task.ended);
+    if (!active?.length) return;
+    const offset = new Date().getTimezoneOffset();
+    const check = () => {
+      const now = Date.now();
+      if (new Date(now).getTimezoneOffset() !== offset || active.some(task => !eligibleStart(task.lastDay, now, now))) reloadSchedule();
+    };
+    const timer = setInterval(check, 60_000);
+    window.addEventListener('focus', check);
+    return () => { clearInterval(timer); window.removeEventListener('focus', check); };
+  }, [tasks, reloadSchedule]);
   const members = useMemo(() => botRoster(data, tasks), [data, tasks]);
   const roster = useMemo(() => ({ ...directory, ...members }), [directory, members]);
   const reloadBots = useCallback(() => Promise.all([reload(), reloadSchedule()]), [reload, reloadSchedule]);

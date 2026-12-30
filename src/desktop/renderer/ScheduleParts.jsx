@@ -19,7 +19,7 @@ const api = window.orion;
 // The schedule controls of the Bots page's editor, for bots and tasks alike,
 // with the preview of the times they give. preview: what else the preview
 // shows ({ owner, approvalMode, direct, host }; SchedulePreview).
-export function WhenFields({ form, input, allowManual, schedule, item, preview = {} }) {
+export function WhenFields({ form, input, allowManual, allowLastDay, schedule, item, preview = {} }) {
   const { kind, unit } = form;
   const needsTime = ['weekdays', 'daily', 'weekly'].includes(kind);
   return <>
@@ -53,6 +53,9 @@ export function WhenFields({ form, input, allowManual, schedule, item, preview =
       </Field>}
       {kind === 'cron' && <Field label="Cron expression" hint="minute hour day month weekday, in local time">
         <input {...input('cron')} maxLength={200} placeholder="0 8 * * 1-5" required />
+      </Field>}
+      {allowLastDay && <Field label="Last day (optional)">
+        <input type="date" {...input('lastDay')} aria-label="Last day" max="9999-12-31" />
       </Field>}
     </div>
     {(schedule || (kind === 'manual' && item?.runNow)) && (!needsTime || form.time) &&
@@ -132,7 +135,7 @@ export function useRunTime(item, empty = '') {
 
 export function ScheduleSwitch({ item, onAction, disabled = false }) {
   const { id, enabled, runsDisabled } = item;
-  if (item.watch?.closed || (!item.schedule && enabled)) return null;
+  if (item.ended || item.watch?.closed || (!item.schedule && enabled)) return null;
   const label = item.event ? 'trigger' : 'schedule';
   return <Toggle hideLabel label={`${item.event ? 'Trigger' : 'Schedule'} for ${item.name}`} checked={enabled} disabled={disabled || (runsDisabled && !enabled)}
     title={(enabled ? 'Pause ' : 'Resume ') + label} onChange={on => onAction(id, on ? 'resume' : 'pause')} />;

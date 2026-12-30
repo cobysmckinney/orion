@@ -3497,11 +3497,36 @@ try {
     assert.equal(readJobs().length, before);
     await click('#place-back');
     await repeat();
+    const lastDayInput = '.task-dialog .when-fields [type=date][aria-label="Last day"]';
+    const secondLocalDay = await js(`(() => {
+      const date = new Date(document.querySelectorAll('.task-dialog .schedule-preview time')[1].dateTime);
+      const pad = n => String(n).padStart(2, '0');
+      return [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('-');
+    })()`);
+    await fill(lastDayInput, '2001-01-01');
+    await until("document.querySelector('.task-dialog [role=status]')?.textContent.includes('before the first automatic run')");
+    assert.equal(await js("document.querySelector('.task-dialog [type=submit]').disabled"), true);
+    await fill(lastDayInput, secondLocalDay);
+    await until("document.querySelectorAll('.task-dialog .schedule-preview time').length === 2");
+    assert.equal(await js("document.querySelector('.schedule-preview').textContent.includes(Intl.DateTimeFormat().resolvedOptions().timeZone)"), true);
+    await shotAcross('schedule-last-day', () => js("document.querySelector('.when-fields').scrollIntoView({block: 'start'})"), async () => {
+      assert.equal(await js("document.querySelector('.task-dialog').scrollWidth <= document.querySelector('.task-dialog').clientWidth"), true);
+      assert.equal(await js("document.querySelector('.task-dialog .editor-actions').getBoundingClientRect().bottom <= innerHeight"), true);
+    });
     await click('.task-dialog [type=submit]');
     await until("!document.querySelector('.task-dialog[open]')");
     assert.equal(readJobs().length, before + 1);
     const saved = readJobs().find(job => job.prompt === request);
     assert.equal(saved.schedule, '0 8 * * 1-5');
+    assert.equal(saved.last_day, secondLocalDay);
+    const row = `.row[data-task-id="${saved.id}"]`;
+    await until(`document.querySelector('${row}')?.textContent.includes('Last day ${secondLocalDay}')`);
+    await click(row + ' [aria-label^="Edit "]');
+    await until(`document.querySelector('${lastDayInput}')?.value === '${secondLocalDay}'`);
+    await fill(lastDayInput, '');
+    await until("document.querySelector('.task-dialog .schedule-preview')?.textContent.includes('no end date')");
+    await click('.task-dialog .editor-actions [type=button]');
+    assert.equal(readJobs().find(job => job.id === saved.id).last_day, secondLocalDay);
     assert.equal(saved.runs, 0);
     await click('.task-shortcuts button:last-child');
     await until("document.querySelector('.task-dialog textarea')?.value.includes('Waiting on others')");

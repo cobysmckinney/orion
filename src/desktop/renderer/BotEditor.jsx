@@ -1,5 +1,5 @@
-import React, { useLayoutEffect, useState } from 'react';
-import { Button, Select, FormError, Field, Toggle, SettingRow, SettingsGroup } from './ui.jsx';
+import React, { useLayoutEffect, useMemo, useState } from 'react';
+import { Button, Select, FormError, Field, Toggle, SettingRow, SettingsGroup, useMinute } from './ui.jsx';
 import { EditorDialog, EditorForm, useFields, useSubmission } from './EditorForm.jsx';
 import { MAIN_BOT } from './bot-appearance.js';
 import { taskCountText } from './bots-view.js';
@@ -7,6 +7,7 @@ import { BotAvatar, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor, AvatarPicker } from './AvatarPicker.jsx';
 import { WhenFields } from './ScheduleParts.jsx';
 import { BriefSources } from './SchedulePreview.jsx';
+import { previewTimes } from './schedule-preview-view.js';
 import { briefFields, FOLLOW_UP_SCOPE, isBriefFollowUp, isDailyBrief } from '../../daily-brief.js';
 import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
@@ -168,7 +169,7 @@ export function DeleteBotDialog({ bot, onDelete, onCancel }) {
         description="Sign out of websites and clear site data, cache and browsing history for this bot only." />}
       {tasks.length > 0 && <details>
         <summary>Review tasks</summary>
-        <ul>{tasks.map(task => <li key={task.id}>{task.name} <span className="subtext">· {describeSchedule(task.schedule)}{!task.enabled && ' · Paused'}</span></li>)}</ul>
+        <ul>{tasks.map(task => <li key={task.id}>{task.name} <span className="subtext">· {describeSchedule(task.schedule)}{task.ended ? ' · Ended' : !task.enabled && ' · Paused'}</span></li>)}</ul>
       </details>}
     </EditorForm>
   </EditorDialog>;
@@ -233,24 +234,34 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
   const health = isHealthJob(item);
   const brief = initial?.brief || isDailyBrief(item);
   const followUp = initial?.followUp || isBriefFollowUp(item);
-  const { values: form, input, change } = useFields(() => entry ? { ...editorForm(entry, lookFor), notificationMode: item.notificationMode ?? 'always' }
-    : { ...DEFAULT_WHEN, notificationMode: 'always', kind: initial?.brief ? 'daily' : DEFAULT_WHEN.kind,
+  const { values: form, input, change } = useFields(() => entry ? { ...editorForm(entry, lookFor), lastDay: item.lastDay ?? '', notificationMode: item.notificationMode ?? 'always' }
+    : { ...DEFAULT_WHEN, lastDay: '', notificationMode: 'always', kind: initial?.brief ? 'daily' : DEFAULT_WHEN.kind,
         name: initial?.name ?? '', instructions: initial?.instructions ?? '', approvalMode: 'auto', briefSource: initial?.briefSource,
         ...(followUp && { kind: 'once', at: initial.at, approvalMode: 'ask' }) });
   const schedule = scheduleFrom(form);
   const convert = !mission && form.learns;
   const recurring = !mission && !health && !convert && form.kind !== 'once';
+  const allowLastDay = recurring && !followUp;
+  const lastDay = allowLastDay && form.lastDay || null;
+  const minute = useMinute();
+  const [refresh, setRefresh] = useState(0);
+  const times = useMemo(() => previewTimes(schedule, item, Date.now(), lastDay), [schedule, item, lastDay, minute, refresh]);
+  const needsReview = Boolean(lastDay || item?.lastDay);
   const submit = () => {
     if (form.instructions.length > MAX_PROMPT_CHARS) throw new Error(`Shorten the instructions to ${MAX_PROMPT_CHARS} characters.`);
+    if (needsReview && !times.review) throw new Error(times.error || 'Check the schedule and Last day.');
+    if (needsReview) setRefresh(count => count + 1);
     return onSave({ name: form.name.trim(), prompt: form.instructions.trim(), schedule,
       approvalMode: health ? undefined : form.approvalMode,
+      ...(needsReview && { lastDay, timingReview: times.review }),
       ...(recurring && { notificationMode: form.notificationMode }),
       ...(followUp && { scope: FOLLOW_UP_SCOPE, approvalMode: 'ask' }),
       ...(brief && !mission && briefFields(form.briefSource)) }, convert);
   };
   const fixedTime = form.time && ['daily', 'weekdays', 'weekly'].includes(form.kind);
   const scheduleLabel = brief ? `Schedule brief${fixedTime ? ' · ' + describeSchedule(schedule) : ''}` : 'Schedule task';
-  return <EditorForm className="bot-editor" onSubmit={submit} onCancel={onCancel} submitLabel={convert ? 'Save as a bot' : entry ? 'Save changes' : scheduleLabel}>
+  return <EditorForm className="bot-editor" onSubmit={submit} onCancel={onCancel} submitDisabled={needsReview && !times.review}
+    submitLabel={convert ? 'Save as a bot' : entry ? 'Save changes' : scheduleLabel}>
     <div className="bot-section-head profile-header">
       <h2><BotAvatar id={owner.id} size={34} />{owner.name}</h2>
       <span className="row-sub">{mission ? 'Run bot instructions' : entry ? 'Edit task' : 'New task'}</span>
@@ -274,8 +285,8 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
         </Field>}
       </>}
       {brief && <BriefSources source={form.briefSource} onChange={mission ? null : value => change('briefSource', value)} />}
-      <WhenFields form={form} input={input} allowManual={mission} schedule={schedule} item={item}
-        preview={{ owner, approvalMode: form.approvalMode, direct: health, host, showAccount: Boolean(initial), brief, followUp }} />
+      <WhenFields form={form} input={input} allowManual={mission} allowLastDay={allowLastDay} schedule={schedule} item={item}
+        preview={{ times, owner, approvalMode: form.approvalMode, direct: health, host, showAccount: Boolean(initial), brief, followUp }} />
       {recurring && <Field label="Notifications" hint={{
         always: 'Get a notification after each run. Every run saves a report.',
         changes: 'The first verified check sets a baseline. Get alerts for changes, incomplete checks or work needing attention.',
@@ -288,7 +299,7 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
       </Field>}
       {item?.historyRevision && (form.instructions.trim() !== item.prompt || form.briefSource !== item.briefSource || !recurring) &&
         <p className="page-note">Saving this change resets the comparison history. Run reports stay available.</p>}
-      {!mission && !followUp && canBecomeBot(item) && <Toggle id="bot-learns" label="Make this task a bot" checked={Boolean(convert)}
+      {!mission && !followUp && !lastDay && canBecomeBot(item) && <Toggle id="bot-learns" label="Make this task a bot" checked={Boolean(convert)}
         onChange={learns => change('learns', learns)} description="Give this task its own profile and notebook. Past runs stay available. You can’t undo this." />}
     </div>
   </EditorForm>;

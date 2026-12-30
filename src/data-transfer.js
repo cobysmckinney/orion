@@ -447,7 +447,10 @@ function missingJobFolders(home) {
   let jobs = [];
   try { jobs = JSON.parse(readText(join(transferFolder(home), "schedule.json"))); } catch { return []; }
   const list = Array.isArray(jobs) ? jobs : Array.isArray(jobs?.jobs) ? jobs.jobs : [];
-  return list.filter((job) => typeof job?.workspace === "string" && job.workspace && !existsSync(job.workspace))
+  // A specialist's folder is checked with its profile. Standalone tasks
+  // with a last day live outside the older scheduler's list.
+  const limited = Array.isArray(jobs?.boundedTasks) ? jobs.boundedTasks.filter(job => !job?.ownerBotId) : [];
+  return [...list, ...limited].filter((job) => typeof job?.workspace === "string" && job.workspace && !existsSync(job.workspace))
     .map((job) => {
       const label = typeof job.name === "string" ? job.name : typeof job.id === "string" ? job.id : "(unnamed)";
       return `${label.slice(0, 80)} (${job.workspace.slice(0, 200)})`;

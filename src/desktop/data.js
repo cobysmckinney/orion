@@ -13,7 +13,7 @@ import { BRIEF_SCOPE, briefFields, isBriefFollowUp, isDailyBrief } from '../dail
 import { botKnowledge, knowledgeDirectory, withBotKnowledge } from '../bot-knowledge.js';
 import { recallFilter } from '../learning/recall.js';
 export { relatedMemories } from '../memory.js';
-import { readJobs, addJobAsync, setJobEnabledAsync, queueJobRunAsync, findJob, isBotJob, updateJobAsync, isWaitingForNetwork, scheduleFileNotice, jobApprovalMode, jobRunMode, isRunNow, oneOffRan } from '../schedule.js';
+import { readJobs, addJobAsync, setJobEnabledAsync, queueJobRunAsync, findJob, isBotJob, updateJobAsync, isWaitingForNetwork, scheduleFileNotice, jobApprovalMode, jobRunMode, taskTiming } from '../schedule.js';
 import { botFromScheduledTaskAsync } from '../bots.js';
 import { reportHistory, markResultsSeen, taskHistory } from './run-summaries.js';
 import { reportView } from './run-summary-reader.js';
@@ -158,9 +158,7 @@ export function jobModeView(job) {
 // neither a queued slot nor a stale network wait is a promise to run.
 export function jobTimingView(job, policy = machinePolicy()) {
   const paused = Boolean(policy.disableScheduledRuns);
-  return { enabled: job.enabled, nextRunAt: paused ? null : job.next_run_at, lastRunAt: job.last_run_at,
-    ...(!paused && isRunNow(job) && { runNow: true, pauseAfterRun: Boolean(job.pause_after_run) }),
-    ...(oneOffRan(job) && { completedOneOff: true }),
+  return { ...taskTiming(job, Date.now(), paused),
     waitingForNetwork: !paused && isWaitingForNetwork(job), ...(paused ? { runsDisabled: true } : {}) };
 }
 
@@ -234,12 +232,19 @@ export function scheduleView(prepared) {
 
 export const scheduleViewAsync = () => reportView(scheduleView);
 
+function desktopLastDay(fields, job = null) {
+  if (fields.lastDay === undefined && !job?.last_day) return {};
+  if (!(fields.lastDay === null && job?.last_day) && !shortText(fields.lastDay, 10)) throw new Error('Choose a valid Last day.');
+  if (!shortText(fields.timingReview, 1024)) throw new Error('Review a fresh schedule preview before saving.');
+  return { lastDay: fields.lastDay, timingReview: fields.timingReview };
+}
+
 export function desktopTask(fields) {
   if (!record(fields) || !shortText(fields.name, 200) || !shortText(fields.schedule, 200) || !shortText(fields.prompt, 8_000)) {
     throw new Error('Invalid scheduled task.');
   }
   const { name, schedule, prompt } = fields;
-  const task = { name, schedule, prompt };
+  const task = { name, schedule, prompt, ...desktopLastDay(fields) };
   if (fields.notificationMode !== undefined) task.notificationMode = checkNotificationMode(fields.notificationMode);
   if (fields.scope === BRIEF_SCOPE) return { ...task, ...briefFields(fields.briefSource) };
   if (isBriefFollowUp(fields) && fields.briefSource === undefined) return { ...task, scope: fields.scope, approvalMode: 'ask' };
@@ -270,6 +275,7 @@ export async function jobActionFromDesktop(id, action, payload = null, chooseFil
     }
     await updateJobAsync(id, direct ? { name: payload.name, schedule: payload.schedule }
       : { name: payload.name, schedule: payload.schedule, prompt: payload.prompt,
+          ...desktopLastDay(payload, job),
           notificationMode: payload.notificationMode,
           ...(isDailyBrief(job) && payload.briefSource !== undefined && { briefSource: payload.briefSource }) });
     return scheduleViewAsync();
