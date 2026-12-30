@@ -526,28 +526,71 @@ test("a linked category here is a conflict, and --replace moves the link aside, 
   assert.equal(readFileSync(join(home, ".edith", "skills", "invoice.md"), "utf8"), "# Send the invoice\n");
 });
 
-test("an export ignores a session's temporary files even when they disappear during the copy", (t) => {
-  const home = machineA();
-  const sessions = join(home, ".edith", "sessions");
-  const temporary = [join(sessions, "state.lock"), join(sessions, "save.tmp")];
-  write(temporary[1], "transient");
+function removeAfterListing(t, directory, files) {
   const read = fs.readdirSync;
   let released = false;
   const mock = t.mock.method(fs, "readdirSync", (path, ...args) => {
     const entries = read(path, ...args);
-    if (path === sessions && !released) {
+    if (path === directory && !released) {
       released = true;
-      for (const file of temporary) rmSync(file);
+      for (const file of files) rmSync(join(directory, file));
     }
     return entries;
   });
   syncBuiltinESMExports();
-  try {
-    const { folder, manifest } = exportData(fresh("vanishing"), { home });
-    assert.equal(released, true);
-    assert.equal(manifest.categories.find((entry) => entry.id === "sessions").files, 1);
-    assert.deepEqual(readdirSync(join(folder, DATA_FOLDER, "sessions")), ["2026-11-01-chat.json"]);
-  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  return () => released;
+}
+
+test("an export ignores a session's temporary files even when they disappear during the copy", (t) => {
+  const home = machineA();
+  const sessions = join(dataDir({ home }), "sessions");
+  write(join(sessions, "save.tmp"), "transient");
+  const released = removeAfterListing(t, sessions, ["state.lock", "save.tmp"]);
+  const { folder, manifest } = exportData(fresh("vanishing"), { home });
+  assert.equal(released(), true);
+  assert.equal(manifest.categories.find((entry) => entry.id === "sessions").files, 1);
+  assert.deepEqual(readdirSync(join(folder, DATA_FOLDER, "sessions")), ["2026-11-01-chat.json"]);
+});
+
+test("a listed conversation disappearing stops the export, names the category and offers a retry", (t) => {
+  const home = machineA(), folder = fresh("vanishing-chat");
+  const sessions = join(dataDir({ home }), "sessions");
+  const removed = removeAfterListing(t, sessions, ["2026-11-01-chat.json"]);
+  assert.throws(() => exportData(folder, { home }), error => {
+    assert.match(error.message, /Saved and recovered conversations.*export again/i);
+    assert.doesNotMatch(error.message, /ENOENT|2026-11-01-chat/);
+    assert.equal(error.cause.code, "ENOENT");
+    return true;
+  });
+  assert.equal(removed(), true);
+  assert.equal(existsSync(join(folder, DATA_FOLDER)), false);
+  assert.equal(existsSync(join(folder, MANIFEST_NAME)), false);
+  write(join(sessions, "replacement.json"), "{}");
+  assert.equal(exportData(folder, { home }).manifest.categories.find(entry => entry.id === "sessions").files, 1);
+});
+
+test("a source lost just before copying also stops the CLI export without masking other copy errors", (t) => {
+  const home = machineA(), folder = fresh("vanishing-schedule");
+  const source = join(dataDir({ home }), "schedule.json");
+  const copy = fs.copyFileSync;
+  const denied = Object.assign(new Error("Copy denied"), { code: "EACCES" });
+  let remove = false;
+  const mock = t.mock.method(fs, "copyFileSync", (from, ...args) => {
+    if (from === source) {
+      if (!remove) throw denied;
+      rmSync(source);
+    }
+    return copy(from, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  assert.throws(() => exportData(folder, { home }), error => error === denied);
+  remove = true;
+  const messages = [];
+  assert.equal(runTransfer("export", [folder], { home, write: line => messages.push(line) }), 1);
+  assert.match(messages.join("\n"), /Scheduled tasks and bots.*export again/i);
+  assert.deepEqual(readdirSync(folder), []);
 });
 
 test("the manifest measures exported bytes and reports skipped links inside copied folders", () => {

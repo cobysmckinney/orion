@@ -315,7 +315,15 @@ function writeExport(source, payload, { withKeys, version, now }) {
       if (result.unavailable && !leftOut.includes(KEYS_UNAVAILABLE)) leftOut.push(KEYS_UNAVAILABLE);
       writeFileSync(to, result.text, { mode: 0o600, flag: "wx" });
     } else {
-      const { files, bytes, links } = transferTree(from, to);
+      // A listed file can disappear before its stat or copy. Let exportData
+      // discard the partial export instead of publishing a shorter manifest.
+      let counts;
+      try { counts = transferTree(from, to); }
+      catch (error) {
+        if (error.code !== "ENOENT") throw error;
+        throw new Error(`The export stopped because a file or folder disappeared while copying “${category.label}”. Please export again.`, { cause: error });
+      }
+      const { files, bytes, links } = counts;
       if (links) leftOut.push(`${category.label}: skipped ${links} ${links === 1 ? "link" : "links"} in the folder`);
       if (files) included.push({ id: category.id, path: category.path, files, bytes });
       continue;
