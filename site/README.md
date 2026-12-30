@@ -1,11 +1,12 @@
-# agent.ascii.computer
+# Let Gizmo Work
 
-The Gizmo website, its one-line installers and what the app updates from,
-all on GitHub Pages. Releases themselves are GitHub Releases.
+The Gizmo website, its one-line installers and the app's update manifests
+live on GitHub Pages. Releases themselves are GitHub Releases.
 
 | URL | What | From |
 | --- | --- | --- |
-| `/` | the landing page | `site/public/index.html`, `styles.css`, `site.js` |
+| `/` | the landing page | `site/public/index.html`, `styles.css`, `site.js`, `install-command.js` |
+| `/media/` | the 24-second film and English captions | `site/public/media/` |
 | `/demo/` | interactive replay in the real renderer with sample data | `site/public/demo/` (built) |
 | `/install.ps1`, `/install.sh` | the one-line installers | `site/public/` |
 | `/install.mjs` | the bootstrap that verifies a release and runs its own installer | `site/public/` |
@@ -27,18 +28,40 @@ to `/content/` while there is none (`src/update/release-envelope.js`;
 
 ## The page
 
-The site is static and makes no third-party requests. The demo frame loads
-lazily. Most of its download is Gizmo's own renderer. See
-[The installers](#the-installers) for when changes to `install.mjs` can go live.
+The site is static and makes no third-party requests. Serve `site/public/`
+as the web root when testing locally, so the page and demo share an origin.
+The demo loads lazily. Most of its download is Gizmo's own renderer.
 
-The page uses the Gizmo brand: solid white (black on a dark system), near-
-black (near-white) text, hairline rules and the system UI typeface, with no
-web fonts. The one colour is the soft gradient glow behind the demo frame and
-the install command; buttons are solid ink. The colours are the custom
-properties at the top of `styles.css`. The desktop and website use the artwork in
-`design/orion.svg`. Run `node src/desktop/launch.js scripts/make-icon.js`
+**Watch the film** opens the local MP4 with native video controls. The film
+uses the two-eyed mark, the invoice replay with sample data and an original
+instrumental score. It loads on request. The link opens the MP4 directly
+without JavaScript. After playback, **Try the invoice demo** starts the
+corresponding task. Keep the WebVTT captions, the text alternative and the
+displayed duration in sync when replacing the film. GitHub Pages copies the
+media directly. The desktop release archive leaves it out.
+
+The page follows the system colour scheme and uses system fonts. The colours
+are the custom properties at the top of `styles.css`. The desktop and website
+share the artwork in `design/orion.svg`. The page and link preview also share
+`site/public/bots.svg`. Run `node src/desktop/launch.js scripts/make-icon.js`
 to produce the app icons, `favicon.png` and the 1200 × 630 link preview in
 `og.png`, then `npm run build`.
+
+## Moving to letgizmo.work
+
+The canonical and sharing URLs point to `https://letgizmo.work/`.
+When served at that exact HTTPS origin the page offers install commands
+using the new host. On the existing site, on previews and without JavaScript,
+the commands use `https://agent.ascii.computer`. Only these two addresses
+can appear in a command, even on a mirror.
+
+Before publishing this page on the old host, serve the same public files
+at `https://letgizmo.work/` and check the page, `og.png`, media, demo and
+installer paths. Sharing services fetch the image from the new host. Keep
+`agent.ascii.computer` available for the bootstrap, signed manifests and
+older installations that still request the bridge. Changing the page's
+links does not change DNS, the Pages custom domain or those update URLs.
+See [The installers](#the-installers) for when changes to `install.mjs` can go live.
 
 ## Deploying the site
 
@@ -306,13 +329,15 @@ details of the computer it ran on.
   It expects only the three sample builds and the recursive deletion warning.
   To exercise the recorder and its privacy checks without replacing the
   saved demo, run `npm run site:record -- --check` on Windows.
-- New scenario: add it to `site/demo/scenarios.js` and a task button (the
-  `.tasks` row above the demo frame) in `site/public/index.html`, then record
+- For a new scenario, add it to `site/demo/scenarios.js` and add a task button
+  to the `.tasks` row below the demo frame in `site/public/index.html`, then record
   and build.
 
-The host page drives the demo with `postMessage` (same origin only): `visible`
-starts the first scenario once, `run` types a scenario's request into the
-composer. The demo takes keyboard focus only after the visitor clicks or types
+The host page drives the demo with same-origin `postMessage` calls.
+`visible` starts the first scenario once. `run` types a scenario's request
+into the composer. The page starts with Research on a wide screen and
+Scheduling on a narrow one. With reduced motion, it waits for the visitor
+to choose a task. The demo takes keyboard focus only after the visitor clicks or types
 in it (`site/demo/focus-gate.js`; the driver's own typing does not count), so
 it never scrolls the page or steals focus. Requests that match no
 recording get a short reply listing the ones that do, and anything else the

@@ -1,3 +1,11 @@
 /* The demo runs inside a page: it fills its frame, never the browser window. */
 html, body, #root { height: 100%; }
 body { overflow: hidden; }
+
+/* Keep vendor and price columns readable even in a phone-sized replay.
+   If the table won't fit, its existing wrapper scrolls horizontally. */
+.message-content table { overflow-wrap: normal; }
+@media (max-width: 540px) {
+  .message-content table { font-size: 13px; }
+  .message-content th, .message-content td { padding: 5px 6px; }
+}

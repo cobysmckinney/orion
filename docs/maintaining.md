@@ -174,7 +174,7 @@ The release tree (`/content/`) is content-addressed and shared by both channels.
 ```
 channels/stable.json(.sig)   signed manifest of the newest stable release
 channels/beta.json(.sig)     signed manifest of the newest beta release
-source/<sha256>.zip          a release's files (every tracked file but test/) in one
+source/<sha256>.zip          a release's files in one
                              archive, named by content (scripts/zip.js: the same
                              files always give the same archive)
 objects/<sha256>             the same files one by one, named by content, for copies
@@ -195,7 +195,7 @@ Every file is still checked against the manifest's size and SHA-256. When there 
 
 The manifest also names the oldest Node.js major the release starts on, `minimumNode`, which the release build reads from `MINIMUM_NODE_MAJOR` in the release's `src/node-floor.js` (#833). From 27.1 on, a copy on macOS or Linux whose Node.js is older does not download that release and says why in Settings, Updates (and `gizmo update` stops with the reason); 6.4 ignores the field. 27.1 keeps the floor at 22 and tells copies on an older Node.js than 24 that the next release needs 24. To raise the floor, change `MINIMUM_NODE_MAJOR` (and `NEXT_MINIMUM_NODE_MAJOR` for the one after) in a release after 27.1, never in 27.1 itself: a 6.4 copy on Node.js 22 updates to 27.1 with its own code, which reads no floor.
 
-A release is every tracked file except those `.gitattributes` marks `export-ignore` (`test/`). Installed copies read only the channel manifests, and download over HTTPS (or HTTP when `GIZMO_UPDATE_URL` names an http:// server).
+A release includes every tracked file except those `.gitattributes` marks `export-ignore` (`test/`, `design/` and `site/public/media/`). Pages copies the website directly, so it includes the film. Installed copies read only the channel manifests, and download over HTTPS (or HTTP when `GIZMO_UPDATE_URL` names an http:// server).
 
 ### Release notes
 
