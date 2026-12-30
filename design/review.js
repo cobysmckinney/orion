@@ -117,8 +117,8 @@ runDemo(async window => {
   await capture('tasks', 'Scheduled tasks', 'Review upcoming checks and pause individual tasks for Research.', '.bots-page [data-task-id]');
   await click('[data-task-id] .row-head');
   await capture('reports', 'Recent reports', 'Open a task to inspect what happened on previous runs.', '[data-task-id] .bot-run');
-  await click('.bot-sections button', 'Computer');
-  await capture('computer', 'Local computer', 'Separate folders and browser profiles still use the same operating system permissions.', '#bot-computer');
+  await click('.bot-sections button', 'Folder and browser profile');
+  await capture('computer', 'Folder and browser profile', 'Separate folders and browser profiles still use the same operating system permissions.', '#bot-computer');
   await click('#place-back');
   await click('#settings');
   await capture('appearance', 'Settings', 'Preview a theme, adjust text size or choose whether avatars move.', '#setting-theme');
@@ -131,7 +131,7 @@ runDemo(async window => {
   await click('#place-back');
   await click('#new-bot');
   await type('.creation-dialog .bot-editor input', 'Briefing');
-  await capture('create', 'Create a bot', 'Choose a name, a silhouette and a color. Templates live in Bot settings.', '.creation-dialog .avatar-colors');
+  await capture('create', 'Create a bot', 'Name the bot, describe its job and choose when it can work. Change its look from the suggested face.', '.creation-dialog .change-appearance');
   await click('#place-back');
   await botSettings('main');
   await click('.custom-shape');
