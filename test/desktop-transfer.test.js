@@ -51,6 +51,23 @@ test("only the latest native selection can be confirmed and imported once after 
   await assert.rejects(controller.apply(summary.id), /Review/);
 });
 
+test("the choice to import with scheduling off reaches the confirmation and the import", async () => {
+  for (const schedulingOff of [false, true]) {
+    const { controller, calls, prompts } = transfers({ run: async request => {
+      calls.push(request);
+      return request.kind === "preview" ? { view: { folder: "chosen", categories: [], activeTasks: 3 }, review: { digest: "abc" } } : { redo: [] };
+    } });
+    const { id } = await controller.preview();
+    await controller.apply(id, schedulingOff);
+    if (schedulingOff) assert.match(prompts[0].detail, /None starts before that/);
+    else assert.match(prompts[0].detail, /may start automatically[\s\S]*Both computers will run the scheduled tasks that are on \(3\)/);
+    assert.equal(/Both computers/.test(prompts[0].detail), !schedulingOff);
+    await controller.finish(true, [42]);
+    assert.equal(calls.at(-1).kind, "import");
+    assert.equal(calls.at(-1).schedulingOff, schedulingOff || undefined);
+  }
+});
+
 test("cancelled native prompts, busy chats and failed shutdowns cannot change the profile or export secrets", async () => {
   const cancelled = transfers({ confirm: async () => false });
   assert.equal(await cancelled.controller.save(true), null);
