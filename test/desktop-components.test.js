@@ -116,6 +116,23 @@ test("the service picker keeps a saved Azure provider editable without offering 
   assert.match(setup, /id="first-run-format"[^]*value="google" selected="">Google-compatible/);
 });
 
+test("reply actions offer one task review and an original-only preview keeps user text inactive", async () => {
+  const { MessageActions } = await import("../src/desktop/renderer/Message.jsx");
+  const { WorkflowEditor } = await import("../src/desktop/renderer/WorkflowEditor.jsx");
+  const request = { text: "Summarize <b>orders</b>\n\n📎 orders.csv\nPrivate attachment body" };
+  const actions = markup(MessageActions, { request, text: "The report is ready." });
+  assert.equal(actions.match(/Reuse this task/g)?.length, 1);
+  assert.match(actions, /aria-haspopup="dialog"[^>]*>[^]*Reuse this task/);
+  assert.doesNotMatch(actions, /Save workflow|Repeat on a schedule|Draft a skill|role="menu"/);
+  assert.doesNotMatch(markup(MessageActions, { text: "Notice" }), /Reuse this task/);
+  const fallback = markup(WorkflowEditor, { request });
+  assert.match(fallback, /aria-label="Reuse this task"/);
+  assert.match(fallback, /Original request only[^]*Summarize &lt;b&gt;orders&lt;\/b&gt;/);
+  assert.match(fallback, /Draft skill[^]*Schedule[^]*Create a specialist/);
+  assert.match(fallback, /Cancel[^]*Choose schedule/);
+  assert.doesNotMatch(fallback, /<b>|orders\.csv|Private attachment|<textarea|Edit details|Save skill/);
+});
+
 test("provider checks show discovery as neutral and offer a recovery action for the failed step", () => {
   const listed = { reachable: true, auth: "ok", models: ["missing"], message: "Models listed" };
   const show = (check) => markup(CheckResult, { check: { ...listed, ...check } });

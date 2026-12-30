@@ -407,6 +407,10 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .task-dialog.workflow-editor[open] { width: min(680px, 94vw); display: flex; flex-direction: column; }
 .workflow-editor h2 { margin: 0 0 10px; }
 .workflow-form { min-height: 0; display: flex; flex-direction: column; }
+.workflow-source { flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+.workflow-destination { margin-top: 12px; }
+.workflow-destination p { margin: 6px 0 0; }
+.workflow-scroll > .caption { margin: 0 0 8px; }
 .workflow-scroll { min-height: 0; overflow: auto; padding: 3px 8px 5px 3px; overscroll-behavior: contain; }
 .workflow-scroll > fieldset { margin: 0; padding: 0; border: none; min-width: 0; }
 .workflow-form .editor-actions { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
@@ -415,6 +419,8 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .workflow-preview p { color: var(--muted); margin-top: 0; }
 .workflow-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 10px; }
 .workflow-preview h3, .workflow-preview h4 { margin-block: 1.1em .35em; }
+.workflow-preview h3:first-child { margin-top: 0; }
+.workflow-preview :last-child { margin-bottom: 0; }
 .workflow-preview :is(h3, h4) + pre { margin-top: 0; }
 .workflow-preview pre { white-space: pre-wrap; font: var(--t-ui)/1.55 var(--sans); overflow-wrap: anywhere; }
 .message-actions:has(dialog[open]) { opacity: 1; }
@@ -431,7 +437,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .reply-item time { margin-left: auto; }
 .reply-panel a { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 3px; }
 .reply-details .reply-warning { color: var(--attention); }
-.message-actions { display: flex; gap: 4px; margin-top: 4px; opacity: 0; transition: opacity .12s; }
+.message-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; opacity: 0; transition: opacity .12s; }
 .message:hover > .message-actions, .turn:hover > .message-actions, .message-actions:focus-within { opacity: 1; }
 .message-actions:focus-within { transition: none; }
 .message-notice > .message-actions { padding-left: 25px; }
@@ -439,7 +445,6 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .message-user > .message-actions { justify-content: flex-end; }
 .message-actions .small-button { height: 24px; padding: 0 8px; }
 .message-actions .icon-button { width: 26px; height: 24px; }
-.message-actions .reply-menu { width: min(238px, 100cqi - 92px); left: -42px; }
 @media (hover: none) { .message-actions { opacity: 1; } }
 /* The files a reply wrote, with Show in folder. */
 .reply-files { margin: 12px 0 0 33px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }

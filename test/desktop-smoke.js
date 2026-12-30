@@ -3720,9 +3720,18 @@ try {
     await until("document.querySelector('.brief-hidden')?.textContent.includes('Resolved')");
     await click('.brief-hidden button');
     await until("document.querySelectorAll('.brief-item').length === 3");
+    const originalRequest = async () => {
+      await click('.turn .message-actions .reply-reuse');
+      await until('!!document.querySelector(".workflow-editor[open] .workflow-preview")');
+      if (await js('!!document.querySelector(".workflow-source")')) await click('.workflow-source [aria-pressed=false]');
+      await until('document.querySelector(".workflow-preview")?.getAttribute("aria-label") === "Original request"');
+      assert.equal(await js('document.querySelector(".workflow-preview pre").textContent'), request);
+      assert.equal(readJobs().length, before);
+    };
     const draftSkill = async () => {
-      await click('.turn .message-actions [aria-label="Reply actions"]');
-      await click('.reply-menu [role="menuitem"]:last-child');
+      await originalRequest();
+      await click('.workflow-destination button:first-child');
+      await click('.workflow-form button[type=submit]');
     };
     await draftSkill();
     await until("document.getElementById('input')?.value.startsWith('/author-skill check-my-inbox')");
@@ -3745,8 +3754,9 @@ try {
     assert.equal(await js(idle), true, 'only a draft');
     await fill('#input', 'Keep this draft.');
     const repeat = async () => {
-      await click('.turn .message-actions [aria-label="Reply actions"]');
-      await js("[...document.querySelectorAll('.reply-menu [role=menuitem]')].find(b => b.textContent.trim() === 'Repeat on a schedule').click()");
+      await originalRequest();
+      await click('.workflow-destination button:nth-child(2)');
+      await click('.workflow-form button[type=submit]');
       await until("document.querySelectorAll('.task-dialog .schedule-preview time').length === 3");
       assert.equal(await js("document.querySelector('.task-dialog textarea').value"), request);
     };
@@ -4019,8 +4029,14 @@ try {
     ] });
     await js(`window.orion.chats.openSession('${fromFile.id}')`);
     await until("document.getElementById('messages')?.textContent.includes('The delivery is on time.')");
-    await click('.message-reply [aria-label="Reply actions"]');
-    await click('.reply-menu [role="menuitem"]');
+    await click('.message-reply .reply-reuse');
+    await until('!!document.querySelector(".workflow-editor[open] .workflow-preview")');
+    assert.equal(await js('!!document.querySelector(".workflow-source, .workflow-form textarea")'), false);
+    assert.match(await js('document.querySelector(".workflow-preview").textContent'), /Original request only.*Summarize this file.*originals won’t be attached/s);
+    assert.doesNotMatch(await js('document.querySelector(".workflow-editor").textContent'), /Private attachment content/);
+    await shot('reuse-original-file');
+    await click('.workflow-destination button:nth-child(2)');
+    await click('.workflow-form button[type=submit]');
     await until("!!document.querySelector('.task-dialog input[type=checkbox][required]')");
     assert.equal(await js("document.querySelector('.task-dialog textarea').value"), 'Summarize this file.');
     assert.equal(await js("document.querySelector('.task-dialog form').checkValidity()"), false);

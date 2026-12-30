@@ -4,9 +4,15 @@ Select the bot you want to teach. It can learn a procedure from a manual, checkl
 
 ## Save a successful procedure
 
-On a completed answer, choose **Reply actions → Save workflow**. Gizmo drafts the steps locally from that task’s successful actions, sources and relevant corrections. It uses general descriptions to keep private material out of the draft. Fill in the inputs, what changes each time, connected accounts, expected output and checks for success. Remove anything personal. The draft carries no previous approval.
+On a completed answer, choose **Reuse this task**. Gizmo previews the procedure using the task’s successful actions, sources and relevant saved preferences. Check which inputs are missing and what changes each time. **Edit details** lets you revise those instructions. Choose **Preview instructions** to review your edits. A preview runs no tools, contacts no accounts and saves nothing.
 
-Choose **Preview instructions** to read what will be saved without running tools or contacting accounts. Return to **Edit details** to change the draft. A skill stays with the current bot. A scheduled task opens the schedule editor for your confirmation. A specialist opens the new bot editor with separate knowledge. Each run follows its current permissions.
+Switching between **Save as skill**, **Schedule** and **Create a specialist** keeps your edits. For example, the saved rule to exclude cancelled orders and your note to confirm the warehouse each week travel together. Attachments, prior approvals and pending corrections stay out of the procedure.
+
+- **Save skill** adds it to the current bot’s library. Look under **Action history** on the reply to undo an eligible save.
+- **Choose schedule** opens the task editor for that bot. Confirm the inputs and timing before saving.
+- **Review new bot** opens a specialist draft. A new specialist starts with separate knowledge, no schedule and automatic work paused.
+
+Use **Original request only** for a simpler draft based on your message. This option also works when no reliable task record is available. Review anything missing or private before continuing. **Draft skill** prepares an unsent message for the current bot. **Cancel** discards the draft.
 
 ## Teach a correction
 

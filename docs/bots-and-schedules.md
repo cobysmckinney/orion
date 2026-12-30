@@ -4,7 +4,7 @@
 
 ## Keep track of open work
 
-Choose the bot’s name above its chat, then **Activity → Open work**. Use **Add work item** to write a short title, or choose **Reply actions → Add to Open work** on a completed reply. Pick the lines you want to keep. Gizmo offers short list items or a short answer locally, without asking the model. The list holds up to 64 items per bot on this device, including completed ones. It stays out of exports.
+Choose the bot’s name above its chat, then **Activity → Open work**. Use **Add work item** to write a short title, or choose **Add to Open work** under a completed reply. Pick the lines you want to keep. Gizmo offers short list items or a short answer locally, without asking the model. The list holds up to 64 items per bot on this device, including completed ones. It stays out of exports.
 
 An item shows its source conversation when available. If you accept two lines from the latest reply, each can have its own link to that conversation’s automatic follow-up. When follow-ups are allowed, the bot considers each accepted line separately under the usual limits. It uses the original line from the reply. Your edited titles and manually added notes stay private. A newer exchange, a deleted source or a finished check can end the link.
 
@@ -196,7 +196,9 @@ Finish or remove tasks in the specialist’s **Task queue** before deleting it, 
 
 Right-click the bot that should do the work and choose **Scheduled tasks → New task**. Give it a name, instructions and timing. You can also select the bot’s name above its messages and use **+** beside **Scheduled tasks** on the **Activity** tab. Older standalone tasks appear under Gizmo.
 
-To repeat something you already asked, point to the completed reply or move keyboard focus to its controls. Open **Reply actions → Repeat on a schedule**. Check the bot, edit the original request and pick a time. Chat history, files, invitations and approvals stay in the chat. Replace references like “this spreadsheet” with details the bot can use each time. The editor flags likely missing context and asks you to confirm it. Review the suggested sources and **Approvals and timing** before saving. **Cancel** discards the draft. Saving schedules the first run for the previewed time.
+To repeat something you already asked, point to the completed reply or move keyboard focus to its controls. Choose **Reuse this task → Schedule**. Check the procedure and use **Edit details** to specify missing inputs, or choose **Original request only**. Chat history, files, invitations and approvals stay in the chat.
+
+Select **Choose schedule** to open the task editor. Check the bot, replace references like “this spreadsheet” with details it can use each time, and pick a time. Confirm any missing context, then review the suggested sources and **Approvals and timing** before saving. **Cancel** discards the draft. Saving schedules the first run for the previewed time.
 
 One research bot can check for new publications on Mondays and compare prices every morning. Each task has its own instructions and timing. Both use the bot’s working folder, personal skills, memory and notebook. Pausing one task leaves the other alone.
 

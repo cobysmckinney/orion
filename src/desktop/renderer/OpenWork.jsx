@@ -66,7 +66,7 @@ export function OpenWork({ chatId, bot, onClose, onManage }) {
       <LoadError request={request} label="Open work" loading />
       {edit === 'new' && <WorkTitle saving={saving} save={title => run(null, 'add', title)} cancel={cancel} />}
       {!items.length && request.data && !edit &&
-        <p className="caption">Add an item here or use Reply actions. Your list stays on this device and starts no tasks.</p>}
+        <p className="caption">Add an item here or choose Add to Open work under a reply. Your list stays on this device and starts no tasks.</p>}
       <ul>{items.slice(0, all ? items.length : 3).map((item, index) => <li key={item.id} aria-label={'Item ' + (index + 1)}>
         {edit?.id === item.id ? <WorkTitle initial={edit.title} saving={saving} cancel={cancel} save={title => run(edit, 'rename', title)} /> : <>
           <div className="work-title"><strong>{item.title}</strong>

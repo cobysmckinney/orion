@@ -2,7 +2,7 @@
 // corrections contribute. Never mine response prose, tool arguments, file
 // contents, web pages, approval decisions or unrelated user messages.
 import { memoryRevision } from "../memory.js";
-import { correctionText, correctionTarget, safeDirection } from "./corrections.js";
+import { correctionTarget, safeDirection } from "./corrections.js";
 import { checkSkillSafety, safetyReasonText } from "./safety.js";
 import { renderSkillBody } from "./skill-file.js";
 import { isSuccess } from "../outcomes.js";
@@ -73,6 +73,7 @@ const steps = {
 const goodAction = item => ["completed", "verified", "unchanged"].includes(item.state) && !item.undoneAt;
 const goodSource = item => !item.incomplete && !["unavailable", "partial"].includes(item.access);
 const updateRisk = /\b(?:allow|permit|approv\w*|bypass|consent|password|token|credential|send|publish|forward|delete|share|authori[sz]\w*)\b/i;
+const oneOff = /\b(?:only this|this (?:one|time|run|week|month|period)|this \w+ only|for now|today|just once|one[- ]off|temporar(?:y|ily))\b/i;
 const genericWords = new Set(("a an the that this these those it in on by to from with for per of my as at out and or is are be " +
   "i prefer always never every please before after instead use include exclude omit keep remove filter show sort group count " +
   "round check verify display avoid skip all only use ignore do not cancelled canceled returned pending completed active " +
@@ -85,7 +86,7 @@ const genericWords = new Set(("a an the that this these those it in on by to fro
   "missing supplier suppliers vendor vendors grand amount amounts number numbers overdue unpaid paid shipment shipments").split(" "));
 
 function generalRule(text) {
-  if (!text || text.length > 200 || !safeDirection(text) || updateRisk.test(text) || !/^[a-z ,.‘’'-]+$/i.test(text)) return "";
+  if (!text || text.length > 200 || !safeDirection(text) || updateRisk.test(text) || oneOff.test(text) || !/^[a-z ,.‘’'-]+$/i.test(text)) return "";
   const words = text.toLowerCase().match(/[a-z]+/g) ?? [];
   if (words.length < 3 || !words.every(word => genericWords.has(word))) return "";
   return text[0].toUpperCase() + text.slice(1).replace(/[. ]+$/, "") + ".";
@@ -98,16 +99,18 @@ const unique = items => [...new Set(items.filter(Boolean))];
 // name, address, pasted table or previous authorization can't pass this
 // vocabulary. One-off instructions stay with the original conversation.
 function requestedRules(request) {
-  if (!safeDirection(request) || updateRisk.test(request) ||
-      /\b(?:only this|this (?:one|time|run|week)|for now|today|just once|one[- ]off|temporary)\b/i.test(request)) return [];
+  if (!safeDirection(request) || updateRisk.test(request) || oneOff.test(request)) return [];
   return request.split(/[.;]+/).map(part => part.trim())
     .filter(part => /^(?:include|exclude|omit|sort|group|format|show|use|round|filter|count|display|verify|skip)\b/i.test(part))
     .map(generalRule).filter(Boolean);
 }
 
-export function draftWorkflow({ reply, state }, memories = [], skillPreference) {
+// Both the reusable procedure and the original-request shortcut start at
+// the same user message, even when opened on a correction or continuation.
+export function workflowSource({ reply, state }) {
   if (!isSuccess(reply.outcome) || reply.feedback) throw new Error("Choose a completed reply with a result you want to reuse.");
   const target = correctionTarget(state.replyRecords, reply);
+  if (reply.corrects && target.id === reply.id) throw new Error("The original reply is no longer available.");
   // A pause, interruption or request for information may split one task
   // across several replies. Use the host's task identity and only earlier
   // steps. A neighbouring chat message or a later task is never a source.
@@ -117,12 +120,20 @@ export function draftWorkflow({ reply, state }, memories = [], skillPreference) 
     : [];
   selected.push(target);
   if (reply.id !== target.id) selected.push(reply);
+  const sentAt = selected[0].sentAt;
+  const message = sentAt && state.messages.findLast(item => item.role === "user" && item.sent_at === sentAt);
+  return { selected, message };
+}
+
+export function draftWorkflow(current, memories = [], skillPreference, source = workflowSource(current)) {
+  const { state } = current;
+  const { selected, message } = source;
   const ids = new Set(selected.map(item => item.id));
   const related = [...selected, ...state.replyRecords.filter(other => !ids.has(other.id) && ids.has(other.corrects) &&
     other.correction === "saved" && isSuccess(other.outcome))];
   const reads = selected.flatMap(item => item.sources).filter(goodSource);
   const actions = selected.flatMap(item => item.actions).filter(goodAction);
-  const prompt = state.messages.findLast(message => message.role === "user" && message.sent_at === selected[0].sentAt)?.content;
+  const prompt = message?.content;
   const request = typeof prompt === "string" ? prompt.split(/\r?\n/, 1)[0].slice(0, 300) : "";
   const [, title, subject, verification] = topics.find(([match]) => match.test(request)) ??
     [null, reads.some(item => item.kind === "document" || item.kind === "attachment") ? "document review" : "task review",
@@ -136,13 +147,12 @@ export function draftWorkflow({ reply, state }, memories = [], skillPreference) 
     accounts.length ? "Account, date range and scope for this run." : "Subject, date range and the material to review.";
   const rules = [];
   for (const item of related) {
-    if (item.feedback || item.correction === "dismissed") continue;
+    if (item.feedback || item.correction !== "saved" || !isSuccess(item.outcome)) continue;
     const saved = item.actions.findLast(action => action.library === "memory" && action.corrective && !action.undoneAt);
     const memory = saved && memories.find(m => m.name === saved.name && Date.parse(m.updated) === saved.version);
     const skill = item.actions.findLast(action => action.library === "skill" && action.corrective && !action.undoneAt);
     if (skill && skillPreference) rules.push(generalRule(skillPreference(skill)));
     else if (memory && memory.auto_recall !== "off" && (!memory.status || memory.status === "active")) rules.push(generalRule(memory.content));
-    else if (item.correction === "offered") rules.push(generalRule(correctionText(item, state.messages)));
   }
   for (const source of reads.filter(item => item.kind === "memory" && item.access === "recalled")) {
     const memory = memories.find(item => item.name === source.label);

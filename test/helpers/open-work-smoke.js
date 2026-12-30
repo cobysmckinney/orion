@@ -8,9 +8,9 @@ export async function checkOpenWork({ js, fill, idle, click, until, send, shotAc
     return element.scrollWidth <= element.clientWidth + 1;
   })()`), selector + ' fits its dialog');
   await send('Check the two Friday arrangements');
-  await until(idle + ' && !!document.querySelector(\'[aria-label="Reply actions"]\')');
-  await click('[aria-label="Reply actions"]');
-  await js("[...document.querySelectorAll('.reply-menu button')].find(item => item.textContent === 'Add to Open work').click()");
+  await until(idle + ' && !!document.querySelector(".message-actions .reply-open-work")');
+  assert.equal(await js("document.querySelector('.message-actions .reply-open-work').textContent.trim()"), 'Add to Open work');
+  await click('.message-actions .reply-open-work');
   await until("document.querySelectorAll('dialog.work-suggestions:modal li').length === 2");
   await shotAcross('open-work-suggestions', null, fit('.work-suggestions'));
   for (const title of ['Confirm the venue', 'Confirm catering']) {
