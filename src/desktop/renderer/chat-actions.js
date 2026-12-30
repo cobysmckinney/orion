@@ -9,6 +9,7 @@ import { reusableChat, reviewDraft, reviewDraftProblem } from './workspace-view.
 import { prepareFileDraft } from './file-draft.js';
 import { historyArtifact } from './search-view.js';
 import { chatTitle, undoShowsChat } from './chat-store.js';
+import { hasDraftFiles } from './composer-input.js';
 
 export const api = window.orion;
 
@@ -19,7 +20,7 @@ export const useChatActions = () => useContext(ChatActionsContext);
 // How long the completed conversation notice offers Undo.
 const DONE_NOTICE_MS = 10_000;
 
-const hasUnsent = draft => draft?.text || draft?.attachments?.length || draft?.failedCount;
+const hasUnsent = draft => draft?.text || hasDraftFiles(draft) || draft?.failedCount;
 
 // storeRef: the chat store, current. layout: useWorkspaceLayout's; pages:
 // usePageRequests'. Only their stable functions are used.
@@ -32,7 +33,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   const savedDraft = useCallback(chatId => {
     const draft = drafts.current.get(chatId);
     const chat = storeRef.current.chats[chatId];
-    const current = draft?.text || draft?.attachments?.length ? draft : chat?.restoreInput ?? draft;
+    const current = draft?.text || hasDraftFiles(draft) ? draft : chat?.restoreInput ?? draft;
     // The roster can surface an unsent message without ever handing its
     // contents to another composer or the restart draft.
     return chat?.failedSends.length ? { ...current, failedCount: chat.failedSends.length } : current;
@@ -45,7 +46,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     }
   }, [store.list]);
 
-  // Deliver a draft after restart or files staged while away to the right chat.
+  // Deliver a draft after restart to the right chat.
   const restoreUnsent = useCallback((chatId, text, attachments = []) => {
     dispatch({ type: 'restore-unsent', chatId, text, attachments, nonce: Date.now() });
   }, []);
@@ -308,7 +309,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     keep: (chatId, kept) => api.chats.keep(chatId, kept).catch(error => report(error, chatId)),
     forceQuit: () => api.forceQuit().catch(report),
     attach: pages.requestAttach,
-    navigate, report, restoreUnsent, useModel: switchModel, openRun, openResult,
+    navigate, report, useModel: switchModel, openRun, openResult,
     // The chat with a bot: run the bot unattended, open its page, close the chat.
     runBot, manageBot, closeChat, newBot, newConversation,
     specialistDraft: draft => showBots('new', 'profile', null, null, draft),

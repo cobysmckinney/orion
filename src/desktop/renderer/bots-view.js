@@ -7,6 +7,7 @@ import { diffCounts } from './learning-view.js';
 import { NETWORK_WAIT_LABEL, isHealthJob, healthOptionsText } from './schedule-view.js';
 import { formatDate, formatTime } from './date-format.js';
 import { chatStatusView, chatTitle } from './chat-store.js';
+import { hasDraftFiles } from './composer-input.js';
 import { MAIN_BOT_IDENTITY, botRosterHandles } from '../../bot-mentions.js';
 import { groupRoster } from '../../bot-groups.js';
 import { MAIN_BOT, botExpression } from './bot-appearance.js';
@@ -274,7 +275,7 @@ export function otherBotWork(list, bots, primary, savedDraft) {
   for (const chat of chatsWithoutBots(list, bots)) {
     if (chat.id === primary?.id) continue;
     const draft = savedDraft?.(chat.id);
-    const unsent = draft?.failedCount || draft?.text?.trim() || draft?.attachments?.length;
+    const unsent = draft?.failedCount || draft?.text?.trim() || hasDraftFiles(draft);
     if (chat.settled && !unsent) continue;
     const status = chatStatusView(chat);
     const rank = ['attention', 'error', 'working', 'done'].indexOf(status.tone);
@@ -298,7 +299,7 @@ export function welcomeWork(list, profiles, selected, waiting, savedDraft) {
   for (const chat of list) {
     if (chat.id === selected || work.has(chat.id)) continue;
     const draft = savedDraft(chat.id);
-    const text = draft?.text?.trim().slice(0, 100) || (draft?.attachments?.length ? 'Attachment' : '');
+    const text = draft?.text?.trim().slice(0, 100) || (hasDraftFiles(draft) ? 'Attachment' : '');
     const status = chatStatusView(chat);
     if (!text && (chat.settled || !['working', 'error'].includes(status.tone))) continue;
     const name = chat.botId && byName.get(chat.botId);
@@ -368,7 +369,7 @@ export function botPresence(bot, chat, when, draft) {
   if (tone === 'idle' && draft?.failedCount) {
     return { tone, state, sub: draft.failedCount === 1 ? 'Unsent message' : `${draft.failedCount} unsent messages`, draft: true };
   }
-  if (tone === 'idle' && (draft?.text?.trim() || draft?.attachments?.length)) {
+  if (tone === 'idle' && (draft?.text?.trim() || hasDraftFiles(draft))) {
     return { tone, state, sub: draft.text?.trim().slice(0, 100) || 'Attachment', draft: true };
   }
   if (tone !== 'idle') return { tone, state, sub };

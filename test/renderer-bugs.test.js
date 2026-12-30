@@ -249,7 +249,7 @@ test("refused text sent back while its chat is off screen fills the message box 
 
 // --- The message box ------------------------------------------------------------
 
-const { pasteAction, canSend, BUSY_ATTACH_MESSAGE } = await import("../src/desktop/renderer/composer-input.js");
+const { pasteAction, canSend, stageDraftFiles, BUSY_ATTACH_MESSAGE } = await import("../src/desktop/renderer/composer-input.js");
 
 // --- Pasting text that comes with a picture of itself (#107) --------------------
 
@@ -260,6 +260,30 @@ test("a paste that carries text is pasted as text, even with an image beside it"
   assert.equal(pasteAction({ hasFiles: true, text: "" }), "attach", "a screenshot, or files copied in the file manager");
   assert.equal(pasteAction({ hasFiles: true, text: " \n" }), "attach");
   assert.equal(pasteAction({ hasFiles: true, text: undefined }), "attach");
+});
+
+test("overlapping attachment batches keep the original destination and wait through failed reads (#1097)", async () => {
+  const first = Promise.withResolvers(), last = Promise.withResolvers();
+  const original = { chatId: "a", mode: "queue", conversationId: "first" };
+  const errors = [];
+  const report = error => errors.push(error.message);
+  const started = stageDraftFiles(null, original, () => first.promise, report);
+  const failed = stageDraftFiles(started, { mode: "update" }, () => { throw new Error("Could not read file"); }, report);
+  const all = stageDraftFiles(failed, { mode: "side" }, () => last.promise, report);
+  const { ready, ...destination } = all;
+  assert.deepEqual(destination, original);
+  assert.notEqual(ready, started.ready);
+  let finished = false;
+  ready.then(() => { finished = true; });
+  last.resolve([{ id: "b" }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(errors, ["Could not read file"]);
+  assert.equal(finished, false, "the first read still owns the draft");
+  first.resolve([{ id: "a" }, { id: "b" }]);
+  assert.deepEqual(await ready, [{ id: "a" }, { id: "b" }], "each successful id in selection order, once");
+  const cancelled = stageDraftFiles(null, { mode: "update" }, async () => [], report);
+  assert.deepEqual(await cancelled.ready, []);
+  assert.deepEqual(errors, ["Could not read file"]);
 });
 
 // --- Files and a running task (#106) --------------------------------------------
@@ -686,7 +710,8 @@ test("a failed send keeps newer typing and goes back to its own chat, and its er
   assert.match(chatActions, /restoreUnsent = useCallback\(\(chatId, text, attachments = \[\]\) => \{/);
   const chatView = await rendererSource("ChatView.jsx");
   assert.match(chatView, /const report = useCallback\(error => actions\.report\(error, chat\.id\), \[chat\.id\]\);/);
-  assert.match(chatView, /onUnsent=\{\(text, attached\) => actions\.restoreUnsent\(chat\.id, text, attached\)\}/);
+  assert.match(chatView, /onDraft=\{value => actions\.saveDraft\(chat\.id, value\)\}/);
+  assert.match(composer, /onDraft\(\{ text: value, attachments, staging,/, "in-flight files stay with the saved draft");
   assert.doesNotMatch(chatView, /onError=\{actions\.report\}/);
 });
 

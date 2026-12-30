@@ -82,7 +82,7 @@ test("End session checks the specialist's latest draft, restored input, attachme
   const chat = store.current.chats[id] = { failedSends: [], restoreInput: null };
   const { chatActions, savedDraft } = render();
   calls.length = 0;
-  for (const draft of [{ text: "My note" }, { attachments: [{ id: "ticket" }] }]) {
+  for (const draft of [{ text: "My note" }, { attachments: [{ id: "ticket" }] }, { staging: true }]) {
     chatActions.saveDraft(id, draft);
     chatActions.closeChat(id);
     assert.deepEqual(savedDraft(id), draft);
@@ -96,7 +96,7 @@ test("End session checks the specialist's latest draft, restored input, attachme
   chatActions.closeChat(id);
   assert.equal(savedDraft(id).failedCount, 1);
   assert.deepEqual(calls, []);
-  assert.equal(toasts.length, 4);
+  assert.equal(toasts.length, 5);
   for (const text of toasts) assert.match(text, /send or clear/i);
   chat.failedSends = [];
   chatActions.closeChat(id);
