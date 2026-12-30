@@ -693,7 +693,7 @@ export function createChatManager(options) {
     showChat(chat);
     persistList();
     emitStatus();
-    return snapshot(chat.id);
+    return { chatId: chat.id };
   }
 
   // The chat's name is also its conversation's: a started chat saves it with

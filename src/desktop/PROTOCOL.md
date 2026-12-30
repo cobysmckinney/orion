@@ -31,8 +31,9 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
    was unknown and the chat has no working folder, the first message waits
    for a `choice` prompt. Calling `ready` again (renderer reload, setup
    finished) is safe and re-sends `chats:status`.
-3. For each chat you show, `orion.chats.snapshot(chatId)` (or `activate`) gives
-   its buffered events to rebuild the view (see Replay).
+3. Fetch `orion.chats.snapshot(chatId)` once per chat to rebuild its view
+   from buffered events (see Replay). Switching chats with `activate`
+   does not fetch those events again.
 
 ## Methods (`window.orion.chats`)
 
@@ -56,7 +57,7 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 | `settle(chatId, settled = true)` | `{ settled, activeChatId }` | Marks the work Done or, with `false`, brings it back (Undo). Completing the active session opens an empty one with Gizmo. Rejects for a specialist, while the session is busy or when it has no conversation. Sending a message in a finished session brings it back. When Gizmo needs room for more work, the oldest finished session closes if it is idle and off screen. |
 | `inView(showing)` | `showing` | Whether the window shows the chat (`true`) or a page or whole-window panel covers it (`false`). Covering the chat counts as leaving it, which may let Gizmo mark it Done (see Done by Gizmo). |
 | `delete(chatId)` | `{ deleted, activeChatId }` | Delete in the chat's menu, after the renderer has asked the user: closes the chat without saving it and deletes every saved record of its conversation. The active chat is replaced by a new chat first. Rejects for a bot's chat or while the chat works; rejects after closing when a record could not be deleted. |
-| `activate(chatId)` | `Snapshot` | Selects the chat and returns its snapshot. Clears unseen results only when the chat is visible in a focused window. |
+| `activate(chatId)` | `{ chatId }` | Selects the chat. Clears unseen results only when the chat is visible in a focused window. |
 | `snapshot(chatId)` | `Snapshot` | Without changing the active chat. |
 | `openSession(sessionId, here = false)` | `ChatSummary` | Opens a saved conversation in a new chat, or activates the chat that already has it open. Asked again while that chat is still opening, it resolves (or rejects) with the first call. `here` resumes a session from another workspace in this one (otherwise rejects with `...different workspace...`). |
 | `newConversation(chatId)` | ChatSummary | Start a separate general chat or save an idle specialist conversation and begin a fresh one with the same owner. |

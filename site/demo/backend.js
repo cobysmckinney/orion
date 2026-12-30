@@ -400,7 +400,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     if (chat.status === 'done' || chat.status === 'error') chat.status = 'idle';
     chat.unseen = false;
     emitStatus();
-    return snapshot(chatId);
+    return { chatId };
   }
 
   function snapshot(chatId) {

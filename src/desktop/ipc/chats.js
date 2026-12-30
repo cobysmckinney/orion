@@ -90,8 +90,8 @@ export default [
   }),
   chats('activate', 'chats:activate', {
     params: [chat()],
-    returns: '`Snapshot`',
-    notes: 'Selects the chat and returns its snapshot. Clears unseen results only when the chat is visible in a focused window.',
+    returns: '`{ chatId }`',
+    notes: 'Selects the chat. Clears unseen results only when the chat is visible in a focused window.',
   }),
   chats('snapshot', 'chats:snapshot', {
     params: [chat()],

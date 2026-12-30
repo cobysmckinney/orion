@@ -4,7 +4,7 @@
   "output": "site/public/demo",
   "sources": {
     "scripts/build-inputs.js": "9bbe0e376c23f81c11e49c9edf958cb7015a7c156d7a91617b0ce58fbd912f93",
-    "site/demo/backend.js": "c37852575ebda99b48fba88a6705cd7684696cc4c29660c85f6773a7cad28c1e",
+    "site/demo/backend.js": "b3a3f34107e11371f8e0815d8f57c490c451a2b8a12cba30a41a954905689836",
     "site/demo/demo.css": "693892f1c70f37f504e0b1852c92884633b08a0e2a20cef3b64a72d7e6bd7317",
     "site/demo/driver.js": "f1a5983417f82afaf3d597796d1da975bbc34680b37fb4025a6ce8b466ca6261",
     "site/demo/focus-gate.js": "fd533c789a61c35eb6e7a4297225c40d4cb0aec7ace7ec3118cf2855437a87d3",
@@ -223,9 +223,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-Cdmqy7xF.js": "d2cc239d73851a9fd2ca3b5c33d62c3b9c800f042c28877d5ddde3f45f2d8438",
+    "assets/index-DCrhcrev.js": "a8101e13ce2ac4a0b59e68c712524e4e1c4642cfbda9c2d8b9f8de1150e97e70",
     "assets/index-ueosE1R6.css": "e4458977b2a17b98788af6f1cb1fededd0724dd4f2d04bfdcbf03697c3be0dfd",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "a127ec43e51b9951a8bee1bb3b0b320f4fbe4aa32374307a0eafe02bc20ecbf1"
+    "index.html": "237e865122c4795fadeb5dccdfa8e217d46f85f79ea095d2da178096527a1440"
   }
 }

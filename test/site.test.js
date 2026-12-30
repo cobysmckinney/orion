@@ -1257,7 +1257,7 @@ test("a demo approval follows the user's choice", async () => {
 
 test("a demo bot opens one chat of its own", async () => {
   const { api } = createDemoBackend(recording);
-  await api.ready();
+  const { activeChatId } = await api.ready();
   const [bot] = (await api.bots.view()).bots;
   const opened = await api.bots.chat(bot.id);
   assert.equal(opened.botId, bot.id);
@@ -1267,6 +1267,10 @@ test("a demo bot opens one chat of its own", async () => {
   assert.equal(view.activeChatId, opened.id);
   assert.equal(view.chats.filter((chat) => chat.botId === bot.id).length, 1);
   assert.equal(view.chats.filter((chat) => chat.botId === null).length, 1, "the demo's first chat is an ordinary one");
+  const before = await api.chats.snapshot(activeChatId);
+  assert.deepEqual(await api.chats.activate(activeChatId), { chatId: activeChatId });
+  assert.equal((await api.chats.list()).activeChatId, activeChatId);
+  assert.deepEqual(await api.chats.snapshot(activeChatId), before);
   await assert.rejects(api.bots.chat("ffffffff"), /no longer exists/);
 });
 
