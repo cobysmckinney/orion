@@ -11,6 +11,7 @@ import { createServer } from "node:http";
 import { fixtureHome, spyOnFs } from "./helpers/fixture-home.js";
 
 const { home } = fixtureHome("web-memory");
+const { DOWNLOADS_DIR } = await import("../src/constants.js");
 const { htmlToText, parseDuckDuckGoResults, webFetchTool, webSearchTool, clearWebFetchCache, decodeBody, pagePassages } = await import("../src/web.js");
 const { isPrivateAddress } = await import("../src/web-guard.js");
 const { sanitizeFilename, documentExtension, saveDocument } = await import("../src/web-downloads.js");
@@ -202,6 +203,55 @@ test("web_fetch saves PDF, Office and CSV documents for extract_document", async
   assert.equal(sanitizeFilename("CON", ".pdf"), "CON.pdf");
   assert.equal(sanitizeFilename("....", ".pdf"), "download.pdf");
   assert.equal(documentExtension("text/html", "https://example.test/a.pdf"), "");
+});
+
+test("web_fetch leaves downloads untouched for empty or incomplete documents (#1262)", async () => {
+  const files = () => fs.existsSync(DOWNLOADS_DIR) ? readdirSync(DOWNLOADS_DIR).sort() : [];
+  const before = files();
+  const csv = { "content-type": "text/csv" };
+  const range = { "content-range": "bytes 0-3/4" };
+  for (const [status, body, headers] of [
+    [204, null, csv],
+    [205, null, {}], // The URL alone can identify a document.
+    [200, Buffer.alloc(0), csv],
+    [200, "a,b", { ...csv, "content-length": "4" }],
+    [200, "a,b\n", { ...csv, "content-range": "bytes 0-3/101" }],
+    [206, "a,b\n", csv],
+    [206, "a,b\n", { ...csv, "content-range": "bytes 0-3/101" }],
+    [206, "a,b\n", { ...csv, "content-range": "bytes 1-4/5" }],
+    [206, "a,b\n", { ...csv, "content-range": "bytes 0-3/*" }],
+    [206, "a,b\n", { ...csv, "content-range": "bytes 0-3/4, bytes 0-3/4" }],
+    [206, "a,b", { ...csv, ...range }],
+    [206, "a,b\n", { ...csv, ...range, "content-length": "3" }],
+    [206, "a,b\n", { ...csv, ...range, "content-encoding": "gzip" }],
+  ]) {
+    await withFetch(async () => new Response(body, { status, headers }), async () => {
+      const result = await webFetchTool({ url: "https://example.test/report.csv" }, { lookup: publicLookup });
+      assert.equal(result.status, status);
+      assert.match(result.error, /empty|incomplete/i, JSON.stringify({ status, headers, body }));
+      assert.equal(result.saved_path, undefined);
+      assert.equal(result.note, undefined);
+      assert.deepEqual(files(), before);
+    });
+  }
+});
+
+test("web_fetch saves a complete byte range and ordinary decoded documents intact (#1262)", async () => {
+  for (const [status, headers] of [
+    [206, { "content-range": "bytes 0-3/4" }],
+    [206, { "content-range": "Bytes 0-3/4", "content-encoding": "identity", "content-length": "4" }],
+    // fetch returns decoded bytes, but Content-Length describes the compressed response.
+    [200, { "content-encoding": "gzip", "content-length": "24" }],
+  ]) {
+    const body = Buffer.from("a,b\n");
+    await withFetch(async () => new Response(body, { status, headers }), async () => {
+      const result = await webFetchTool({ url: "https://example.test/report.csv" }, { lookup: publicLookup });
+      assert.equal(result.error, undefined);
+      assert.equal(result.bytes, body.length);
+      assert.match(result.note, /extract_document/);
+      assert.deepEqual(readFileSync(result.saved_path), body);
+    });
+  }
 });
 
 test("a repeat download leaves an edited copy alone and returns the requested bytes", () => {

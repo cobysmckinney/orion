@@ -112,10 +112,10 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
         if (chats.outreachReady(chat)) add(conversationReason(bot, chat, time));
       }
       if (isBotJob(bot)) {
-        const notes = notebookReason(bot, time, open[0]);
-        const assignment = deferAssignment ? null : assignmentReason(bot, time, open[0]);
-        // Both include the other as context. Only consider the newer one.
-        add(notes && (!assignment || notes.observed >= assignment.observed) ? notes : assignment);
+        // Each has its own revisit time and permitted actions. Rank by
+        // recency only after checking both opportunities independently.
+        add(notebookReason(bot, time, open[0]));
+        if (!deferAssignment) add(assignmentReason(bot, time, open[0]));
       }
       for (const job of schedule) {
         if (ownerOf(job) !== idOf(bot)) continue;

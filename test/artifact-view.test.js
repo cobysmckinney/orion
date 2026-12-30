@@ -28,6 +28,29 @@ function panel(t, lookup = (_chatId, id) => ({ id, path, kind: "html", version: 
   return { user: manager.user, window, events, manager };
 }
 
+test("a failed PDF window constructor withdraws the print page and keeps the Files preview", { skip }, async t => {
+  const { createArtifactSession } = await import("../src/desktop/artifact-session.js");
+  const { printHtmlToPdf } = await import("../src/desktop/pdf-print.js");
+  const artifacts = createArtifactSession();
+  t.after(() => artifacts.dispose());
+  const request = ({ url }) => artifacts.session.protocol.handler({ url });
+  const preview = artifacts.publish({ body: "<p>Preview</p>", type: "text/html" }, "preview.html");
+  const publish = t.mock.method(artifacts, "publish");
+  const failure = new Error("Cannot create a native window");
+  t.mock.method(browser.StandInWindow, "createContents", ({ webPreferences }) => {
+    assert.equal(webPreferences.session, artifacts.session);
+    assert.equal(request(publish.mock.calls[0].result).status, 200);
+    throw failure;
+  });
+  const signal = new AbortController().signal;
+  await assert.rejects(printHtmlToPdf(artifacts, "<p>Print</p>", {}, { signal }), error => error === failure);
+  assert.equal(publish.mock.callCount(), 1);
+  assert.equal(request(publish.mock.calls[0].result).status, 404);
+  const remaining = request(preview);
+  assert.equal(remaining.status, 200);
+  assert.equal(await remaining.text(), "<p>Preview</p>");
+});
+
 test("a tool gets confirmation only for the version and chat actually loaded in the Files panel", { skip }, async t => {
   const { setArtifactHost } = await import("../src/artifacts/host.js");
   const { default: feature, showArtifactTool } = await import("../src/features/artifacts.js");

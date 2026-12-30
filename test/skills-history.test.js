@@ -13,7 +13,8 @@ const { CONFIG_DIR, SKILLS_DIR } = await import("../src/constants.js");
 const { saveLearnedSkill, readSkillFile, undoSkillChange, restoreSkillVersion, skillHistory, historyVersions, archiveSkill,
   listArchivedSkills, restoreArchivedSkill, recordSkillUse, HISTORY_DIR, ARCHIVE_DIR } = await import("../src/learning/skill-store.js");
 const { parseLearnedSkill, formatLearnedSkill } = await import("../src/learning/skill-file.js");
-const { editSkill } = await import("../src/learning/skill-edit.js");
+const { editSkill, skillSource } = await import("../src/learning/skill-edit.js");
+const { readUserSkillFiles } = await import("../src/extensions.js");
 const { learningView, unarchiveFromDesktop } = await import("../src/desktop/learning-data.js");
 
 beforeEach(() => {
@@ -95,6 +96,83 @@ test("a failed conversion to Markdown leaves the original text file active", (t)
   finally { mock.mock.restore(); syncBuiltinESMExports(); }
   assert.equal(readFileSync(original, "utf8"), "Keep my procedure.");
   assert.equal(readSkillFile("demo").path, original);
+});
+
+test("a conflicting text file arriving at the Markdown lock stops Archive before it writes history", t => {
+  const markdown = join(SKILLS_DIR, "demo.md");
+  const duplicate = join(SKILLS_DIR, "demo.txt");
+  const original = "# Keep this procedure\n\nRead the roster.\n";
+  writeFileSync(markdown, original);
+  beforeNextSave(t, () => writeFileSync(duplicate, "Different steps."));
+  assert.throws(() => archiveSkill("demo"), /conflict/i);
+  assert.equal(readFileSync(markdown, "utf8"), original);
+  assert.equal(readFileSync(duplicate, "utf8"), "Different steps.");
+  assert.deepEqual(historyVersions("demo"), []);
+  assert.deepEqual(listArchivedSkills(), []);
+  fs.renameSync(duplicate, join(SKILLS_DIR, "other.txt"));
+  archiveSkill("demo");
+  assert.equal(readSkillFile("demo"), null);
+  restoreArchivedSkill("demo");
+  assert.equal(readSkillFile("demo").raw, original);
+});
+
+test("case and extension collisions block the editor, usage and restore until the names are unique", () => {
+  create("1. Retain the archived version.");
+  archiveSkill("demo");
+  const markdown = join(SKILLS_DIR, "Demo.MD");
+  const text = join(SKILLS_DIR, "DEMO.Txt");
+  writeFileSync(markdown, "My Markdown steps.");
+  assert.equal(readUserSkillFiles().skills[0].content, skillSource("demo").text);
+  writeFileSync(text, "My other steps.");
+  const { skills, failures } = readUserSkillFiles();
+  assert.deepEqual(skills, []);
+  assert.deepEqual(failures.map(item => item.filename).sort(), ["DEMO.Txt", "Demo.MD"]);
+  assert.ok(failures.every(item => /conflict.*rename/i.test(item.error)));
+  assert.deepEqual(learningView().skillWarnings.map(item => item.file).sort(), ["DEMO.Txt", "Demo.MD"]);
+  for (const operation of [() => skillSource("demo"), () => editSkill({ name: "Demo", text: "Revised." }),
+    () => create("1. New"), () => recordSkillUse("DEMO", true), () => archiveSkill("demo"), () => restoreArchivedSkill("demo")]) {
+    assert.throws(operation, /conflict/i);
+  }
+  assert.equal(readFileSync(markdown, "utf8"), "My Markdown steps.");
+  assert.equal(readFileSync(text, "utf8"), "My other steps.");
+  assert.deepEqual(historyVersions("demo"), [1]);
+  fs.renameSync(text, join(SKILLS_DIR, "different.txt"));
+  assert.throws(() => restoreArchivedSkill("demo"), /is active/);
+  editSkill({ name: "demo", text: "Revised." });
+  assert.equal(readSkillFile("DEMO").path, markdown);
+  assert.equal(skillSource("Demo").text, "Revised.\n");
+  assert.equal(readUserSkillFiles().skills.find(item => item.name === "Demo").content, "Revised.\n");
+  assert.ok(skillHistory("Demo").some(entry => !entry.current && entry.text === "My Markdown steps."));
+});
+
+test("case-only duplicates are also conflicts on filesystems that can hold both", t => {
+  const other = join(SKILLS_DIR, "Demo.md");
+  create("1. original");
+  if (existsSync(other)) return t.skip("This volume already treats the names as identical.");
+  writeFileSync(other, "Different.");
+  assert.deepEqual(readUserSkillFiles().skills, []);
+  assert.throws(() => update("1. changed"), /conflict/i);
+  assert.deepEqual(historyVersions("demo"), []);
+});
+
+test("an upper-case text extension converts once and keeps the original name and history", () => {
+  const path = join(SKILLS_DIR, "Demo.TXT");
+  writeFileSync(path, "Read the original.");
+  assert.equal(readSkillFile("demo").path, path);
+  editSkill({ name: "demo", text: "Read the new copy." });
+  assert.equal(existsSync(path), false);
+  assert.deepEqual(readUserSkillFiles().skills.map(file => file.filename), ["Demo.md"]);
+  assert.equal(undoSkillChange("DEMO", 2).action, "restored");
+  assert.equal(readSkillFile("demo").raw, "Read the original.");
+});
+
+test("an old Undo cannot remove a new skill that reused the name with different capitalization", () => {
+  const original = create("1. original", "Demo");
+  archiveSkill("Demo");
+  const replacement = create("1. replacement", "demo");
+  assert.throws(() => undoSkillChange("Demo", original.version), /changed since/);
+  assert.ok(replacement.version > original.version);
+  assert.match(readSkillFile("demo").body, /replacement/);
 });
 
 // --- #41: version numbers after an undo ------------------------------------------------------
