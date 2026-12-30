@@ -52,16 +52,17 @@ function standInWindow() {
 // with nothing; `emit` delivers a DevTools event.
 function standInTab() {
   const sent = [];
-  let onMessage = () => {};
+  let onMessage = () => {}, onDetach = () => {};
   const webContents = {
     debugger: {
-      on(name, handler) { if (name === "message") onMessage = handler; },
+      on(name, handler) { if (name === "message") onMessage = handler; if (name === "detach") onDetach = handler; },
       isAttached: () => true, attach() {}, detach() {},
       sendCommand: async (method, params, sessionId) => { sent.push({ method, params, ...(sessionId ? { sessionId } : {}) }); return {}; },
     },
     isDestroyed: () => false, isLoadingMainFrame: () => false, getURL: () => "https://shop.example/", getTitle: () => "Shop",
   };
-  return { webContents, sent, emit: (method, params, sessionId) => onMessage({}, method, params, sessionId) };
+  return { webContents, sent, emit: (method, params, sessionId) => onMessage({}, method, params, sessionId),
+    detach: () => onDetach({}, "target closed") };
 }
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -294,6 +295,117 @@ test("each held dialog has an id of its own, so the same question asked twice is
   assert.equal(driver.pendingDialog(), null);
   assert.doesNotMatch(JSON.stringify(answered), /"id"/);
 });
+
+// Each fulfillment can finish independently, including after a timeout,
+// another prompt or the page going away.
+async function dialogTab(options) {
+  const tab = standInTab(), attempts = [];
+  const driver = createPageDriver(tab.webContents, options);
+  await driver.prepare();
+  const token = /"([a-f0-9]{24})"/.exec(tab.sent.find(command => command.method === "Page.addScriptToEvaluateOnNewDocument").params.source)[1];
+  const ask = requestId => {
+    const question = { type: "confirm", message: "Continue?" };
+    const url = `https://shop.example${DIALOG_PATH}${token}?d=${encodeURIComponent(JSON.stringify(question))}`;
+    tab.emit("Fetch.requestPaused", { requestId, request: { url } });
+  };
+  const send = tab.webContents.debugger.sendCommand;
+  tab.webContents.debugger.sendCommand = (method, params) => {
+    if (method !== "Fetch.fulfillRequest") return send(method, params);
+    const delivery = Promise.withResolvers();
+    attempts.push({ requestId: params.requestId, ...delivery });
+    return delivery.promise;
+  };
+  ask("first");
+  const first = driver.pendingDialog();
+  return { tab, driver, ask, first, attempts };
+}
+
+test("a dialog waits for delivery, rejects a failed answer and never consumes the next question", async () => {
+  const { driver, ask, first, attempts } = await dialogTab();
+  const sending = driver.answerDialog(first.id, true);
+  assert.deepEqual(driver.pendingDialog(), first);
+  assert.equal(await driver.answerDialog(first.id, true), false, "no second click during delivery");
+  await assert.rejects(driver.run("dialog", { dialogId: first.id, accept: true }), /already being answered/i);
+  assert.equal(attempts.length, 1);
+  attempts[0].reject(new Error("private page details"));
+  await assert.rejects(sending, error => /dialog answer/i.test(error.message) && !/private/.test(error.message));
+  assert.deepEqual(driver.pendingDialog(), first);
+  const retry = driver.run("dialog", { dialogId: first.id, accept: false });
+  ask("second");
+  attempts[1].resolve({});
+  const result = await retry;
+  assert.deepEqual(result.answered, { type: "confirm", accepted: false });
+  const second = driver.pendingDialog();
+  assert.notEqual(second.id, first.id);
+  assert.equal(await driver.answerDialog(first.id, true), false);
+  assert.deepEqual(attempts.map(item => item.requestId), ["first", "first"]);
+  const next = driver.answerDialog(second.id, false);
+  assert.equal(attempts[2].requestId, "second");
+  attempts[2].resolve({});
+  assert.equal(await next, true);
+  assert.equal(driver.pendingDialog(), null);
+});
+
+test("a stalled dialog answer times out and a late acknowledgment cannot remove a replacement", { timeout: 2_000 }, async () => {
+  const { tab, driver, ask, first, attempts } = await dialogTab({ dialogTimeoutMs: 60 });
+  const sending = driver.run("dialog", { dialogId: first.id, accept: true });
+  await assert.rejects(sending, error => error.sentToPage && /timed out/i.test(error.message));
+  assert.deepEqual(driver.pendingDialog(), first);
+  tab.emit("Page.frameNavigated", { frame: { id: "main" } });
+  ask("replacement");
+  const replacement = driver.pendingDialog();
+  assert.notEqual(replacement.id, first.id);
+  attempts[0].resolve({});
+  await settle();
+  assert.deepEqual(driver.pendingDialog(), replacement);
+  assert.equal(attempts.length, 1);
+});
+
+test("Stop ends the wait for a dialog answer while a late delivery retires only its own question", { timeout: 2_000 }, async () => {
+  const { driver, first, ask, attempts } = await dialogTab();
+  const controller = new AbortController();
+  const sending = driver.run("dialog", { dialogId: first.id, accept: true }, controller.signal);
+  controller.abort(new Error("Stopped"));
+  await assert.rejects(sending, /Stopped/);
+  ask("second");
+  assert.deepEqual(driver.pendingDialog(), first);
+  attempts[0].resolve({});
+  await settle();
+  assert.notEqual(driver.pendingDialog().id, first.id);
+  assert.equal(attempts.length, 1);
+});
+
+test("a tab closing as the acknowledged dialog is removed keeps the confirmed answer", async () => {
+  let close;
+  const { tab, driver, first, attempts } = await dialogTab({ onDialogChange: () => close?.() });
+  close = tab.detach;
+  const sending = driver.run("dialog", { dialogId: first.id, accept: true });
+  attempts[0].resolve({});
+  const result = await sending;
+  assert.equal(result.tab_closed, true);
+  assert.deepEqual(result.answered, { type: "confirm", accepted: true });
+});
+
+for (const when of ["before", "after"]) {
+  test(`a tab closing ${when} the dialog answer is acknowledged`, { timeout: 2_000 }, async () => {
+    const { tab, driver, first, attempts } = await dialogTab();
+    const sending = driver.run("dialog", { dialogId: first.id, accept: true, snapshot: true });
+    if (when === "after") { attempts[0].resolve({}); await settle(); }
+    tab.detach();
+    const result = await sending;
+    assert.equal(result.tab_closed, true);
+    assert.equal(result.page, undefined);
+    if (when === "before") {
+      attempts[0].reject(new Error("target gone"));
+      assert.equal(result.outcome_unknown, true);
+      assert.equal(result.ok, undefined);
+      assert.equal(result.answered, undefined);
+    } else {
+      assert.equal(result.ok, true);
+      assert.deepEqual(result.answered, { type: "confirm", accepted: true });
+    }
+  });
+}
 
 test("a print request is answered at once and is never a dialog to answer", async () => {
   const tab = standInTab();

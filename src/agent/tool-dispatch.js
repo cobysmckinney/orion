@@ -10,7 +10,8 @@
 import { MAX_PARALLEL_TOOLS, APPROVALS_PATH } from "../constants.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { isReadOnlyTool, TOOL_DEFINITIONS } from "../tool-definitions.js";
-import { boundToolResult, toolResultData, toolOperationKey, toolResultFingerprint, awaitWithSignal, isToolFailure } from "../tool-results.js";
+import { boundToolResult, toolResultData, toolOperationKey, toolResultFingerprint, awaitWithSignal,
+  failedToolState, isToolFailure, toolResultState } from "../tool-results.js";
 import { toolResultMessage } from "../protocol.js";
 import { referenceLargeResult } from "../result-store.js";
 import { toolStepSummary } from "../tool-presentation.js";
@@ -78,7 +79,7 @@ export function groupToolBatches(tools, definitions) {
 export function summarizeToolResult(result = {}, tool = null) {
   result ??= {};
   if (result.error) return result.error;
-  return toolStepSummary(tool, result, isToolFailure(result));
+  return toolStepSummary(tool, result);
 }
 
 export const yieldToEventLoop = () => new Promise((resolve) => setImmediate(resolve));
@@ -499,7 +500,7 @@ export function installToolDispatch(ctx) {
           reason = "The action didn't run.";
           return result;
         }
-        if (!result || isToolFailure(result) || result.outcome_unknown) return result;
+        if (!result || toolResultState(result, tool) !== "submitted") return result;
         reason = "The task or approval rules changed.";
         try {
           const stillValid = () => active() && !current.pendingUpdate && current.steeringRevision === proposalRevision && approvalRulesUnchanged(approvalRules);
@@ -592,32 +593,30 @@ export function installToolDispatch(ctx) {
     turn.failureStop = "";
     // A direct call to a tool of an unloaded group loads the group.
     const loadedGroups = toolset.autoActivate(tools);
-    let sequenceFailure = "";
+    let sequenceFailure = null;
     // Results recorded since the last checkpoint. The next batch's
     // pre-dispatch checkpoint saves them; otherwise one save after the loop.
     let unsaved = false;
-    for (const batch of groupToolBatches(tools, toolset.definitions)) {
+    for (const group of groupToolBatches(tools, toolset.definitions)) {
       if (!isCurrent(current) || signal.aborted || turn.failureStop) break;
-      if (current.pendingUpdate) {
-        for (const { tool, index } of batch) {
-          const result = { error: 'Not executed: task update received; proposal rejected.', not_executed: true };
-          recordActivity(turn, tool, result, true);
-          history[resultStart + index] = toolResultMessage(tool, result, mode);
+      // After a failed read or unmet condition, other reads can run. After a
+      // failed change, even later reads may assume that it took effect.
+      // Peers in the failing batch have already settled.
+      const batch = [];
+      for (const item of group) {
+        const { tool, index } = item;
+        if (!current.pendingUpdate && (!sequenceFailure || (sequenceFailure.readOnly && readOnly(turn, tool)))) {
+          batch.push(item);
+          continue;
         }
+        const error = current.pendingUpdate ? "Not executed: task update received; proposal rejected."
+          : `Not executed: an earlier operation in this reply ${sequenceFailure.reason}.`;
+        const result = { error, not_executed: true };
+        recordActivity(turn, tool, result, true);
+        history[resultStart + index] = toolResultMessage(tool, result, mode);
         unsaved = true;
-        continue;
       }
-      // A failed state-changing step ends the sequence: later steps were
-      // planned on the assumption that it succeeded.
-      if (sequenceFailure) {
-        for (const { tool, index } of batch) {
-          const result = { error: `Not executed: an earlier operation in this reply (${sequenceFailure}) failed.`, not_executed: true };
-          recordActivity(turn, tool, result, true);
-          history[resultStart + index] = toolResultMessage(tool, result, mode);
-        }
-        unsaved = true;
-        continue;
-      }
+      if (!batch.length) continue;
       const last = batch[batch.length - 1].index;
       const results = await dispatchBatch(turn, batch, tools, resultStart);
       // A replaced conversation owns no UI/history writes, even if an
@@ -626,7 +625,7 @@ export function installToolDispatch(ctx) {
       for (const [i, { tool, index }] of batch.entries()) {
         if (results[i].status === "rejected") throw results[i].reason;
         const { result, whole, durationMs } = results[i].value;
-        recordToolOutcome(turn, tool, result);
+        const state = recordToolOutcome(turn, tool, result);
         // What the request carries: a large result is saved in the
         // conversation's folder and sent as a preview (src/result-store.js),
         // from the whole result, not the bounded copy (#990).
@@ -644,7 +643,12 @@ export function installToolDispatch(ctx) {
             (turn.resultPreviews ??= new WeakMap()).set(message, shorter);
           }
         }
-        if (isToolFailure(result) && !result.blocked_by_verification && !readOnly(turn, tool)) sequenceFailure ||= tool.name;
+        if (state !== "submitted" && !result.blocked_by_verification && (!sequenceFailure || sequenceFailure.readOnly)) {
+          const reason = state === "outcome_unknown" ? "has an unknown outcome"
+            : state === "not_executed" ? "did not run"
+            : state === "failed" ? "failed" : "did not meet its condition";
+          sequenceFailure = { reason: `(${tool.name}) ${reason}`, readOnly: readOnly(turn, tool) };
+        }
       }
       unsaved = true;
       if (last < tools.length - 1) await yieldToEventLoop();
@@ -761,10 +765,14 @@ export function installToolDispatch(ctx) {
   // Updates the frame's loop detection, pending screenshot and
   // outstanding-verification state in call order.
   function recordToolOutcome(turn, tool, result) {
-    const failed = isToolFailure(result);
+    const state = toolResultState(result, tool);
+    const failed = failedToolState(state);
     ctx.recordToolCall(turn, tool, result, failed, failed ? summarizeToolResult(result, tool) : "");
     turn.onToolOutcome?.(tool, result, failed);
-    detectRepetition(turn, tool, result, failed);
+    // A wait on ongoing work may legitimately return the same progress
+    // for several intervals. It is still bounded by the request budget.
+    if (state === "waiting") turn.repeat = null;
+    else detectRepetition(turn, tool, result, failed);
     queueFeatureImage(turn, tool, result);
     if (!turn.agent && ctx.queuedImages.length) {
       turn.pendingImages.push(...ctx.queuedImages);
@@ -776,8 +784,9 @@ export function installToolDispatch(ctx) {
     // one that can make changes counts as a mutation, like any other call.
     // Keeping notes (update_plan, task_notes, ...) or asking the user looks
     // at nothing, so it never stands in for reading a change back.
-    if (readOnly(turn, tool)) turn.observedSinceMutation ||= observes(tool);
+    if (readOnly(turn, tool)) turn.observedSinceMutation ||= state === "submitted" && observes(tool);
     else if (!result.blocked_by_verification) turn.observedSinceMutation = false;
+    return state;
   }
 
   // Stops the turn after three consecutive identical failing calls, or three
@@ -832,7 +841,7 @@ export function installToolDispatch(ctx) {
   // means the model lost track of what it already read. The note gives it a
   // chance to move on before the third repeat stops the turn.
   function withRepeatNote(turn, tool, result) {
-    if (isToolFailure(result) || !readOnly(turn, tool)) return result;
+    if (isToolFailure(result, tool) || !readOnly(turn, tool)) return result;
     if (turn.repeat?.key !== toolOperationKey(tool) || turn.repeat.sameResults < 2) return result;
     return { ...result, gizmo_note: "This exact call already returned this same result earlier in this request, and nothing has changed. " +
       "Use the earlier result instead of repeating the call; a third identical call stops the request." };
