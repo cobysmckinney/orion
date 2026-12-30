@@ -54,7 +54,7 @@ function recordUsage(info) {
 function activeMemories(priorMemoryNames) {
   try {
     const { memories, generation } = memoryView({ reserveNames: priorMemoryNames });
-    return { memories: memories.filter(memory => memory.status === "active"), generation };
+    return { memories, generation };
   } catch (error) { recordDiagnostic("learning_memories_failed", { error }); return { memories: [] }; }
 }
 
@@ -131,7 +131,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       const replaces = proposal.memory?.replaces;
       // The digest shows the index, never the complete memory. Even an
       // update under a new name would retire facts the reviewer could not see.
-      const mode = replaces || initialMode === "suggest" ? "suggest" : latest;
+      const mode = replaces || proposal.memory?.valid_through || initialMode === "suggest" ? "suggest" : latest;
       const result = applyProposal(proposal, { mode, sessionId: event.conversationId ?? "", skills: event.skills ?? [],
         priorMemoryNames, reviewedMemories, seenSkills });
       recordDiagnostic("learning_reflection", { kind: reason, action: proposal.action, outcome: result.status, mode,

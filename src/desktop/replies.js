@@ -13,6 +13,7 @@ import { savedAttachmentPath } from "../attachment-path.js";
 import { requireArtifactFile } from "./artifact-files.js";
 import { forBot } from "./data.js";
 import { listMemories, memoryRevision } from "../memory.js";
+import { memoryExpired } from "../memory-validity.js";
 
 export function activeReply(chats, chatId, id) {
   const chat = chats.get(chatId);
@@ -73,7 +74,7 @@ function details(current) {
       const memory = memories.get(source.label);
       const { stamp, ...row } = source;
       if (preference(row.label)) row.title = "Saved preference";
-      if (memory?.status !== "active") return row;
+      if (memory?.status !== "active" || memoryExpired(memory.valid_through)) return row;
       const revision = memoryRevision(memory);
       const excluded = memory.auto_recall === "off";
       // Resolve an unchanged, short preference on demand. Never keep a

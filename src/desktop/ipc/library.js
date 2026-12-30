@@ -56,7 +56,7 @@ export default [
   learning('view', 'learning', {
     params: [bot],
     returns: '`{ mode, dailyLimit, suggestions, memorySuggestions, archived, skillWarnings }`',
-    notes: '`mode`: `auto`, `suggest` or `off` (`LEARNING` in `{dataDir}/config`). `suggestions` are for the Skills page; suggested memories are in `memorySuggestions` (`{ id, kind: \'memory\', createdAt, reason, name, title, preview }`), reviewed on the Memory page with `decide`. A proposed replacement includes `replaces` plus either `previous` (description and content) and `revision`, or `stale: true`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot\'s skills folder that did not load (too long, a malformed metadata block, unreadable): the file\'s name and the reason, never its text. The same lines go to Activity once per change; the Skills page does not show them yet.',
+    notes: '`mode`: `auto`, `suggest` or `off` (`LEARNING` in `{dataDir}/config`). `suggestions` are for the Skills page; suggested memories are in `memorySuggestions` (`{ id, kind: \'memory\', createdAt, reason, name, title, preview, validThrough? }`), reviewed on the Memory page with `decide`. A proposed replacement includes `replaces` plus either `previous` (description, content and optional last day) and `revision`, or `stale: true`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot\'s skills folder that did not load (too long, a malformed metadata block, unreadable): the file\'s name and the reason, never its text. The same lines go to Activity once per change; the Skills page does not show them yet.',
   }),
   learning('teamwork', 'teamwork', {
     returns: '`{ scope, pairs }`',
@@ -104,12 +104,12 @@ export default [
   // text: a suggested skill as the user edited it before approving.
   learning('decide', 'learning-suggestion', {
     params: [bot, arg('suggestionId', v.string()), arg('decision', v.oneOf('approve', 'reject')), arg('text', v.nullOr(v.string()), { default: null }),
-      arg('revision', v.string({ min: 64, max: 64 }), { optional: true })],
+      arg('revision', v.string({ min: 64, max: 64 }), { optional: true }), arg('validThrough', v.string({ max: 10 }), { optional: true })],
     invalid: 'Invalid suggestion.',
     rules: [['nullUnless', 'text', 'decision', 'approve']],
     returns: 'view',
-    notes: 'Use `approve` or `reject` for a queued suggestion. With `approve`, pass the `revision` from the skill or memory comparison. If the original changed, approval is refused and stays pending. An optional `text` for an editable suggestion replaces the proposal after the usual checks. Check `warning` in the returned view for an incomplete archive.',
-    signature: 'decide(botId, suggestionId, decision, text?, revision?)',
+    notes: 'Use `approve` or `reject` for a queued suggestion. With `approve`, pass the `revision` from the skill or memory comparison. If the original changed, approval is refused and stays pending. A memory approval can set `validThrough` (YYYY-MM-DD, empty to clear). An optional `text` for an editable skill replaces the proposal after the usual checks. Check `warning` in the returned view for an incomplete archive.',
+    signature: 'decide(botId, suggestionId, decision, text?, revision?, validThrough?)',
   }),
   // A personal skill's Markdown for the editor, and saving an edit of it as a new version.
   learning('source', 'learning-source', {

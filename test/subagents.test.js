@@ -389,6 +389,33 @@ test("a brief's fields reach the subagent in their own sections", async () => {
   agent.quit();
 });
 
+test("a helper's own memory index drops a dated entry when the day changes between rounds", async t => {
+  const { saveMemory, deleteMemory } = await import("../src/memory.js");
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2027, 2, 12, 23, 59).getTime() });
+  saveMemory({ name: "pickup", description: "South Gate depot", content: "South Gate", valid_through: "2027-03-12" });
+  saveMemory({ name: "van", description: "Blue van", content: "Van number two." });
+  const { api, sent } = router({
+    root: delegating(["delegate_task", { agent: "researcher", task: "Check the pickup location" }]),
+    child: sub => {
+      if (sub.rounds) return report({});
+      t.mock.timers.tick(120_000);
+      return callsWith(["memory_search", { query: "pickup" }]);
+    },
+  });
+  const { agent } = await agentWith(api);
+  try {
+    await agent.submit("Where is pickup?");
+    const [first, next] = sent.filter(entry => entry.sub);
+    assert.match(first.sub.text, /South Gate depot/);
+    assert.doesNotMatch(next.sub.text, /South Gate/);
+    assert.match(next.sub.text, /Blue van/);
+  } finally {
+    await agent.quit();
+    deleteMemory("pickup");
+    deleteMemory("van");
+  }
+});
+
 test("folder instructions stay out of every subagent request, including work on named files", async () => {
   const guidance = "# Project rules\nAlways use tabs.\n";
   writeFileSync(join(workspace, "AGENTS.md"), guidance);

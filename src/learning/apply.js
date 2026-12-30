@@ -2,6 +2,7 @@
 // existing skills, runs the safety checks, then writes the skill (auto mode)
 // or queues it for review (suggest mode).
 import { saveMemory, listMemories, memoryRevision } from "../memory.js";
+import { validMemoryDate } from "../memory-validity.js";
 import { readBundledSkills } from "../extensions.js";
 import { checkSkillSafety, checkMemorySafety } from "./safety.js";
 import { saveLearnedSkill, readSkillFile, archiveSkill, skillMatches, skillSnapshot, lastActivity, SKILL_FILE_NAME } from "./skill-store.js";
@@ -87,7 +88,7 @@ function noticeText(result) {
 // A learned memory may not reuse an existing name unless it says it replaces
 // that memory. replaces naming itself rewrites in place; another name retires
 // that memory (saveMemory checks it). Returns { memory, revision } or { rejected }.
-function memoryToSave(proposed, { reviewedMemories, priorMemoryNames = reviewedMemories, expectedMemoryRevision }) {
+function memoryToSave(proposed, { reviewedMemories, priorMemoryNames = reviewedMemories, expectedMemoryRevision, clearValidThrough = false }) {
   const { replaces, ...memory } = proposed;
   const stored = listMemories();
   const destination = stored.find(item => item.name === memory.name);
@@ -104,7 +105,9 @@ function memoryToSave(proposed, { reviewedMemories, priorMemoryNames = reviewedM
     return { rejected: "stale" };
   }
   const candidates = original ? [original] : stored;
-  if (candidates.some(item => item.status === "active" && sameMemoryFact(item, memory))) {
+  // An update can change only the last day. A repeat of the same fact cannot.
+  const lastDay = clearValidThrough ? undefined : memory.valid_through ?? (replaces === memory.name ? original?.valid_through : undefined);
+  if (candidates.some(item => item.status === "active" && (!original || item.valid_through === lastDay) && sameMemoryFact(item, memory))) {
     return { rejected: "memory_duplicate" };
   }
   return { memory: replaces && replaces !== memory.name ? { ...memory, replaces } : memory, revision };
@@ -138,12 +141,15 @@ function suggest(change) {
 // always queued for review.
 // Returns a result with a notice text, or { status: "rejected"|"skipped"|"deferred", reasons }.
 export function applyProposal(proposal, { mode, sessionId = "", skills = [], seenSkills = null,
-  priorMemoryNames, reviewedMemories, expectedMemoryRevision }) {
+  priorMemoryNames, reviewedMemories, expectedMemoryRevision, clearValidThrough = false }) {
   if (!proposal || proposal.action === "none") return { status: "skipped", reasons: ["none"] };
   if (proposal.action === "save_memory") {
     const safety = checkMemorySafety(proposal.memory);
     if (!safety.ok) return { status: "rejected", kind: "memory", reasons: safety.reasons };
-    const target = memoryToSave(proposal.memory, { priorMemoryNames, reviewedMemories, expectedMemoryRevision });
+    if (proposal.memory.valid_through !== undefined && !validMemoryDate(proposal.memory.valid_through)) {
+      return refused("memory", "invalid", "Choose a valid last day.");
+    }
+    const target = memoryToSave(proposal.memory, { priorMemoryNames, reviewedMemories, expectedMemoryRevision, clearValidThrough });
     if (target.rejected === "stale") return refused("memory", "stale", "This memory changed or is no longer active. Review the latest copy on the Memory page.");
     if (target.rejected) return { status: "rejected", kind: "memory", reasons: [target.rejected] };
     if (mode === "suggest") {
@@ -153,7 +159,7 @@ export function applyProposal(proposal, { mode, sessionId = "", skills = [], see
     try {
       // A guess, with the conversation it was taken from.
       saved = saveMemory({ ...target.memory, provenance: "inferred" },
-        { learnedFrom: sessionId || undefined, reviewedRevision: target.revision ?? null, keepPrevious: true });
+        { learnedFrom: sessionId || undefined, reviewedRevision: target.revision ?? null, keepPrevious: true, clearValidThrough });
     } catch (error) { return refused("memory", error.code === "ESTALE" ? "stale" : "memory_refused", error.message); }
     // Creation Undo deletes a new record. An in-place edit carries its own
     // restore copy and must never be registered for deletion.
@@ -188,8 +194,12 @@ export function applyProposal(proposal, { mode, sessionId = "", skills = [], see
 // Approves a queued suggestion: re-checked against the skills as they are now.
 // It leaves the queue only once it is applied; refused (the result says why)
 // or failed with an error, it stays for another try or a rejection.
-export function approveSuggestion(id, revision) {
-  const result = applySuggestion(findSuggestion(id), revision);
+export function approveSuggestion(id, revision, validThrough) {
+  const suggestion = findSuggestion(id);
+  if (validThrough !== undefined && (suggestion.kind !== "memory" || (validThrough !== "" && !validMemoryDate(validThrough)))) {
+    throw new Error("Choose a valid last day for a memory.");
+  }
+  const result = applySuggestion(suggestion, revision, validThrough);
   if (result.status === "applied") removeApplied(id);
   return result;
 }
@@ -200,13 +210,14 @@ export function removeApplied(id) {
   try { takeSuggestion(id, { applied: true }); } catch { /* stays listed; rejecting it removes it */ }
 }
 
-function applySuggestion(suggestion, revision) {
+function applySuggestion(suggestion, revision, validThrough) {
   if (suggestion.kind === "notebook") return applyNotebook(suggestion);
   if (suggestion.kind === "memory") {
     if (revision !== undefined && suggestion.expectedMemoryRevision !== undefined && revision !== suggestion.expectedMemoryRevision) {
       return refused("memory", "stale", "This comparison is out of date. Review the latest copy on the Memory page.");
     }
-    return applyProposal({ action: "save_memory", memory: suggestion.memory }, { mode: "auto", sessionId: suggestion.sessionId,
+    const memory = validThrough === undefined ? suggestion.memory : { ...suggestion.memory, valid_through: validThrough || undefined };
+    return applyProposal({ action: "save_memory", memory }, { mode: "auto", sessionId: suggestion.sessionId, clearValidThrough: validThrough === "",
       // Older suggestions may only have the revision shown on the page.
       expectedMemoryRevision: suggestion.expectedMemoryRevision ?? revision });
   }

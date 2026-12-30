@@ -297,6 +297,30 @@ test("the unattended runner loads the owning bot's library and keeps that owner 
   assert.throws(() => readSessionExcerpt(result.sessionId), /No readable saved session/);
 });
 
+test("scheduled recall respects each owner's last day even for the same name and scope", async t => {
+  const { memoryView } = await import("../src/memory.js");
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2027, 2, 12, 23, 59).getTime() });
+  const a = bot("Research"), b = bot("Writing");
+  forBot(saveMemory)(a.id, { ...memory("TemporaryAddress"), valid_through: "2027-03-12" });
+  forBot(saveMemory)(a.id, memory("KeepVan", "van"));
+  forBot(saveMemory)(b.id, { ...memory("CurrentAddress"), valid_through: "2027-03-13" });
+  const first = [a, b].map(owner => forBot(memoryView)(owner.id));
+  assert.deepEqual(first.map(view => view.memories.length), [2, 1]);
+  t.mock.timers.tick(120_000);
+  for (const owner of [a, b]) {
+    const sent = [];
+    const result = await runJobHere(task(owner).id, {
+      createAgent: (ui, options) => createAgent(ui, { ...options, processHooks: false, loadCustomTools: async () => [],
+        executeLlmCall: async messages => { sent.push(JSON.stringify(messages)); return done(); } }),
+    });
+    assert.equal(result.outcome, "Finished");
+    assert.match(sent[0], owner === a ? /KeepVan/ : /CurrentAddress/);
+    assert.doesNotMatch(sent[0], owner === a ? /TemporaryAddress|CurrentAddress/ : /TemporaryAddress|KeepVan/);
+  }
+  assert.equal(forBot(memoriesView)(a.id).find(item => item.name === "digest").expired, true);
+  assert.equal(forBot(memoriesView)(b.id)[0].expired, false);
+});
+
 test("file tools can open a long skill from their own library but cannot bypass recall through the data folder", async () => {
   const { boundedSearchFilesTool } = await import("../src/search-worker.js");
   const a = bot("Research"), b = bot("Writing");

@@ -554,7 +554,7 @@ memoryFixture('office-city-2', ['description: Office is in Austin', 'type: fact'
 // A memory Gizmo proposed while learning was set to "suggest".
 mkdirSync(join(fixture, '.edith/learning'), { recursive: true });
 writeFileSync(join(fixture, '.edith/learning/suggestions.json'), JSON.stringify([{ id: 's-0123456789ab', createdAt: '2026-09-20T09:00:00.000Z', kind: 'memory', sessionId: '', reason: '',
-  memory: { name: 'prefers-tea', description: 'Prefers green tea', type: 'preference', content: 'Green tea, no sugar.' } }]));
+  memory: { name: 'prefers-tea', description: 'Prefers green tea', type: 'preference', content: 'Green tea, no sugar.', valid_through: '2037-03-12' } }]));
 // Saved as 6.4 saves them: allow_computer stays in the file and is ignored (#828).
 writeFileSync(join(fixture, '.edith/schedule.json'), JSON.stringify({ jobs: [{
   id: 'f1f1f1f1', name: 'Morning inbox summary', schedule: '0 8 * * 1-5', prompt: 'Summarize unread email.', workspace: fixture,
@@ -4405,7 +4405,13 @@ try {
   assert.match(await js(`${memoryRows}[2].querySelector('.row-facts')?.textContent`), /ReplacesOffice is in Berlin\. Forgetting this memory makes that one current again\./);
   await js(`${memoryRows}[0].querySelector('.row-head').click()`);
   await shot('memory');
-  // Approving the suggestion saves it as a guess and empties the Suggested section.
+  // Review the exact last day and change it before approving. An expired
+  // memory stays inspectable, and editing the date renews just that memory.
+  const reviewDate = '.memory-review input[aria-label="Valid through"]';
+  assert.equal(await js(`document.querySelector('${reviewDate}').value`), '2037-03-12');
+  assert.match(await js("document.querySelector('.memory-review small').textContent"), /2037/);
+  await fill(reviewDate, '2001-03-12');
+  await until("document.querySelector('.memory-review small').textContent.includes('Expired')");
   await js("[...document.querySelectorAll('section[aria-label=\"Suggested memories\"] button')].find(button => button.textContent === 'Remember this').click()");
   await until(`!document.querySelector('section[aria-label="Suggested memories"]') && ${memoryRows}.some(row => row.textContent.includes('Prefers green tea'))`);
   assert.equal(await js(`${memoryRows}.find(row => row.textContent.includes('Prefers green tea')).querySelector('.tag-brass')?.textContent`), 'Gizmo inferred');
@@ -4438,6 +4444,19 @@ try {
   await js("[...document.querySelectorAll('.memory-status-actions button')].find(button => button.textContent.startsWith('Review inferred')).click()");
   await until(`${memoryRows}.length === 1 && ${memoryRows}[0].textContent.includes('Prefers green tea')`);
   assert.equal(await js("document.querySelector('main[aria-label=Memory] input[type=search]').value"), '');
+  await js("[...document.querySelectorAll('.memory-status-actions button')].find(button => button.textContent === 'Clear filters').click()");
+  await until(`${memoryRows}.length === 4`);
+  const tea = 'main[aria-label=Memory] [data-memory-name="prefers-tea"]';
+  await until(`document.querySelector('${tea}').textContent.includes('Expired')`);
+  await clickBot(tea + ' .row-head');
+  assert.match(await js(`document.querySelector('${tea} .row-facts').textContent`), /Valid through.*2001/);
+  await js(`[...document.querySelectorAll('${tea} button')].find(button => button.textContent.trim() === 'Edit').click()`);
+  const renew = tea + ' input[aria-label="Valid through"]';
+  await until(`document.querySelector('${renew}')?.value === '2001-03-12'`);
+  await fill(renew, '2099-03-12');
+  await clickBot(tea + ' button[type=submit]');
+  await until(`document.querySelector('${tea} .row-title').textContent.includes('Valid through 2099-03-12')`);
+  assert.ok(await js("orion.memories(null).then(rows => rows.some(row => row.name === 'prefers-tea' && !row.expired && row.validThrough === '2099-03-12'))"));
   // Four current memories, including the newly accepted suggestion. The
   // earlier version is retained but is no longer a separate active memory.
   await clickBot('#place-back');

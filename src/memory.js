@@ -12,6 +12,7 @@ import { SESSION_ID_PATTERN as CONVERSATION_PATTERN } from "./constants.js";
 import { botCache, botKnowledge, knowledgeDirectory } from "./bot-knowledge.js";
 import { rankTerms, tokenize } from "./search-terms.js";
 import { memoryFeatures, memoryPassage, rankRecall, recallQuery, recallTerms } from "./memory-recall.js";
+import { localMemoryDay, memoryExpired, validMemoryDate } from "./memory-validity.js";
 import { prepareEmbeddingModel } from "./memory-embedding.js";
 import { encodeMemory, queryWords, semanticCandidates, semanticMatches } from "./memory-semantic.js";
 import { oneLine, holdsControlCharacters } from "./plain-text.js";
@@ -55,6 +56,7 @@ export function parseMemory(text, fallbackName = "") {
     const field = /^([a-z_]+):\s*(.*)$/.exec(line);
     if (field) fields[field[1]] = field[2].trim();
   }
+  const dated = ["dated", "dated_off"].includes(fields.auto_recall);
   return {
     name: fields.name || fallbackName,
     description: fields.description || "",
@@ -64,10 +66,11 @@ export function parseMemory(text, fallbackName = "") {
     project: SCOPE_PATTERN.test(fields.project ?? '') ? fields.project : undefined,
     application: SCOPE_PATTERN.test(fields.application ?? '') ? fields.application : undefined,
     observed_at: DATE_PATTERN.test(fields.observed_at ?? '') ? fields.observed_at : undefined,
-    status: fields.status === "replaced" && fields.auto_recall !== "excluded" ? "replaced" : "active",
+    status: fields.status === "replaced" && fields.auto_recall !== "excluded" && !dated ? "replaced" : "active",
+    ...((dated || fields.valid_through !== undefined) && { valid_through: validMemoryDate(fields.valid_through) ? fields.valid_through : null }),
     replaces: NAME_PATTERN.test(fields.replaces ?? '') ? fields.replaces : undefined,
     replaced_by: NAME_PATTERN.test(fields.replaced_by ?? '') ? fields.replaced_by : undefined,
-    ...(["off", "excluded"].includes(fields.auto_recall) && { auto_recall: "off" }),
+    ...(["off", "excluded", "dated_off"].includes(fields.auto_recall) && { auto_recall: "off" }),
     learned_from: CONVERSATION_PATTERN.test(fields.learned_from ?? '') ? fields.learned_from : undefined,
     content: (match ? text.slice(match[0].length) : text).trim(),
   };
@@ -120,12 +123,15 @@ function formatMemory({ content, ...fields }, original) {
   // On a channel switch, earlier versions only know active and replaced.
   // Give them an inactive record with no stale backlink to reactivate it.
   // Here we still derive genuine successors from their own files.
-  if (fields.auto_recall === "off" && (fields.status === "active" || fields.replaced_by)) {
+  const dated = fields.valid_through !== undefined;
+  if ((dated || fields.auto_recall === "off") && (fields.status === "active" || fields.replaced_by)) {
     fields.status = "replaced";
-    fields.auto_recall = "excluded";
+    // Both 6.4 and builds with manual exclusion must see dated entries
+    // as retired, even before the cutoff. Only this reader knows the date.
+    fields.auto_recall = dated ? (fields.auto_recall === "off" ? "dated_off" : "dated") : "excluded";
     fields.replaced_by = undefined;
   }
-  return `${formatFrontMatter({ ...fields, learning_previous: undefined }, original)}\n${content}\n`;
+  return `${formatFrontMatter({ ...fields, auto_recall: fields.auto_recall, learning_previous: undefined }, original)}\n${content}\n`;
 }
 
 // Parsed records keyed by each file's identity, size and change times,
@@ -217,13 +223,23 @@ export function readMemory(name) {
   return listMemories().find((memory) => memory.name === name) ?? null;
 }
 
+export function recallableMemory(memory, day) {
+  return memory.status === "active" && memory.auto_recall !== "off" && !memoryExpired(memory.valid_through, day);
+}
+
 // A request uses one consistent read for its index, changes and excerpts.
 // The opaque token lets a turn reuse its ranking without holding the files.
 export function memoryView({ reserveNames } = {}) {
-  const stored = listMemories();
-  if (reserveNames) for (const memory of stored) reserveNames.add(memory.name);
-  const memories = stored.filter(memory => memory.auto_recall !== "off");
-  return { memories, generation: parsedCache().generation };
+  const all = listMemories();
+  if (reserveNames) for (const memory of all) reserveNames.add(memory.name);
+  const cache = parsedCache();
+  const day = localMemoryDay();
+  // File stamps and cached embeddings do not change at local midnight.
+  if (cache.day !== day) {
+    cache.day = day;
+    cache.generation = Symbol();
+  }
+  return { memories: all.filter(memory => recallableMemory(memory, day)), generation: cache.generation };
 }
 
 // A hand edit may leave the timestamp alone. Compare the values in the
@@ -231,7 +247,8 @@ export function memoryView({ reserveNames } = {}) {
 export function memoryRevision(memory) {
   const { description, type, updated, content, provenance, project, application, observed_at, replaces, learned_from } = memory;
   return createHash("sha256").update(JSON.stringify([description, type, updated, content, provenance,
-    project, application, observed_at, replaces, learned_from, ...(memory.auto_recall === "off" ? ["off"] : [])])).digest("hex");
+    project, application, observed_at, replaces, learned_from, ...(memory.auto_recall === "off" ? ["off"] : []),
+    ...(memory.valid_through !== undefined ? ["valid_through", memory.valid_through] : [])])).digest("hex");
 }
 
 const staleMemory = () => Object.assign(new Error("This memory changed elsewhere. Reopen Memory and review the latest copy before trying again."), { code: "ESTALE" });
@@ -274,8 +291,8 @@ const SAVE_FAILED = 'Memory storage failed; no replacement committed.';
 const DELETE_FAILED = 'Memory storage failed; nothing was deleted.';
 
 // The proposed memory and the check to run under the file lock.
-function memoryToSave({ name, description, type = "fact", content, provenance, project, application, observed_at, replaces, ...unsupported },
-    { learnedFrom, expectedRevision, reviewedRevision, checkBeforeSave, keepPrevious = false } = {}) {
+function memoryToSave({ name, description, type = "fact", content, provenance, project, application, observed_at, valid_through, replaces, ...unsupported },
+    { learnedFrom, expectedRevision, reviewedRevision, checkBeforeSave, keepPrevious = false, clearValidThrough = false } = {}) {
   if (Object.keys(unsupported).length) throw new Error('Unsupported memory fields; contradiction invalidation requires host-verified source and value evidence.');
   if (typeof name !== "string" || !NAME_PATTERN.test(name)) throw new Error("name must be lowercase letters, digits and dashes (1-64), like home-address or prefers-short-replies.");
   if (!MEMORY_TYPES.includes(type)) throw new Error(`type must be one of ${MEMORY_TYPES.join(", ")}.`);
@@ -293,6 +310,7 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
     throw new Error(`${name} holds text that looks like a credential, which Gizmo hides from the model. The user can edit or forget it on the Memory page.`);
   if (provenance !== undefined && !['user-explicit', 'inferred'].includes(provenance)) throw new Error('Invalid memory provenance; verified observation cannot be declared by a model.');
   scope(project); scope(application); observedDate(observed_at);
+  if (valid_through !== undefined && !validMemoryDate(valid_through)) throw new Error("Choose a real date for Valid through (YYYY-MM-DD).");
   if (learnedFrom !== undefined && (typeof learnedFrom !== 'string' || !CONVERSATION_PATTERN.test(learnedFrom))) throw new Error('Invalid conversation id.');
   const nextScope = { project: project ?? existing?.project, application: application ?? existing?.application };
   const moving = existing && !sameScope(existing, nextScope);
@@ -331,6 +349,7 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
   const memory = { name, description: oneLine(description, MAX_DESCRIPTION_CHARS), type, updated: new Date().toISOString(), content: content.trim(),
     provenance: provenance ?? existing?.provenance ?? 'inferred', ...nextScope,
     observed_at: observation, status: existing?.status ?? 'active', replaces: replaces ?? existing?.replaces,
+    valid_through: clearValidThrough ? undefined : valid_through ?? existing?.valid_through,
     ...(existing?.auto_recall === "off" && { auto_recall: "off" }),
     replaced_by: existing?.replaced_by, learned_from: learnedFrom ?? existing?.learned_from };
   if (!existing && memories.some(entry => retires(entry, memory)))
@@ -468,7 +487,7 @@ function memoryDeletion(name, expectedRevision) {
 // Whether a memory belongs to the given project/application context (an
 // unscoped memory belongs everywhere).
 function inScope(memory, context = {}) {
-  return memory.status === 'active' && memory.auto_recall !== "off" && (!memory.project || memory.project === context.project) &&
+  return recallableMemory(memory) && (!memory.project || memory.project === context.project) &&
     (!memory.application || memory.application === context.application);
 }
 
@@ -492,7 +511,7 @@ function memoryTerms(memory, files) {
 export function automaticRecallCandidates(userText, memories) {
   const message = " " + String(userText).normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ";
   const named = slug => !slug || message.includes(" " + slug.replaceAll("-", " ") + " ");
-  return memories.filter(memory => memory.status === "active" && memory.auto_recall !== "off" && named(memory.project) && named(memory.application));
+  return memories.filter(memory => recallableMemory(memory) && named(memory.project) && named(memory.application));
 }
 
 // A full store can contain four million characters. Prepare cold caches
@@ -508,7 +527,7 @@ export async function prepareMemorySearch(query, signal, { context, related = fa
   const cache = parsedCache();
   if (cache.prepared) return;
   const { generation } = cache;
-  const memories = candidates ?? (related ? all.filter(memory => memory.status === "active")
+  const memories = candidates ?? (related ? all.filter(relatedCandidate)
     : context ? searchCandidates(all, context, true) : automaticRecallCandidates(query, all));
   if (!memories.length) return;
   const current = () => generation === parsedCache().generation;
@@ -555,9 +574,11 @@ function memoryDocuments(memories) {
 export function rankMemories(query, memories) {
   const parsed = recallQuery(query);
   if (!parsed.terms.length) return [];
-  const documents = memoryDocuments(memories);
+  const documents = memoryDocuments(memories.filter(memory => !memoryExpired(memory.valid_through)));
   return semanticMatches(query, documents, rankRecall(parsed, documents), parsed.terms);
 }
+
+const relatedCandidate = memory => memory.status === "active" && !memoryExpired(memory.valid_through);
 
 // The Memory page already has the text. Let it apply its own filters to
 // current matches without sending vectors, paths or another copy of a note.
@@ -565,7 +586,7 @@ export async function relatedMemories(query) {
   if (typeof query !== "string" || !query.trim() || query.length > 512) throw new Error("Invalid memory query.");
   if (!queryWords(query)) return [];
   await prepareMemorySearch(query, undefined, { related: true });
-  const documents = memoryDocuments(listMemories().filter(memory => memory.status === "active"));
+  const documents = memoryDocuments(listMemories().filter(relatedCandidate));
   const { terms } = recallQuery(query);
   // A literal hit hidden by a page filter must not suppress other matches.
   // Keep partial word evidence so "bank account" cannot suggest a river bank.
@@ -579,7 +600,7 @@ export async function relatedMemories(query) {
 // carry their scope); with one, only that scope and unscoped memories.
 function searchCandidates(all, context, hasTerms) {
   const everyScope = hasTerms && !hasScope(context);
-  return all.filter(memory => memory.auto_recall !== "off" && (everyScope ? memory.status === "active" : inScope(memory, context)));
+  return all.filter(memory => everyScope ? recallableMemory(memory) : inScope(memory, context));
 }
 
 function searchEntries(query, limit, context) {
@@ -598,7 +619,7 @@ export function searchMemories(query, limit = 8, context = {}) {
 function scopeCounts(memories, context) {
   const counts = new Map();
   for (const memory of memories) {
-    if (memory.status !== 'active' || memory.auto_recall === "off" || inScope(memory, context)) continue;
+    if (!recallableMemory(memory) || inScope(memory, context)) continue;
     const label = scopeLabel(memory);
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
@@ -624,7 +645,7 @@ function indexText(memories, scopes) {
   let used = 0, omitted = 0;
   for (const memory of [...memories].sort((a, b) => b.updated.localeCompare(a.updated))) {
     const detail = memory.provenance === 'legacy' ? '' : `; ${memory.provenance}${memory.observed_at ? `, observed ${memory.observed_at}` : ''}`;
-    const line = `- ${memory.name} (${memory.type}): ${redactText(memory.description)}${detail}`;
+    const line = `- ${memory.name} (${memory.type}): ${redactText(memory.description)}${detail}${validityLabel(memory)}`;
     if (used + line.length > MAX_INDEX_CHARS) { omitted++; continue; }
     used += line.length + 1;
     lines.push(line);
@@ -650,7 +671,9 @@ export function memorySnapshot(memories = listMemories(), context = {}) {
 // What an index entry shows, with its time and scope. A hand edit may leave
 // `updated` alone; one that changes only the body leaves the entry true.
 const snapshotVersion = (memory) => JSON.stringify([memory.updated, memory.type, memory.description, memory.provenance,
-  memory.observed_at, memory.project, memory.application]);
+  memory.observed_at, memory.project, memory.application, memory.valid_through]);
+
+const validityLabel = memory => memory.valid_through ? `; valid through ${memory.valid_through}` : "";
 
 // A changed count also invalidates the prefix, including the last memory
 // leaving a scope. New entries and scopes can go after the prefix.
@@ -674,7 +697,7 @@ export function memoryChangesText(snapshot, memories = listMemories(), context =
   for (const memory of [...current].sort((a, b) => b.updated.localeCompare(a.updated))) {
     const before = snapshot.versions.get(memory.name);
     if (before === snapshotVersion(memory)) continue;
-    lines.push(`- ${memory.name} (${memory.type}): ${redactText(memory.description)} [${before === undefined ? "new" : "updated"}]`);
+    lines.push(`- ${memory.name} (${memory.type}): ${redactText(memory.description)}${validityLabel(memory)} [${before === undefined ? "new" : "updated"}]`);
   }
   const names = new Set(current.map(memory => memory.name));
   for (const name of snapshot.versions.keys()) if (!names.has(name)) lines.push(`- ${name}: deleted`);
@@ -696,11 +719,11 @@ export function memoryChangesText(snapshot, memories = listMemories(), context =
 // What memory_search shows the model. A memory saved before the credential
 // check may hold a secret: the file keeps it for the user, and the model
 // gets it redacted and marked so.
-function publicMemory({ name, description, type, updated, content, provenance, project, application, observed_at, status, replaces, replaced_by }) {
+function publicMemory({ name, description, type, updated, content, provenance, project, application, observed_at, valid_through, status, replaces, replaced_by }) {
   const shown = { description: redactText(description), content: redactText(content) };
   const redacted = shown.description !== description || shown.content !== content;
   return { name, description: shown.description, type, updated, content: shown.content, provenance, project, application, observed_at, status,
-    replaces, replaced_by, ...(project || application ? { scope: scopeLabel({ project, application }) } : {}), ...(redacted ? { redacted: true } : {}) };
+    ...(valid_through && { valid_through }), replaces, replaced_by, ...(project || application ? { scope: scopeLabel({ project, application }) } : {}), ...(redacted ? { redacted: true } : {}) };
 }
 
 // Bind the committed version to the exact host result, outside the JSON
@@ -735,7 +758,8 @@ export function memorySaveTool(args = {}) {
     memoryReviews.delete(args);
     if (reviewed && reviewed.owner !== botKnowledge().id) throw staleMemory();
     const saved = saveMemory(args, reviewed?.check);
-    const result = { action: saved.created ? "memory_created" : "memory_updated", name: saved.name };
+    const result = { action: saved.created ? "memory_created" : "memory_updated", name: saved.name,
+      ...(saved.valid_through && { valid_through: saved.valid_through }) };
     if (saved.created) creations.set(result, saved);
     return result;
   } catch (error) { return { error: error.message }; }
@@ -744,6 +768,7 @@ export function memorySaveTool(args = {}) {
 export function memorySearchTool(args = {}, { signal } = {}) {
   if (typeof args.name === "string" && args.name) {
     const memory = listMemories({ forSearch: true }).find(entry => entry.name === args.name);
+    if (memory && memoryExpired(memory.valid_through)) return { count: 0, memories: [], note: "That memory expired. Ask for current information." };
     return memory ? { count: 1, memories: [publicMemory(memory)] } : { count: 0, memories: [], note: `No memory named ${args.name}.` };
   }
   if (signal && args.query) return prepareMemorySearch(args.query, signal, { context: args }).then(() => {
@@ -801,9 +826,10 @@ export const MEMORY_TOOL_DEFINITIONS = [
       project: param.string("Optional project slug for a fact that holds only there; the index then counts it under that scope."),
       application: param.string("Optional application slug for a fact that holds only there; the index then counts it under that scope."),
       observed_at: param.string("Optional actual observation date in UTC ISO milliseconds; not a verification claim."),
+      valid_through: param.string("Explicit last local day for a temporary fact (YYYY-MM-DD). Never infer from age. Asks for confirmation."),
       replaces: param.string("Optional existing name to retire while keeping it inspectable/deletable."),
     }, ["name", "description", "type", "content"], {
-      approval: "never",
+      approval: args => args.valid_through === undefined ? "never" : "always",
       approvalDetail: memoryApprovalDetail,
       // Subagents never get it (src/agent/subagents.js).
       subagents: false,

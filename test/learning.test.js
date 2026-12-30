@@ -500,6 +500,47 @@ test("learned memories see the memory index and never overwrite a memory they do
 const meetingDay = { name: "meeting-day", description: "Meeting day", content: "Tuesday", type: "fact" };
 const reschedule = name => ({ action: "save_memory", memory: { ...meetingDay, name, content: "Wednesday", replaces: meetingDay.name } });
 
+test("a dated reflection waits for confirmation in auto mode and the reviewed day is undoable", async () => {
+  const { learningView, suggestionFromDesktop } = await import("../src/desktop/learning-data.js");
+  const { memoriesView, undoLearnedMemoryFromDesktop } = await import("../src/desktop/data.js");
+  const suggestion = valid_through => JSON.stringify({ action: "save_memory", memory: { ...meetingDay, valid_through } });
+  assert.deepEqual(parseReflection(suggestion("2027-02-29")), { action: "none" });
+  const learner = createLearner({ readConfig: () => ({ minToolCalls: 1, mode: "auto", dailyLimit: 10 }) });
+  const expired = saveMemory({ name: "old-times", content: "Morning", description: "Past appointment", valid_through: "2001-01-01" });
+  let prompt;
+  learner.onRequestFinished({ kind: "turn", outcome: "Finished", info: { toolLog: [call("read_file")] },
+    callModel: async text => { prompt = text; return { text: suggestion("2099-03-12") }; } });
+  await learner.idle();
+  assert.doesNotMatch(prompt, /old-times|Past appointment/);
+  assert.match(prompt, /valid_through/);
+  assert.equal(readMemory(meetingDay.name), null);
+  const [item] = learningView().memorySuggestions;
+  assert.equal(item.validThrough, "2099-03-12");
+  assert.throws(() => suggestionFromDesktop(item.id, "approve", null, undefined, "2027-02-29"), /valid last day/);
+  assert.throws(() => suggestionFromDesktop(item.id, "reject", null, undefined, "2099-03-14"), /Invalid suggestion/);
+  assert.equal(learningView().memorySuggestions.length, 1);
+  suggestionFromDesktop(item.id, "approve", null, undefined, "2099-03-14");
+  assert.equal(readMemory(meetingDay.name).valid_through, "2099-03-14");
+  // A pending fact with another last day is a different decision, not a repeat.
+  const dated = valid_through => applyProposal({ action: "save_memory", memory: { ...meetingDay, name: "review-day", content: "Friday", valid_through } }, { mode: "suggest" });
+  const queued = ["2099-04-01", "2099-04-08"].map(dated);
+  assert.deepEqual(queued.map(result => result.status), ["queued", "queued"]);
+  assert.deepEqual(dated("2099-04-08").reasons, ["memory_duplicate"]);
+  for (const { suggestionId } of queued) suggestionFromDesktop(suggestionId, "reject");
+  const update = reschedule(meetingDay.name);
+  applyProposal(update, { mode: "suggest" });
+  const [review] = learningView().memorySuggestions;
+  assert.equal(review.previous.validThrough, "2099-03-14");
+  assert.equal(review.validThrough, "2099-03-14");
+  suggestionFromDesktop(review.id, "approve", null, review.revision, "");
+  assert.equal(readMemory(meetingDay.name).valid_through, undefined);
+  const changed = memoriesView().find(memory => memory.name === meetingDay.name);
+  await undoLearnedMemoryFromDesktop(changed.name, changed.undoVersion);
+  assert.equal(readMemory(meetingDay.name).valid_through, "2099-03-14");
+  assert.equal(readMemory(meetingDay.name).content, "Tuesday");
+  assert.equal(readMemory(expired.name).valid_through, "2001-01-01");
+});
+
 const threeFacts = { ...meetingDay, content: "Reports due Tuesday.\nNever reopen locked periods.\nKeep the receipts." };
 for (const name of [meetingDay.name, "new-day"]) {
   test(`an index-only reflection waits for review and can restore all facts after approving ${name}`, async () => {

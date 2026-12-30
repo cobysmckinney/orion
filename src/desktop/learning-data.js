@@ -41,8 +41,8 @@ function suggestionView(item, memories) {
   if (item.kind === 'notebook') return { ...base, name: findBot(item.botId)?.name ?? 'Notebook',
     title: 'Replace this bot’s notebook with the proposed notes.', preview: item.notebook };
   if (item.kind === 'memory') {
-    const { name = '', description: title = '', content: preview = '', replaces } = item.memory ?? {};
-    const proposal = { ...base, name, title, preview };
+    const { name = '', description: title = '', content: preview = '', replaces, valid_through: validThrough } = item.memory ?? {};
+    const proposal = { ...base, name, title, preview, ...(validThrough !== undefined && { validThrough }) };
     if (!replaces) return proposal;
     const original = memories.get(replaces);
     const revision = original && memoryRevision(original);
@@ -51,8 +51,9 @@ function suggestionView(item, memories) {
     }
     // Read the full comparison from this bot's library. Never copy the
     // original into the queue or substitute a later edit into the preview.
-    return { ...proposal, replaces, revision,
-      previous: { description: original.description, content: original.content } };
+    const priorDate = original.valid_through !== undefined ? { validThrough: original.valid_through } : {};
+    return { ...(replaces === name && priorDate), ...proposal, replaces, revision,
+      previous: { description: original.description, content: original.content, ...priorDate } };
   }
   if (item.kind === 'archive') return { ...base, name: item.name, title: `Archive ${item.name}`, preview: '' };
   if (item.kind === 'merge') return { ...base, name: item.into, title: `Merge ${item.from.join(', ')} into ${item.into}`, preview: renderSkillBody({ ...item.skill, name: item.into }), ...proposalFields(item) };
@@ -124,11 +125,12 @@ export function unarchiveFromDesktop(id) {
 }
 
 // text: the suggested skill as the user edited it ("Edit, then approve").
-export function suggestionFromDesktop(id, decision, text = null, revision) {
+export function suggestionFromDesktop(id, decision, text = null, revision, validThrough) {
   if (typeof id !== 'string' || !SUGGESTION_ID.test(id)) throw new Error('Invalid suggestion.');
+  if (validThrough !== undefined && (decision !== 'approve' || text !== null)) throw new Error('Invalid suggestion.');
   if (decision === 'reject') { rejectSuggestion(id); return learningView(); }
   if (decision !== 'approve') throw new Error('Choose approve or reject.');
-  const result = text === null ? approveSuggestion(id, revision) : approveEditedSuggestion(id, checkText(text), revision);
+  const result = text === null ? approveSuggestion(id, revision, validThrough) : approveEditedSuggestion(id, checkText(text), revision);
   recordDiagnostic('learning_suggestion', { decision: text === null ? decision : 'approve_edited', outcome: result.status });
   // Not applied: the suggestion is kept, so say what stands in the way.
   if (result.status !== 'applied') {

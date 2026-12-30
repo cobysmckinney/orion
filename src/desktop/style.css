@@ -1044,6 +1044,10 @@ dialog .toast { max-height: 20dvh; }
 .row-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
 .row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .memory-comparison .row-body { padding-top: 12px; }
+.memory-review { display: flex; flex-wrap: wrap; gap: 12px 20px; margin-top: 12px; align-items: center; }
+.memory-review .row-actions { margin-top: 0; }
+.memory-review .field { flex: 1 1 220px; }
+.memory-review input[type=date] { max-width: 190px; }
 .memory-comparison .memory-proposed { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
 .report { margin-top: 12px; padding: 12px 14px; border-left: 2px solid var(--success); background: var(--panel); border-radius: 0 4px 4px 0; }
 .report .message-content { font-size: var(--t-ui); }

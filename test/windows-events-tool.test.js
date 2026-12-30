@@ -111,6 +111,7 @@ test("known fixes come from memories scoped to the event's provider/id", () => {
   assert.match(events.eventMemoryScope("Microsoft-Windows-" + "Very-Long-Provider-Name-".repeat(5), 12345), /-12345$/);
   memory.saveMemory({ name: "fix-foo-service", description: "Foo service 7000: set dependency", content: "sc.exe config Foo depend= Bar fixed it.", application: scope });
   memory.saveMemory({ name: "unrelated", description: "other", content: "x" });
+  memory.saveMemory({ name: "temporary-fix", description: "One day", content: "obsolete", application: scope, valid_through: "2001-03-12" });
   const { groups } = events.groupEvents(sample);
   const fixes = events.knownFixesFor(groups);
   assert.equal(fixes.length, 1);

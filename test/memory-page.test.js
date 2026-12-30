@@ -171,6 +171,20 @@ test("memory-view: save validation rejects blank/unsluggable inputs and detects 
   });
 });
 
+test("the last day is editable during review and expiry stays distinct from exclusion and replacement", () => {
+  const item = { id: "s-1", title: "Temporary", preview: "Pickup", validThrough: "2099-03-12" };
+  const html = markup(SuggestedMemory, { item, onDecide: NOOP });
+  assert.match(html, /type="date" aria-label="Valid through"[^>]*value="2099-03-12"/);
+  assert.match(html, /last local day for recall.*2099/);
+  const memory = { ...FIXTURES[1], expired: true, excluded: true, validThrough: "2001-03-12" };
+  assert.match(markup(MemoryRow, { memory }), /Expired[\s\S]*Recall off/);
+  assert.match(markup(MemoryDetails, { memory, memories: [memory] }), /Expired.*Edit the last day/);
+  assert.match(markup(MemoryEditor, { memory }), /value="2001-03-12"[\s\S]*Automatic recall will stay off/);
+  assert.equal(prepareMemorySave(memory, { editing: true }).payload.validThrough, memory.validThrough);
+  assert.equal(prepareMemorySave({ ...memory, validThrough: "" }, { editing: true }).payload.validThrough, "");
+  assert.match(prepareMemorySave({ ...memory, validThrough: "2027-02-29" }, { editing: true }).error, /valid last day/);
+});
+
 test("memory-view: confirming inferred memories and replacement/reactivation tracking", () => {
   assert.equal(canConfirmMemory(FIXTURES[1]), true, "active inferred memory can be confirmed");
   assert.equal(canConfirmMemory(FIXTURES[0]), false, "legacy memory is not inferred");

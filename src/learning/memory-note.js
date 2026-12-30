@@ -47,6 +47,7 @@ export function recalledMemoriesNote(userText, saved, onRecall) {
     const label = `- ${item.name}${scope ? ` [${scope}]` : ""}: `;
     const source = [item.provenance];
     if (focus) source.push("similar meaning");
+    if (item.valid_through) source.push("valid through " + item.valid_through);
     const date = memoryDate(item);
     if (date && (item.observed_at || direction)) source.push((item.observed_at ? "observed " : "updated ") + date.slice(0, 10));
     const suffix = " [" + source.join(", ") + "]";

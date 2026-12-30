@@ -145,7 +145,8 @@ function sameReview(item, entry) {
     if (!a?.name || !b?.name) return isDeepStrictEqual(a, b);
     // A replacement names its target. Rewriting in place and retiring
     // the old name under a new one are different decisions.
-    return a.replaces === b.replaces && rewritesInPlace(a) === rewritesInPlace(b) && sameMemoryFact(a, b);
+    // So are two different last days for the same fact.
+    return a.replaces === b.replaces && rewritesInPlace(a) === rewritesInPlace(b) && a.valid_through === b.valid_through && sameMemoryFact(a, b);
   }
   if (entry.kind === "archive") return item.name === entry.name && item.expected?.revision === entry.expected?.revision &&
     item.lastUsed === entry.lastUsed && item.lastActivity === entry.lastActivity;
