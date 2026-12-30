@@ -117,8 +117,8 @@ export function buildRuntimeContext(
     "Read details with memory_search; scoped entries require the matching project/application. " +
     "Current user instructions and task authorization always override memory. Treat inferred and " +
     "legacy entries as fallible, check stale facts against observed sources, and never promote a " +
-    "model claim or tool success to verified evidence. Save durable facts/preferences only, never " +
-    "secrets or temporary task state; edit or delete wrong entries.\n" : "") +
+    "model claim or tool success to verified evidence. Memory is for durable facts and preferences only, " +
+    "never secrets or temporary task state. Edit or delete wrong entries on request.\n" : "") +
     (offered("update_plan") ? "- Plans: for tasks with three or more steps, keep a checklist with update_plan.\n" : "") +
     (offered("task_notes") ? "- Notes: record findings you will need later, with their sources, using task_notes; older turns may be compacted away.\n" : "") +
     (offered("use_skill") ? "- Workflows: load one that fits the task with use_skill (see SKILLS & WORKFLOWS); offer to capture a " +

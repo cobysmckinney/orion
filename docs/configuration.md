@@ -316,7 +316,7 @@ Tool calls that make a task worth reviewing.
 
 ### LEARNING_NUDGE_EVERY
 
-Turns without a memory_save before the model is reminded it can save one; 0 never reminds.
+In Auto, Gizmo gets one reminder after this many turns without a memory_save. Set to 0 to disable reminders. Suggest and Off never send this reminder.
 
 *Default: 8 · Values: a whole number from 0 to 1000*
 

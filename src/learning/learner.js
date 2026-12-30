@@ -165,11 +165,11 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     return { started: true, reason };
   }
 
-  // A brief note in the turn context, at most once every N turns without a
-  // memory_save. Costs no model call.
+  // A direct save would bypass the suggestion queue. Only Auto gets this
+  // reminder, once after N turns without a memory_save.
   function turnNotes() {
     const { nudgeEvery, mode } = readConfig();
-    if (mode === "off" || !nudgeEvery || state.turnsSinceMemory < nudgeEvery || state.nudged) return {};
+    if (mode !== "auto" || !nudgeEvery || state.turnsSinceMemory < nudgeEvery || state.nudged) return {};
     state.nudged = true;
     return { "Memory note": "If this conversation has revealed durable facts about the user, their systems or their preferences " +
       "that are not yet saved, save them with memory_save (never secrets). Otherwise ignore this note." };

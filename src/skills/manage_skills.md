@@ -4,7 +4,7 @@ Capture a routine from a chat or document, correct a step or find a skill to tur
 
 ## When to use
 
-Use for repeatable procedures. Save a single preference in memory. Enabling a skill never schedules work or connects an account.
+Use for repeatable procedures. If the user asks to remember a single preference, use memory. Enabling a skill never schedules work or connects an account.
 
 ## Before starting
 
