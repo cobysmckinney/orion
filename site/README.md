@@ -1,7 +1,8 @@
 # Let Gizmo Work
 
-The Gizmo website, its one-line installers and the app's update manifests
-live on GitHub Pages. Releases themselves are GitHub Releases.
+One Cloudflare Worker serves [letgizmo.work](https://letgizmo.work/) and
+[agent.ascii.computer](https://agent.ascii.computer/) from the same checkout.
+GitHub Pages publishes the signed update files. Releases themselves are GitHub Releases.
 
 | URL | What | From |
 | --- | --- | --- |
@@ -47,30 +48,74 @@ share the artwork in `design/orion.svg`. The page and link preview also share
 to produce the app icons, `favicon.png` and the 1200 × 630 link preview in
 `og.png`, then `npm run build`.
 
-## Moving to letgizmo.work
+## Two addresses for one site
 
-The canonical and sharing URLs point to `https://letgizmo.work/`.
-When served at that exact HTTPS origin the page offers install commands
-using the new host. On the existing site, on previews and without JavaScript,
-the commands use `https://agent.ascii.computer`. Only these two addresses
-can appear in a command, even on a mirror.
+Both addresses work directly. The demo, film, link preview, release link and
+install commands stay on the visitor's host. The footer links to both sites.
+Search engines get one canonical URL, `https://letgizmo.work/`. Only that exact
+HTTPS origin selects the new address in a command. The Worker also supplies
+matching commands without JavaScript. Previews and the static HTML fallback
+use `https://agent.ascii.computer`.
 
-Before publishing this page on the old host, serve the same public files
-at `https://letgizmo.work/` and check the page, `og.png`, media, demo and
-installer paths. Sharing services fetch the image from the new host. Keep
-`agent.ascii.computer` available for the bootstrap, signed manifests and
-older installations that still request the bridge. Changing the page's
-links does not change DNS, the Pages custom domain or those update URLs.
-See [The installers](#the-installers) for when changes to `install.mjs` can go live.
+The installer files are identical. Both scripts still download `install.mjs`
+from `agent.ascii.computer`, and installed copies check that domain for updates
+by default. A network that allows the older site can install and update
+without reaching `letgizmo.work`. Before retiring the older address, migrate
+the bootstrap, updater, release checks and Pages origin, and account for
+installed copies that still request the old URLs.
 
 ## Deploying the site
+
+Deploy [one Worker](worker/wrangler.jsonc) for both addresses from the same
+Cloudflare account. The Worker serves `site/public/` and streams `/releases/`
+and `/content/` from Pages. A release, pause or rollback needs no Worker
+deployment. This also keeps the 158 MB runtime out of [Workers Static Assets](https://developers.cloudflare.com/workers/platform/limits/),
+which limits individual files to 25 MiB.
+
+1. Keep `agent.ascii.computer` as the GitHub Pages custom domain and keep its
+   CNAME pointing to `cobysmckinney.github.io`. Enable Cloudflare proxying on
+   that record. The Worker uses a [route](https://developers.cloudflare.com/workers/configuration/routing/routes/)
+   over this origin. Keep [`global_fetch_private_origin`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public)
+   so release requests reach Pages without looping back to the Worker.
+2. Wrangler registers `letgizmo.work` as a [custom domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/).
+   Check for an existing Worker or conflicting DNS record before switching.
+   Enable HTTPS on both hosts and avoid redirects between them.
+3. Run the checks from the repository root in a clean checkout of the revision
+   to publish. The demo is committed. Check [installer compatibility](#the-installers)
+   and publish all three installer files together.
+
+```sh
+node --import=./test/helpers/machine-guard.js --test test/site-worker.test.js test/site.test.js test/build-inputs.test.js
+npx wrangler@4 deploy --config site/worker/wrangler.jsonc --dry-run
+```
+
+When ready, run `npx wrangler@4 deploy --config site/worker/wrangler.jsonc`.
+Repeat when the page, demo or installers change. Check both homepages, film,
+demo and copied commands. Each pair below should return HTTP 200 with matching
+hashes and no redirect.
+
+```bash
+set -eo pipefail
+for path in install.ps1 install.sh install.mjs releases/stable.json releases/beta.json content/channels/stable.json content/channels/stable.json.sig; do
+  for host in letgizmo.work agent.ascii.computer; do
+    printf '%s/%s  ' "$host" "$path"
+    curl -q -fsSL --max-redirs 0 "https://$host/$path" | shasum -a 256
+  done
+done
+```
+
+To return the old site to Pages alone, remove the Worker route on
+`agent.ascii.computer` and leave its CNAME and Pages custom domain in place.
+Pages serves the last deployed `master` page and installers there.
+
+### Publishing the Pages origin
 
 `.github/workflows/pages.yml` builds the site and deploys it to GitHub Pages:
 `site/public` from `master`, plus `releases/<channel>.json` and the
 `/content/` bridge from the `release-state` branch
-(`scripts/release-pages.js`, which runs from `next`). So a change to the page
-goes live once it is on `master`. The workflow runs daily, after every release
-or management action, and on a push to `master` that changes `site/public/`.
+(`scripts/release-pages.js`, which runs from `next`). The workflow runs daily,
+after every release or management action, and on a push to `master` that
+changes `site/public/`.
 Use this command to deploy at once.
 
 ```
@@ -81,11 +126,6 @@ Without `-f dry_run=false` a run by hand only builds the site and keeps it as
 an artifact. Pages sets no security headers and serves the installers by their
 extension's type ([the GitHub Releases plan](../docs/github-releases-plan.md),
 4.4), and publishes at most 1 GB, so a site over 900 MB is refused.
-
-`agent.ascii.computer` is a CNAME to GitHub Pages, set as the custom domain
-in the repository's Pages settings (plan 4.2 and 6.2). Pages is its only host:
-the old release server, which served it and published releases until the
-cut-over, was deleted on 2026-12-13.
 
 ## Publishing a release
 
@@ -277,7 +317,7 @@ no `node_modules` yet when it runs).
 Releases published before the shared installer (6.1.1 and earlier have no
 source archive; the nightlies between #566 and #545 have no
 `src/update/install-release.js`) are refused with a message, and nothing is
-changed. The bootstrap is deployed from `master` with the site and may be
+changed. The bootstrap ships with the website and may be
 older or newer than the release it runs, so `installRelease`'s options and
 result are a contract (`INSTALLER_CONTRACT` in
 `src/update/install-release.js`): add to them, never change what one means.

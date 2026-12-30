@@ -221,7 +221,7 @@ h2 + p { margin-top: 16px; font-size: 18px; letter-spacing: -.02em; }
 .copy.copied { color: var(--ink); background: var(--wash); border-color: transparent; }
 .setup { margin-top: 24px; border-top: 1px solid var(--line); }
 
-footer { margin-top: var(--section); padding-block: 25px; border-top: 1px solid var(--line); }
+footer { flex-wrap: wrap; margin-top: var(--section); padding-block: 25px; border-top: 1px solid var(--line); }
 footer .brand { margin-right: auto; font-size: 17px; font-weight: 600; letter-spacing: -.035em; }
 footer a:hover { color: var(--muted); }
 footer svg { width: 15px; height: 15px; }
@@ -261,7 +261,7 @@ footer svg { width: 15px; height: 15px; }
   .frame { margin-inline: -8px; height: clamp(490px, 100svh - 286px, 610px); }
   .tasks { max-width: 345px; margin-top: 18px; }
   .tasks button { flex-basis: 31%; padding-inline: 5px; }
-  footer { flex-wrap: wrap; gap: 18px; }
+  footer { gap: 12px 18px; }
   footer .brand { width: 100%; }
 }
 @media (max-width: 440px) {

@@ -1,1 +1,1 @@
-Watch Gizmo sort and total five invoices in a short film on the new Let Gizmo Work homepage. Try the interactive demo with sample data, then copy the install command for Windows, macOS or Linux.
+Visit letgizmo.work or agent.ascii.computer to watch Gizmo sort and total five invoices, try the interactive demo and copy the install command for Windows, macOS or Linux. If your work network blocks the new address, the older one still works.

@@ -33,3 +33,5 @@ site/demo-inputs.json linguist-generated -diff
 # Pages copies site/public directly. Desktop installs and updates don't
 # need to download the homepage film or its captions.
 /site/public/media export-ignore
+# Only Cloudflare runs the website Worker.
+/site/worker export-ignore

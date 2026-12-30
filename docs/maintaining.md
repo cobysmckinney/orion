@@ -112,12 +112,12 @@ The manual is `README.md` and `docs/*.md`. The desktop Help page and the termina
 
 ## Releases
 
-Releases are built, signed and published by GitHub Actions as GitHub Releases, and the website is served by GitHub Pages ([Releases on GitHub](#releases-on-github)). Copies from 27.1 read `https://agent.ascii.computer/releases/<channel>.json`; copies up to 6.4 read `/content/`, a copy of the [release tree](#the-release-tree-and-manifests) that Pages serves as a bridge. For the step-by-step (publishing, taking a release back, deploying the site), see [site/README.md](../site/README.md#publishing-a-release).
+GitHub Actions builds, signs and publishes GitHub Releases. The [website Worker](../site/README.md#deploying-the-site) serves `letgizmo.work` and `agent.ascii.computer` and streams update files from GitHub Pages. Copies from 27.1 read `https://agent.ascii.computer/releases/<channel>.json`. Copies up to 6.4 read `/content/`, a copy of the [release tree](#the-release-tree-and-manifests) that Pages serves as a bridge. See [Publishing a release](../site/README.md#publishing-a-release).
 
 ### Branches
 
 - `next` is the default branch. Pull requests go to it once the suite and the desktop smoke test pass, including changes still waiting to be tried on real hardware. The nightly beta is cut from it.
-- `master` holds only what is released as stable. A stable release merges `next` into `master` and is tagged `v<version>` there; the release workflow stamps the version, so nothing on `master` is bumped. The website's pages and install scripts (`site/public`) come from `master`.
+- `master` holds only what is released as stable. A stable release merges `next` into `master` and is tagged `v<version>` there; the release workflow stamps the version, so nothing on `master` is bumped. GitHub Pages takes `site/public` from `master`. Deploy the Worker separately when those files change.
 - `package.json` on `next` names the coming line (`27.2.0-beta` while 27.2 is being made). After a line's first stable release, a pull request to `next` moves it to the following line (`node scripts/release-version.js next-line 27.1.0` prints `27.2.0-beta`).
 - A fix for stable is made on `master`, released, and merged into `next` straight away.
 
@@ -151,7 +151,7 @@ From 27.1 a version names a year and a quarter: Wingman 27.1 is the release line
 
 GitHub Actions has built and published releases since the cut-over (phase P5 of [the GitHub Releases plan](github-releases-plan.md)). Setting `FORCE_DRY_RUN` to `'true'` at the top of a workflow makes every run of it a dry run again. A run started by hand is a dry run unless it is given `-f dry_run=false`; scheduled runs are live.
 
-`agent.ascii.computer` points at GitHub Pages (a CNAME, with that custom domain set in the repository's Pages settings; plan 4.2 and 6.2). The old release server that served it until the cut-over was deleted on 2026-12-13, so there is no other host to fall back to.
+Keep the GitHub Pages custom domain and CNAME for `agent.ascii.computer` behind its Cloudflare route. Both public addresses use this origin for `/releases/` and `/content/`. A release, pause or rollback reaches both through the Pages workflow.
 
 - `.github/workflows/release.yml`: a nightly beta from `next` (11:17 UTC, after a green nightly and from the commit it tested, or by hand; nothing when that commit is already released), stable from `master` by hand (`gh workflow run release.yml --ref master -f channel=stable -f dry_run=false`, plus `-f fix=true` for a fix), which waits for the owner in the `stable-approval` environment. Start every stable run on `master` (`--ref master`), a dry run too: that environment lets only `master` deploy, and GitHub checks the branch the run was started on, not the code it checks out. `master` has to hold the release scripts, which it does from 27.1.0 on. It plans from the `release-state` branch (`scripts/release-plan.js`, version from `scripts/release-build.js --print-version`), runs the suite on Linux and Windows, then on Windows in the `signing` environment stages the release (`scripts/release-build.js --stage`), signs its PowerShell scripts with the Artifact Signing action through OIDC (no client secret) and seals it (`--seal --sign`, which refuses a script without a valid signature).
 
@@ -196,7 +196,7 @@ Every file is still checked against the manifest's size and SHA-256. When there 
 
 The manifest also names the oldest Node.js major the release starts on, `minimumNode`, which the release build reads from `MINIMUM_NODE_MAJOR` in the release's `src/node-floor.js` (#833). From 27.1 on, a copy on macOS or Linux whose Node.js is older does not download that release and says why in Settings, Updates (and `gizmo update` stops with the reason); 6.4 ignores the field. 27.1 keeps the floor at 22 and tells copies on an older Node.js than 24 that the next release needs 24. To raise the floor, change `MINIMUM_NODE_MAJOR` (and `NEXT_MINIMUM_NODE_MAJOR` for the one after) in a release after 27.1, never in 27.1 itself: a 6.4 copy on Node.js 22 updates to 27.1 with its own code, which reads no floor.
 
-A release includes every tracked file except those `.gitattributes` marks `export-ignore` (`test/`, `design/` and `site/public/media/`). Pages copies the website directly, so it includes the film. Installed copies read only the channel manifests, and download over HTTPS (or HTTP when `GIZMO_UPDATE_URL` names an http:// server).
+A release includes every tracked file except those `.gitattributes` marks `export-ignore` (`test/`, `design/`, `site/worker/` and `site/public/media/`). The website includes the film. Installed copies read only the channel manifests, and download over HTTPS (or HTTP when `GIZMO_UPDATE_URL` names an http:// server).
 
 ### Release notes
 

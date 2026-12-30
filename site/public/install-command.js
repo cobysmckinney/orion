@@ -1,9 +1,14 @@
-// Use the new address when the site is served there. A preview, mirror or
-// query parameter must never supply a host for a command that runs code.
-const newSite = 'https://letgizmo.work';
+export const PRIMARY_SITE = 'https://letgizmo.work';
+export const LEGACY_SITE = 'https://agent.ascii.computer';
+
+// The Worker and the browser must agree, including on previews. Never
+// interpolate an arbitrary request host into a command that runs code.
+export function siteOrigin(origin) {
+  return origin === PRIMARY_SITE ? PRIMARY_SITE : LEGACY_SITE;
+}
 
 export function installCommand(os, origin) {
-  const site = origin === newSite ? newSite : 'https://agent.ascii.computer';
+  const site = siteOrigin(origin);
   if (os === 'windows') return `irm ${site}/install.ps1 | iex`;
   return `curl -q -fsSL ${site}/install.sh | bash`;
 }

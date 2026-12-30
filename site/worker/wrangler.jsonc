@@ -1,0 +1,17 @@
+{
+  "name": "gizmo-site",
+  "main": "worker.js",
+  "compatibility_date": "2026-06-01",
+  "compatibility_flags": ["global_fetch_private_origin"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "letgizmo.work", "custom_domain": true },
+    { "pattern": "agent.ascii.computer/*", "zone_name": "ascii.computer" }
+  ],
+  "assets": {
+    "directory": "../public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/", "/releases/*", "/content/*"]
+  }
+}
