@@ -110,7 +110,9 @@ test("the tray host restarts into an update only by Restart to update's own path
   // The hidden host's restart is updates.restart(): the active release starts
   // through the launcher and its boot guard, as after a click on Restart.
   assert.match(mainSource, /restart: \(\) => \{\n\s+relaunchHidden = true;[\s\S]*?updates\.restart\(\);/);
-  assert.match(mainSource, /relaunchCommand\(\{ node, root: installRoot\(PACKAGE_ROOT\), hidden: relaunchHidden \}\)/);
+  assert.match(mainSource, /const RESIDENT_BY_CHOICE = TRAY && startsResident\(\);/);
+  assert.match(mainSource, /residentByChoice: \(\) => RESIDENT_BY_CHOICE,/);
+  assert.match(mainSource, /relaunchCommand\(\{ node, root: installRoot\(PACKAGE_ROOT\), hidden: relaunchHidden, residentByChoice: RESIDENT_BY_CHOICE \}\)/);
   assert.equal(mainSource.match(/relaunchHidden = true/g).length, 1, "only the hidden host's restart starts the new release hidden");
   // The check only ever acts while the window is hidden in the tray.
   assert.match(mainSource, /hidden: \(\) => inTray && !closing && !stopEverything && !confirmingQuit,/);

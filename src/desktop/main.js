@@ -98,7 +98,7 @@ import { isElectronExecutable } from '../launcher-executable.js';
 import { notifyExecute } from '../notify.js';
 import { createQuitTeardown, trackQuitRequests } from './quit-teardown.js';
 import { HOST_CHECK_MS, closeOutcome, createHostCheck, createTrayIcon, firstCloseToTray, hasScheduledWork, hasTray, quitPromptOptions,
-  createResidentClaim, startsHidden, trayExplanation, trayMenuTemplate, trayPlace } from './tray-host.js';
+  createResidentClaim, startsHidden, startsResident, trayExplanation, trayMenuTemplate, trayPlace } from './tray-host.js';
 import { holdDaemon } from '../scheduler-daemon.js';
 import { readJobs, SCHEDULING_PAUSED } from '../schedule.js';
 import { checkRendererError, crashLoop, crashPageAction, createReportGate, rendererIncidentError } from './renderer-errors.js';
@@ -126,12 +126,14 @@ let closing = false, inBackground = false, stopEverything = false, relaunchReque
 // The tray host (./tray-host.js), on Windows and macOS: inTray while the
 // window is hidden and Gizmo goes on in the tray. STARTED_HIDDEN: the
 // sign-in entry (or a hidden restart into an update) started it so.
+// RESIDENT_BY_CHOICE: the sign-in entry originally started this host.
 // relaunchHidden: the restart into an update starts the new release hidden.
 // trayIcon and hostCheck are set once Electron is ready. resident: the
 // background scheduler's place, held while in the tray (its claim takes a
 // lease first, #779).
 const TRAY = hasTray();
 const STARTED_HIDDEN = TRAY && startsHidden();
+const RESIDENT_BY_CHOICE = TRAY && startsResident();
 let openedDuringStartup = false;
 let inTray = false, relaunchHidden = false, restoreMaximized = false, trayIcon = null, hostCheck = null;
 // What the next window brings back after Restart (#998): set by the window's
@@ -794,7 +796,7 @@ function startNewWindow() {
   try { session.defaultSession.flushStorageData(); } catch { /* best effort */ }
   app.releaseSingleInstanceLock();
   resident.release();
-  spawn(...relaunchCommand({ node, root: installRoot(PACKAGE_ROOT), hidden: relaunchHidden })).unref();
+  spawn(...relaunchCommand({ node, root: installRoot(PACKAGE_ROOT), hidden: relaunchHidden, residentByChoice: RESIDENT_BY_CHOICE })).unref();
 }
 
 // Settings, Updates: background checks and downloads, the release channel,
@@ -1363,7 +1365,7 @@ function installTrayHost(scheduler) {
     runInFlight: () => scheduler.running,
     updateReady: () => Boolean(updates?.view().ready),
     scheduledWork: scheduledWorkExists,
-    residentByChoice: () => STARTED_HIDDEN,
+    residentByChoice: () => RESIDENT_BY_CHOICE,
     restart: () => {
       relaunchHidden = true;
       recordDiagnostic('desktop_tray', { outcome: 'idle_restart' });
