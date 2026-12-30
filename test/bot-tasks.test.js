@@ -391,6 +391,20 @@ test("a mission and two tasks keep separate histories and read positions across 
   assert.equal((await withBotKnowledge(bot.id, () => readResult({ id: bot.id }))).report, "3");
 });
 
+test("only the on-demand mission's own skip appears in its chat report", () => {
+  const bot = make("Dispatch"), job = task(bot);
+  const started = new Date(Date.UTC(2026, 2, 12, 9)).toISOString();
+  const record = (item, kind, reason) => writeRunRecord(item, { started, finished: started, outcome: "Blocked",
+    approval: { mode: "auto", refused: 1 }, review: { skipped: 1, lastSkipped: { kind, reason } } });
+  record(bot, "make_directory", "rule");
+  record(job, "edit_file", "managed");
+  const { runs } = profiles.botChatDirectory.reports(bot.id);
+  assert.equal(runs.length, 1);
+  const { text } = profiles.botChatDirectory.post(runs[0]);
+  assert.match(text, /Dispatch skipped “Create a folder”\. A shared Ask rule requires your approval\. Background runs can’t wait for an answer\./);
+  assert.doesNotMatch(text, /Edit a file|computer’s policy/);
+});
+
 test("an old task notification addresses just its saved result without moving the first read position", async () => {
   const bot = make("Scout"), job = task(bot);
   const first = savedRun(job, 1, "First report");

@@ -385,7 +385,7 @@ function startDelay(job, started) {
   const seconds = Math.floor(delayMs / 1000);
   if (seconds < 30) return { delayMs };
   const elapsed = [seconds >= 60 && `${Math.floor(seconds / 60)}m`, seconds % 60 && `${seconds % 60}s`].filter(Boolean).join(" ");
-  return { delayMs, delayText: ` · started ${elapsed} after ${isRunNow(job) ? "Run now" : "the scheduled time"}` };
+  return { delayMs, delayText: ` · started ${elapsed} after ${isRunNow(job) ? "it was requested" : "the scheduled time"}` };
 }
 
 // ---------------------------------------------------------------------------

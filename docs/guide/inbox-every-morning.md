@@ -21,7 +21,7 @@ For other web mail you can [use the browser](use-a-website.md) and ask in chat. 
 
 Select a notification, or select the bot’s name above your messages and choose the task under **Activity → Scheduled tasks**. Ask the bot about a report in chat. For example, try “What did Finance need from me this morning?” Select the task name under the answer to see the report the bot checked.
 
-- Choose **⋯ → Scheduled tasks** beside the bot in the sidebar to check when the next report is due. **Run now** lets you test the setup.
+- Choose **⋯ → Scheduled tasks** beside the bot in the sidebar to check when the next report is due. **Run once in background** lets you test the setup.
 - Check the source line. An empty mailbox can be a successful check. A missing or incomplete check is **Partial**. Review the reason and try again after fixing access.
 - Review any suggested wording and send replies yourself. The report doesn’t create mailbox drafts.
 

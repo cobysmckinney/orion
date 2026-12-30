@@ -21,7 +21,7 @@ import { isEventTask, eventLabel, checkEventOptions } from "./event-task.js";
 import { checkNotificationMode, recurringTask } from "./task-notifications.js";
 export { isBotJob } from "./bot-tasks.js";
 import { oneLine } from "./plain-text.js";
-import { JOB_APPROVAL_MODES, UNATTENDED_MODE_NOTES, modeName } from "./approval-wording.js";
+import { JOB_APPROVAL_MODES, RUN_ONCE_LABEL, UNATTENDED_MODE_NOTES, modeName } from "./approval-wording.js";
 import { toolDefinition, param } from "./features/tool-definition.js";
 import { MAX_PROMPT_CHARS, MAX_NAME_CHARS, ONE_TIME, parseSchedule, nextRunAfter, sameSchedule, scheduleSlot,
   cronWallTime, localScheduleSlot, checkLastDay, eligibleStart } from "./schedule-spec.js";
@@ -792,7 +792,7 @@ export function resumeSlot(job, now = Date.now()) {
   if (!job.schedule) return null;
   const schedule = parseSchedule(job.schedule);
   if (schedule.kind === "once" && schedule.at <= now) {
-    throw new Error("That time has passed. Choose a new time or use Run now.");
+    throw new Error(`That time has passed. Choose a new time or use ${RUN_ONCE_LABEL}.`);
   }
   return scheduleSlot(schedule, now, job.last_run_at, true);
 }
@@ -847,7 +847,7 @@ function enabledPlan(id, enabled, now, check) {
   return { change, result: foundJob(found, id) };
 }
 
-export const SCHEDULING_PAUSED = "Scheduled tasks are turned off. Enable “Run scheduled tasks” in Settings → Behavior, then choose Run now.";
+export const SCHEDULING_PAUSED = `Scheduled tasks are turned off. Enable “Run scheduled tasks” in Settings → Behavior, then choose ${RUN_ONCE_LABEL}.`;
 
 function checkRunNow() {
   if (machinePolicy().disableScheduledRuns) throw new Error(SCHEDULE_BLOCKED);
@@ -947,7 +947,7 @@ function reviewTaskTiming(args, context, editing) {
       : plan.schedule.kind === "once" ? "Remove Last day and run once." : "Remove Last day. Automatic runs will have no end date.",
     plan.restarting ? "This turns the ended schedule back on." : plan.ended ? "This schedule stays ended."
       : plan.paused ? "Stays paused. Times assume you resume now." : "Next runs:",
-    ...plan.runs.map(({ at }, index) => (plan.manual && !index ? "Run now queued · " : at < Date.now() ? "Due since " : "") + new Date(at).toLocaleString())];
+    ...plan.runs.map(({ at }, index) => (plan.manual && !index ? "Background run queued · " : at < Date.now() ? "Due since " : "") + new Date(at).toLocaleString())];
   scheduleReviews.set(args, { owner, editing, mode, job, input: JSON.stringify(args), lastDay, timingReview: plan.review });
   return newJobApproval({ name: args.name ?? job?.name, schedule, timing, mode, instruction: args.prompt ?? job?.prompt }, context);
 }

@@ -108,7 +108,6 @@ function ReviewDecision({ item, run, next, disabled }) {
   if (run.review?.uncertain) return <p className="review-decision">Check the destination. The change may already have happened.</p>;
   if (run.review?.blocked) return <p className="review-decision">A policy blocked this step. Review the restrictions with the bot before changing the task.</p>;
   if (run.review?.denied) return <p className="review-decision">You declined this step. It needs new instructions to proceed.</p>;
-  if (run.review?.skipped) return <p className="review-decision">No one was available to approve this step. Review the current details and edit the follow-up in chat.</p>;
   return null;
 }
 
@@ -130,7 +129,7 @@ function RunDetail({ item, handlers, next, disabled }) {
 function ReviewRow({ item, handlers, onMark, saving }) {
   const [open, setOpen] = useState(false);
   const detailId = useId();
-  const followUp = useSubmission(() => handlers.reviewRun(item, when(item.started)));
+  const followUp = useSubmission(() => handlers.reviewRun(item.id));
   const next = useSubmission((ticket, edit) => handlers.continueReview(item, ticket, edit), () => setOpen(false));
   const disabled = saving || followUp.saving || next.saving;
   const issues = [decisions[item.continuation] || (!isSuccess(item.outcome) && !item.review && item.outcome),
@@ -153,7 +152,7 @@ function ReviewRow({ item, handlers, onMark, saving }) {
       {item.watch && <Button small variant="primary" icon="clock" onClick={() => handlers.openRun({ jobId: item.watch.id })}>Open watch</Button>}
       {!item.expired && <>
         <Button small variant={item.watch || item.continuation ? 'outline' : 'primary'} icon="chat" disabled={disabled} onClick={() => followUp.run()}>
-          {item.review ? 'Review and edit in chat' : 'Review in chat'}</Button>
+          {item.review || item.refused ? 'Review and edit in chat' : 'Review in chat'}</Button>
         <Button small aria-expanded={open} aria-controls={detailId} variant={!open && item.continuation === 'ready' ? 'primary' : 'outline'}
           onClick={() => { next.setError(''); setOpen(!open); }}>{open ? 'Hide report' : item.continuation === 'ready' ? 'Review proposal' : 'View report'}</Button>
       </>}

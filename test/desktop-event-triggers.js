@@ -163,7 +163,7 @@ export async function checkEventTriggers({ window, fixture, js, fill, click, unt
     assert.equal(saved.name, name);
     const entry = row(saved.id);
     await until(present(entry));
-    assert.doesNotMatch(await js(text(entry)), /Run now|Every 5 minutes/);
+    assert.doesNotMatch(await js(text(entry)), /Run once in background|Every 5 minutes/);
     await click(entry + ' .row-head');
     await until(`${text(entry)}?.includes('Last checked')`);
     assert.match(await js(text(entry)), /Name-only alert.*empty file.*even while this rule is paused/);

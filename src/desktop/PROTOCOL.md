@@ -97,12 +97,23 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 `review.list()` returns short summaries and an unreadable count across
 the current tasks. An Outlook watch also carries `watch: { id, subject }`
 for the user to open it. The subject stays out of the follow-up draft.
+The optional `lastSkips` map is keyed by task id. Each entry gives the
+most recent retained skip's full report id, count (`skipped`) and optional
+`lastSkipped: { kind, reason }`. It includes acknowledged reports and
+does not contribute to the review count.
 `review.detail(id, page = 0)` returns a page of the report, its page count,
-outcome, approval summary when present, and errors. Pages start at zero and preserve whole Unicode characters. The
+outcome, approval summary when present, errors and
+`source: { owner, bot, taskId, task, started }`. Use that source for the
+follow-up draft. Pages start at zero and preserve whole Unicode characters. The
 action receipts and session id are available only when the saved run's
 job and owner match. `review.mark(id, done)` acknowledges one run or
 undoes its acknowledgement. None of these methods executes a task.
 The chat draft uses the owning bot and waits for the user to send it.
+
+A confirm prompt may include an `approvalReason` and, for an explicit
+review of a saved proposal, the original `skippedReason`. Both use the
+fixed reason codes in `src/run-review-facts.js`. These explain decisions
+and never grant permission. Older records can carry counts alone.
 
 ### Outlook reply watches
 

@@ -84,6 +84,7 @@ test("an older restricted job refuses a step that would ask, says so in its reco
   assert.match(results[0].error, /needs the user's approval \(this task requires approval for changes\)/);
   assert.doesNotMatch(results[0].error, /set this task|Asks first|Plans first/);
   assert.deepEqual(run.approval, { mode: "ask", refused: 1 });
+  assert.deepEqual(run.review.lastSkipped, { kind: "other", reason: "restricted" });
   const line = refusedStepsLine(run.approval);
   assert.equal(line, "1 step that needed approval was skipped because nobody was available to approve. This task requires approval for changes.");
   assert.ok(markdown.includes(`- Approval: ${line}`), markdown);
@@ -100,6 +101,7 @@ test("what always asks is refused in Works on its own too", async () => {
   assert.equal(ran.always, 0);
   assert.match(results[0].error, /this unattended run has no one to approve it/);
   assert.deepEqual(run.approval, { mode: "auto", refused: 1 });
+  assert.deepEqual(run.review.lastSkipped, { kind: "other", reason: "required" });
   assert.match(refusedStepsLine(run.approval), /skipped because nobody was available to approve\.$/);
 });
 

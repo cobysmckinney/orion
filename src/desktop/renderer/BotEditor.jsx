@@ -6,6 +6,7 @@ import { taskCountText } from './bots-view.js';
 import { BotAvatar, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor, AvatarPicker } from './AvatarPicker.jsx';
 import { WhenFields } from './ScheduleParts.jsx';
+import { LastSkippedStep } from './RunReport.jsx';
 import { BriefSources, useBriefAccounts } from './SchedulePreview.jsx';
 import { previewTimes } from './schedule-preview-view.js';
 import { MorningPreview, StarterChoice } from './MorningBriefing.jsx';
@@ -223,6 +224,8 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
   const briefSource = form.briefSource ?? suggestedBriefAccount(accounts.microsoft, accounts.google, owner.id);
   const requiredSources = requiredBriefSources(form);
   const mailOnly = requiredSources === MAIL_ONLY;
+  const [saved] = useState(form);
+  const changed = Object.keys(form).some(key => form[key] !== saved[key]);
   const schedule = scheduleFrom(form);
   const specialist = !mission && !brief && !followUp && taskSpecialistDraft(item, form);
   const recurring = !mission && !health && form.kind !== 'once';
@@ -281,6 +284,7 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
             maxLength={MAX_PROMPT_CHARS} required placeholder="What should the bot do each time? What should it report?" />
         </Field>}
       </>}
+      {item && <LastSkippedStep owner={owner} task={item} changed={changed} />}
       {!brief && timing}
       {recurring && <Field label="Notifications" hint={{
         always: 'Get a notification after each run. Every run saves a report.',

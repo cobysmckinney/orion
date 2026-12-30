@@ -2,6 +2,7 @@
 // configuration and a local fake provider; never touches the user's credentials.
 // --setup starts without configuration and goes through first-run setup.
 // --review exercises startup notices, the cross-bot list, run receipts, Undo and schedule preview.
+// --background-approval also starts a paused fixture task through its real button.
 // --artifacts runs just the focused Files panel checks after setup.
 // --open-work covers saving separate reply suggestions and managing one bot’s checklist.
 // --idle-choice checks consent, per-bot previews, mutes and watched folder scopes.
@@ -237,7 +238,7 @@ function artifactScript(messages, response) {
 }
 
 let plannerSuggestions = 0, startupSuggestions = 0;
-function fakeProvider(request, response, body, models) {
+function fakeProvider(request, response, body, models, fixture) {
   if (request.url.startsWith('/site/login') || request.url.startsWith('/site/account')) {
     const signIn = new URL(request.url, 'http://smoke').searchParams.get('user');
     const user = request.url.startsWith('/site/login') ? signIn : /smoke_user=(\w+)/.exec(request.headers.cookie ?? '')?.[1];
@@ -309,6 +310,18 @@ function fakeProvider(request, response, body, models) {
     return say(response, JSON.stringify({ specific: planner, specialty: planner ? 'Meeting coordination' : '' }));
   }
   if (continuityResponse(messages, lastText, response, { say, toolCall })) return;
+  if (lastText.includes('File the warehouse count and prepare the dispatch folder') ||
+      lastText.includes('Prepare the dispatch folder for review.') ||
+      messages.some(message => ['call_count_note', 'call_dispatch_folder'].includes(message.tool_call_id))) {
+    const received = id => messages.some(message => message.tool_call_id === id);
+    if (lastText.includes('File the warehouse count') && !received('call_count_note')) {
+      return toolCall(response, 'call_count_note', 'edit_file', { path: 'Count.txt', old_str: '', new_str: 'Four cartons' });
+    }
+    if (!received('call_dispatch_folder')) {
+      return toolCall(response, 'call_dispatch_folder', 'make_directory', { path: join(fixture, 'warehouse', 'Dispatch') });
+    }
+    return say(response, 'The dispatch check is finished.');
+  }
   if (lastText.includes('Did the monitor drop below $300 yet?') || messages.some(message => message.tool_call_id === 'call_price')) {
     const priceTask = /- ([0-9a-f]{8}) Morning price check/.exec(messages.map(message => message.content).join('\n'))?.[1];
     if (!priceTask) return say(response, 'The task was missing from the bot’s instructions.');
@@ -540,7 +553,7 @@ for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_EN
 const server = createServer((request, response) => {
   let body = '';
   request.on('data', chunk => { body += chunk; });
-  request.on('end', () => fakeProvider(request, response, body, listedModels));
+  request.on('end', () => fakeProvider(request, response, body, listedModels, fixture));
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 mkdirSync(join(fixture, '.edith'));
@@ -3653,6 +3666,17 @@ try {
     const { checkTaskThreads } = await import('./desktop-task-threads.js');
     await checkTaskThreads({ window, js, until, click: clickBot, fill, send, shot });
   };
+  const checkBackgroundApproval = async manual => {
+    const { checkSkippedStep } = await import('./desktop-background-approval.js');
+    await checkSkippedStep({ window, fixture, js, until, waitFor, click: clickBot, fill, send, shot, idle, botOptions, refreshSchedule, manual });
+  };
+  if (process.argv.includes('--background-approval')) {
+    await checkBackgroundApproval(true);
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Paused one-off run, approval explanation and editable follow-up passed.');
+    return;
+  }
   if (process.argv.includes('--threads')) {
     await checkThreads();
     assert.deepEqual(errors, []);
@@ -4132,6 +4156,7 @@ try {
     assert.doesNotMatch(await js("document.querySelector('.task-dialog').textContent"), /Private attachment content/);
     await click('.task-dialog .editor-actions [type=button]');
     await checkThreads();
+    await checkBackgroundApproval(false);
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Startup notices, review, acknowledgement, action history, file restoration and schedule previews passed.');

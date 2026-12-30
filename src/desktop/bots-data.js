@@ -182,11 +182,11 @@ export const botChatDirectory = Object.freeze({
   reports(id) {
     const bot = validBotId(id) && findBot(id);
     if (!bot || hasTaskThread(bot)) return { runs: [], earlier: 0 };
-    const owed = unreportedRuns(id, [bot]);
+    const { runs, earlier } = unreportedRuns(id, [bot]);
     // A report read after a restart has the same consent boundary as a
-    // live post. Explicit Run now reports never carry an automatic stamp.
-    owed.runs = owed.runs.filter(run => run.automatic === undefined || mayDeliverMission(bot, run.automatic, machinePolicy()));
-    return owed;
+    // live post. Explicit background runs never carry an automatic stamp.
+    return { earlier, runs: runs.filter(run => run.automatic === undefined || mayDeliverMission(bot, run.automatic, machinePolicy()))
+      .map(run => ({ ...run, botName: bot.name })) };
   },
   post: runReportPost,
   // The chat remembers delivery in memory and with its saved conversation.

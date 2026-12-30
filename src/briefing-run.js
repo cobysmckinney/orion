@@ -9,6 +9,7 @@ import { MAIN_BOT_IDENTITY } from "./bot-mentions.js";
 import { lacksPermission, requiredPermission } from "./graph/permissions.js";
 import { appService } from "./apps/index.js";
 import { googleRetryReason } from "./apps/google-oauth.js";
+import { RUN_ONCE_LABEL } from "./approval-wording.js";
 import { batchRequests, isGraphBatch, normalizeMethod, parseGraphPath } from "./graph/policy.js";
 import { MAIL_ONLY, requiredBriefSources } from "./daily-brief.js";
 import { fingerprint } from "./task-observations.js";
@@ -127,7 +128,7 @@ const localTime = iso => new Date(iso).toLocaleString(undefined, {
   month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
 });
 
-const inAccounts = action => `${action} in Settings → Accounts, then choose Run now.`;
+const inAccounts = action => `${action} in Settings → Accounts, then choose ${RUN_ONCE_LABEL}.`;
 
 function recoveryFor(checks) {
   if (checks.some(check => check.reason === "sign-in")) return "Sign in to Microsoft 365 again";
@@ -252,7 +253,7 @@ function googleRecovery(checks) {
   const missing = checks.filter(check => check.reason === "permission").map(check => check.source === "mail" ? "Gmail" : "Calendar");
   if (missing.length) return inAccounts(`Grant Google Workspace access to ${missing.join(" and ")}`);
   const retry = checks.map(check => googleRetryReason(check.reason)).find(Boolean);
-  return retry ? `${retry} Wait a little, then choose Run now to try again.` : inAccounts("Check Google Workspace access");
+  return retry ? `${retry} Wait a little, then choose ${RUN_ONCE_LABEL} to try again.` : inAccounts("Check Google Workspace access");
 }
 
 function googleSource(connection, owner, mailOnly) {

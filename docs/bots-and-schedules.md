@@ -204,15 +204,15 @@ One research bot can check for new publications on Mondays and compare prices ev
 
 Choose **Schedule the bot’s own instructions** to run the whole mission on a schedule. **Remove schedule** stops that schedule and leaves the bot and its other tasks in place.
 
-You can also ask your bot, “Every weekday at 8, summarize my unread email.” Gizmo uses `schedule_task`. Schedules use local time. You can use cron (`0 8 * * 1-5`), an interval (`every 2h`) or a single time (`at 2027-06-15 09:00`). Repeating schedules leave at least five minutes between automatic starts, even after catching up on a missed run. **Run now** can start sooner. The next automatic run of a repeating task still waits at least five minutes.
+You can also ask your bot, “Every weekday at 8, summarize my unread email.” Gizmo uses `schedule_task`. Schedules use local time. You can use cron (`0 8 * * 1-5`), an interval (`every 2h`) or a single time (`at 2027-06-15 09:00`). Repeating schedules leave at least five minutes between automatic starts, even after catching up on a missed run. **Run once in background** can start sooner. The next automatic run of a repeating task still waits at least five minutes.
 
 For a repeating task, choose **Last day** or ask “Check the delivery every weekday at 9 through Friday.” The preview shows the local time zone and up to three eligible starts. Friday is included. After Friday on this computer’s clock, even a missed run or one waiting for the network stays skipped. A run already in progress can finish. Calendar times follow the local clock when you travel. Intervals count elapsed time and still respect the local last day.
 
-After the last eligible start, the task shows **Ended** and its reports stay in **Activity**. **Run now** runs it once. To restart it, edit **Last day**, check the new times and save. Clear the field for an ongoing schedule. An intentionally paused task stays paused when you edit the date. In chat, review the times before approving. The tools use `last_day` in `YYYY-MM-DD` format, or `none` to remove it on an edit.
+After the last eligible start, the task shows **Ended** and its reports stay in **Activity**. **Run once in background** runs it once. To restart it, edit **Last day**, check the new times and save. Clear the field for an ongoing schedule. An intentionally paused task stays paused when you edit the date. In chat, review the times before approving. The tools use `last_day` in `YYYY-MM-DD` format, or `none` to remove it on an edit.
 
 Gizmo saves each schedule and its workspace in `~/.orion/schedule.json` and keeps a backup in `schedule.json.bak`. If the file becomes unreadable, Gizmo sets it aside as `schedule.json.unreadable-<time>`, restores the last good copy when available and shows a notice in the bot’s task settings.
 
-The editor previews the next three times on this computer’s clock. It flags daylight saving changes and explains missed times and steps that need approval under **Approvals and timing**. **Run now** stays in the task’s row.
+The editor previews the next three times on this computer’s clock. It flags daylight saving changes and explains missed times and steps that need approval under **Approvals and timing**. **Run once in background** stays in the task’s row.
 
 The editor suggests sources named in your instructions. “Check Gmail and Outlook Calendar” shows each separately. For “Check my inbox,” Gizmo leaves the source unknown. Use **Choose sources** to check a particular account, browser or working folder. Confirming that list only changes the preview. Name the sources in your instructions to tell the task which ones to use.
 
@@ -222,7 +222,7 @@ The editor suggests sources named in your instructions. “Check Gmail and Outlo
 
 Only the desktop app provides a browser. A specialist’s separate browser keeps its own website sign-ins. Tasks run by the terminal or background scheduler can still use authorized accounts without a browser. The preview doesn’t test website sign-ins, contact providers, run a model or grant access.
 
-Edit a task in place to keep its past reports. **Run now** starts a paused task once and leaves it paused. Removing a task in progress stops it without recording or announcing an outcome.
+Edit a task in place to keep its past reports. **Run once in background** starts a paused task once and leaves it paused. Removing a task in progress stops it without recording or announcing an outcome.
 
 To reuse a standalone Gizmo task, open **Edit** and choose **Create a specialist from these instructions**. Only the name and instructions shown in the editor go into the draft. Review them and choose **Create bot** or **Cancel**. Either way, the original task keeps its owner, next run, permissions, alerts and comparison history. Use **Save changes** only if you want to edit the task itself.
 
@@ -251,7 +251,7 @@ Choose **Tasks → Check my inbox** on any bot. Leave **Include calendar** off f
 
 Choose **Once** for a single check at a local time, or set it to repeat. Check the account and next run before saving. You can customize the instructions. The task and its helpers can only read. An ordinary chat request or skill follows the usual approval rules.
 
-Gizmo records whether it checked each selected source, even if the result was empty. Missing or incomplete checks send the report to **Needs review** as **Partial** with a reason and a suggested fix. This includes results with unread pages. If there are too many results, narrow the date range and choose **Run now**. Editing instructions keeps the selected checks. Changing sources starts a new comparison history.
+Gizmo records whether it checked each selected source, even if the result was empty. Missing or incomplete checks send the report to **Needs review** as **Partial** with a reason and a suggested fix. This includes results with unread pages. If there are too many results, narrow the date range and choose **Run once in background**. Editing instructions keeps the selected checks. Changing sources starts a new comparison history.
 
 Existing daily briefs keep both sources. Those saved before the account choice continue to use Microsoft 365 until you switch them. If the mailbox changes or Gizmo cannot match the previous account, it starts a fresh comparison and keeps the earlier run reports. Keep the suggested headings for an interactive list.
 
@@ -305,7 +305,7 @@ Save output in a separate folder. Gizmo ignores files that its built-in file too
 
 If Gizmo quits while checking a source, it can keep watching when it restarts. If it stops after accepting a match and can’t confirm the outcome, it pauses the trigger for review. It never automatically repeats the action. **Run a task** uses the same [network wait](#when-tasks-run) as other scheduled work. **Ping me** needs no model connection.
 
-In **Tasks**, expand the trigger to see **Last checked**, **Last match** and any files waiting at the last check. **Pause** stops future checks. A run already under way can finish. To change the source or instructions, create a new trigger. Deleting the old trigger removes its saved reports. There’s no **Run now** for a trigger.
+In **Tasks**, expand the trigger to see **Last checked**, **Last match** and any files waiting at the last check. **Pause** stops future checks. A run already under way can finish. To change the source or instructions, create a new trigger. Deleting the old trigger removes its saved reports. There’s no **Run once in background** for a trigger.
 
 Pausing a trigger in **Tasks** and pausing all scheduling in **Settings → Behavior** or the tray give you the same choice when you resume. If both are paused, the last switch you turn back on decides what happens. Closing Gizmo without pausing still lets it pick up new matches when it restarts.
 
@@ -329,15 +329,15 @@ Gizmo reads headers and compares message identifiers locally, without calling a 
 
 Checks need scheduling on and the computer awake. **Pause** keeps the history. On resume Gizmo can still recognize a reply received during the pause. **Cancel watch** stops checks and removes the watch. If a deadline was missed, Gizmo reports the delay and the last successful check. After a temporary connection failure, Gizmo tries again at the next scheduled check, up to the deadline. Three consecutive failures, lost access, an incomplete thread or a failed final check create a review item. Choose **Needs review → Open watch** to check the mailbox before resuming. A different sign-in requires a new watch, even when reconnecting the same Gmail address. Gizmo reports a gap if it cannot read the complete thread within the limit of 500 messages or five Outlook pages.
 
-Version 6.4 can’t run tasks with a last day, event triggers, reply watches or read-only briefing follow-ups. If you edit the schedule there, check **Scheduled tasks** when you switch back. Gizmo restores a matching local copy paused or ended, with any previous **Run now** request cleared. Review the source, account or instructions before resuming. If the local copy or the original owner can’t be matched, recreate the missing task or watch. A switch back to 6.4 also interrupts monitoring until you return.
+Version 6.4 can’t run tasks with a last day, event triggers, reply watches or read-only briefing follow-ups. If you edit the schedule there, check **Scheduled tasks** when you switch back. Gizmo restores a matching local copy paused or ended, with any previous **Run once in background** request cleared. Review the source, account or instructions before resuming. If the local copy or the original owner can’t be matched, recreate the missing task or watch. A switch back to 6.4 also interrupts monitoring until you return.
 
 ### When tasks run
 
-The terminal and desktop app both run the scheduler. Turn off **Run scheduled tasks** in **Settings → Behavior** or set `SCHEDULER_ENABLED=0` to pause all schedules. **Run now** is unavailable while scheduling is off. You can still message your bots. After travel, calendar schedules follow your current time zone and skip any slot that has already run.
+The terminal and desktop app both run the scheduler. Turn off **Run scheduled tasks** in **Settings → Behavior** or set `SCHEDULER_ENABLED=0` to pause all schedules. **Run once in background** is unavailable while scheduling is off. You can still message your bots. After travel, calendar schedules follow your current time zone and skip any slot that has already run.
 
-When you turn scheduling back on, **Resume from now** skips overdue runs and queued **Run now** requests. A missed one-time task stays paused. To catch up, choose **Review missed items** in the desktop app. Check the names and due times, then choose **Run listed tasks once**. A task that missed several intervals runs just once. A missed automatic run still expires after **Last day**. An individually paused task stays paused until you resume it in **Tasks**. Choose a new time or **Run now** for a one-time task whose time has passed.
+When you turn scheduling back on, **Resume from now** skips overdue runs and queued **Run once in background** requests. A missed one-time task stays paused. To catch up, choose **Review missed items** in the desktop app. Check the names and due times, then choose **Run listed tasks once**. A task that missed several intervals runs just once. A missed automatic run still expires after **Last day**. An individually paused task stays paused until you resume it in **Tasks**. Choose a new time or **Run once in background** for a one-time task whose time has passed.
 
-Gizmo can check one reply watch or **Ping me** trigger while another task is running. Tasks that use a model, including **Run a task** triggers, still run one at a time. If a run starts at least 30 seconds after its scheduled time or **Run now** request, the activity log shows how long it waited. This includes time asleep or offline.
+Gizmo can check one reply watch or **Ping me** trigger while another task is running. Tasks that use a model, including **Run a task** triggers, still run one at a time. If a run starts at least 30 seconds after its scheduled time or **Run once in background** request, the activity log shows how long it waited. This includes time asleep or offline.
 
 On Windows and macOS, installed copies of Gizmo start at sign-in in the notification area or menu bar. A startup block in Windows still applies. The desktop scheduler can use Gizmo’s browser and show notifications. The icon’s menu lets you open Gizmo, pause scheduling or quit.
 
@@ -349,7 +349,7 @@ On Linux, the background scheduler starts at sign-in through `~/.config/autostar
 
 `npm start scheduler` runs the same scheduler by hand. A lock prevents a second active runner. After a crash, Gizmo clears a stale lock automatically. If it can verify that a task process is still running, it waits for that process to exit. A saved process ID alone cannot hold up scheduling or cause Gizmo to stop another program. Gizmo recovers any saved result or marks the run interrupted. It never repeats that slot automatically. Check what the task changed before running it again. A missed job may run at startup.
 
-An unattended run may take as long as a request's time budget (`REQUEST_DEADLINE_MS`, 30 minutes unless changed), plus 5 minutes in which a step still running is stopped, plus 2 minutes to save its conversation and write its report: 37 minutes by default, and never less than 35. A run that reaches that limit stops itself a minute before, saves what it did, and reports "Timed out". A background scheduler started with `--detach` (the Windows sign-in entry did so before 27.1) is started again if it is killed or fails (at most 5 times an hour; each restart is in the event log as `scheduler_daemon_restart`), and an error inside it is logged without stopping it. After the computer wakes from sleep, a run that needs the model waits until the provider can be reached (a TCP connection to its address, nothing sent), for up to 15 minutes, before it starts; the slot is kept while it waits, so it runs once. While it waits, its task row (and `/schedule list`) says "Waiting for the network". Run now never waits: you are watching, so the run starts at once and, if the provider cannot be reached, fails with the usual network error.
+An unattended run may take as long as a request's time budget (`REQUEST_DEADLINE_MS`, 30 minutes unless changed), plus 5 minutes in which a step still running is stopped, plus 2 minutes to save its conversation and write its report: 37 minutes by default, and never less than 35. A run that reaches that limit stops itself a minute before, saves what it did, and reports "Timed out". A background scheduler started with `--detach` (the Windows sign-in entry did so before 27.1) is started again if it is killed or fails (at most 5 times an hour; each restart is in the event log as `scheduler_daemon_restart`), and an error inside it is logged without stopping it. After the computer wakes from sleep, a run that needs the model waits until the provider can be reached (a TCP connection to its address, nothing sent), for up to 15 minutes, before it starts; the slot is kept while it waits, so it runs once. While it waits, its task row (and `/schedule list`) says "Waiting for the network". **Run once in background** skips that network check. If the provider is unreachable, the run reports the network error right away.
 
 ### What a run can do
 
@@ -359,13 +359,13 @@ Each scheduled task runs in a separate process in its working folder. If a timed
 
 Gizmo works on its own. An unattended task skips any step that requires approval and reports it. This includes Administrator actions, commands that need review and Microsoft 365 changes such as sending a message. Your [approval rules](approvals.md#approval-rules) still apply.
 
-Older tasks that required approval for changes keep that restriction when you edit the task. You can ask the bot to complete a skipped step while you’re there to review it.
+Older tasks that required approval for changes keep that restriction when you edit the task. To see why the bot skipped a step, open the report or check **Last skipped step** in the task editor. Choose [**Review and edit in chat**](approvals.md#review-a-scheduled-run) to prepare a follow-up with the same bot. Opening the draft leaves the schedule and the completed work alone.
 
 Task notifications can include the outcome and up to 200 characters from the report. [Choose when to receive them](#compare-recurring-checks) for recurring tasks. If a task times out, crashes, fails to start or is interrupted, the scheduler records what happened and what to check. Gizmo keeps the five newest scheduled sessions per task and stores reports under `~/.orion/schedule-runs/<id>`.
 
 ## Working with a specialist
 
-You can ask Gizmo, “Make a bot that checks the supplier portal every weekday at 9 and lists new orders.” Agree on the instructions and timing. Once the specialist has its own instructions, choose **⋯ → Run instructions now** in the chat header to run them in the background. You can also ask Gizmo to start it or enter `/schedule run <id>`.
+You can ask Gizmo, “Make a bot that checks the supplier portal every weekday at 9 and lists new orders.” Agree on the instructions and timing. Once the specialist has its own instructions, choose **⋯ → Run once in background** in the chat header to run them in the background. You can also ask Gizmo to start it or enter `/schedule run <id>`.
 
 ### Mission and notebook
 
@@ -393,7 +393,7 @@ Scheduled reports stay out of the conversation. You can ask the same bot, “Whi
 
 To search saved conversations and scheduled work yourself, open **History** in the bot’s header. Choose **All bots** to look across specialists. Each result names its owner.
 
-Gizmo and each specialist can still recall their own conversations and scheduled work. The **History** button in the header searches both. A specialist with instructions that only run on demand still reports back in chat when you choose **Run instructions now**.
+Gizmo and each specialist can still recall their own conversations and scheduled work. The **History** button in the header searches both. A specialist with instructions that only run on demand still reports back in chat when you choose **Run once in background**.
 
 ### Learning from messages
 

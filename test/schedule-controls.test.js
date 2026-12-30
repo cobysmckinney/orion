@@ -103,7 +103,7 @@ test('a recurring task editor offers all four notification choices and a separat
   assert.match(markup(ScheduleHistory, { job }), /<summary>Task history<\/summary>/);
 });
 
-test('an ended task offers its history, Edit and one Run now instead of a Resume switch', () => {
+test('an ended task offers its history, Edit and one background run instead of a Resume switch', () => {
   const job = { id: 'abc12345', name: 'Delivery', prompt: 'Check.', enabled: false,
     schedule: '0 9 * * 1-5', lastDay: '2027-03-12', ended: true, nextRunAt: null };
   const entry = { type: 'job', item: job };
@@ -113,7 +113,7 @@ test('an ended task offers its history, Edit and one Run now instead of a Resume
   assert.doesNotMatch(editor, /Next [123] times|Make this task a bot/);
   const row = markup(ScheduleRow, { entry, onEdit() {} });
   assert.match(row, />Ended</);
-  assert.match(row, /aria-label="Run now · Delivery"/);
+  assert.match(row, /aria-label="Run once in background · Delivery"/);
   assert.match(row, /aria-label="Edit Delivery"/);
   assert.doesNotMatch(row, /Resume schedule|Schedule for Delivery|Resume sets the next run/);
   const once = { ...entry, item: { ...job, schedule: 'at 2027-03-12 09:00', lastDay: undefined, ended: false } };

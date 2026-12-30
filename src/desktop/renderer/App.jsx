@@ -168,7 +168,6 @@ export function App() {
   const { toast, toastKind, setToast, dismissToast, report, shownRef } = useProblems(storeRef, dispatch);
   const refresh = store.scheduleVersion + store.runsFinished;
   const { bots: sidebarBots, mainBot, reloadBots, changeSchedule, directory, timetable } = useBots(refresh);
-  const reports = useMemo(() => ({ profiles: directory.profiles, onSchedule: changeSchedule }), [directory.profiles, changeSchedule]);
   // The chats, each with what its browser waits on the user for (#809): a
   // chat out of view whose page needs the user is marked Needs you; the
   // panel stays with the chat in view. A working chat whose tab the user
@@ -183,6 +182,8 @@ export function App() {
   const reviewKey = JSON.stringify([store.scheduleVersion, page === 'review',
     sidebarBots?.map(bot => bot.id), timetable.data?.jobs?.map(job => job.id)]);
   const review = useLoader(() => api.review.list(), reviewKey);
+  const reports = useMemo(() => ({ profiles: directory.profiles, onSchedule: changeSchedule, lastSkips: review.data?.lastSkips }),
+    [directory.profiles, changeSchedule, review.data?.lastSkips]);
   const reviewCount = useMemo(() => reviewRunCount(review.data?.items), [review.data]);
   const requests = usePageRequests({ page, report, openPage: layout.openPage, closeSidebarIfNarrow: layout.closeSidebarIfNarrow,
     storeRef, scheduleVersion: store.scheduleVersion });
@@ -204,7 +205,8 @@ export function App() {
   const detail = useBotPanel({ chatId: selectedId, owner: botId, showChatRequest: store.showChatRequest,
     available: Boolean(page === 'chat' && chat && !solo) });
   const { providers, setProviders } = useProviders(report, chat?.model, refresh);
-  const handlers = useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages: requests, reloadBots, setProviders, showResult: detail.showResult });
+  const handlers = useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages: requests, reloadBots, setProviders,
+    showResult: detail.showResult, closeDetails: detail.close });
   const waiting = useMemo(() => waitingNow(list, sidebarBots, browser.view.waitingTabs), [list, sidebarBots, browser.view.waitingTabs]);
   const [tabRequest, setTabRequest] = useState(null);
   const openWaiting = useStableCallback(row => {

@@ -19,10 +19,11 @@ const unavailable = () => new Error('This run is no longer available.');
 
 function lookup(id, allowGroup = false) {
   const [, jobId, stem] = String(id).split('/');
-  const job = readJobs().find(item => item.id === jobId);
+  const jobs = readJobs();
+  const job = jobs.find(item => item.id === jobId);
   const group = allowGroup && stem?.startsWith('earlier-');
   if (!job || (!group && !runStartedOf(stem)) || reviewId(job, stem) !== id) throw unavailable();
-  return { job, stem };
+  return { job, stem, jobs };
 }
 
 function reviewItem(job, current, { stem, ...preview }) {
@@ -56,6 +57,7 @@ export async function reviewList() {
   const seen = new Set(record.ids);
   const expired = new Map(record.expired?.map(entry => [entry.jobId, entry]));
   const items = [];
+  const lastSkips = {};
   let unreadable = 0;
   for (const previous of jobs) {
     const job = current.get(previous.id);
@@ -63,7 +65,11 @@ export async function reviewList() {
     const history = expired.get(job.id);
     const rows = results.get(job.id);
     const states = rows.some(row => row.review?.skipped === 1) ? reviewStates(job) : null;
-    for (const row of rows) {
+    // The worker already scanned the retained reports, newest first.
+    // Keep one small historical fact per task, even beyond the preview
+    // list or after Mark reviewed. It never adds to the review count.
+    for (const { skip, ...row } of rows) {
+      if (skip) lastSkips[job.id] ??= { id: reviewId(job, row.stem), ...skip };
       if (seen.has(reviewId(job, row.stem)) || history?.rows.some(old => old.stem === row.stem)) continue;
       if (row.unreadable) { unreadable++; continue; }
       const continuation = row.review?.skipped === 1 ? states?.get(row.stem) : null;
@@ -72,7 +78,7 @@ export async function reviewList() {
     for (const row of expiredIssues(history)) items.push(reviewItem(job, current, row));
   }
   items.sort((a, b) => b.started.localeCompare(a.started) || a.id.localeCompare(b.id));
-  return { items, unreadable };
+  return { items, unreadable, ...(Object.keys(lastSkips).length && { lastSkips }) };
 }
 
 export async function reviewDetail(id, page = 0) {
@@ -80,10 +86,13 @@ export async function reviewDetail(id, page = 0) {
   const run = await readRunAsync(job.id, stem);
   if (!run) throw unavailable();
   // The task could have been removed or turned into a bot during the read.
-  const current = lookup(id).job;
+  const { job: current, jobs } = lookup(id);
+  const owner = reviewOwner(current);
+  const bot = owner === MAIN_BOT_IDENTITY.id ? MAIN_BOT_IDENTITY.name : jobs.find(job => job.id === owner)?.name ?? owner;
+  const source = { owner, bot, taskId: current.id, task: current.name, started: run.started };
   const session = matchingRunSession(current, run.session, loadSession);
   const continuation = run.review?.skipped ? proposalView(current, stem) : null;
-  return { ...reportPage(run.report, page), errors: run.errors, outcome: knownOutcome(run.outcome),
+  return { source, ...reportPage(run.report, page), errors: run.errors, outcome: knownOutcome(run.outcome),
     ...(run.approval && { approval: run.approval }), ...executionFacts(run),
     ...(continuation && { continuation }),
     actions: session ? actionRows(session.taskEvidence) : [], sessionId: session?.id ?? null };

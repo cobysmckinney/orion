@@ -95,8 +95,8 @@ test('preview identifies a pending manual run, including one on a paused task or
   const item = { enabled: true, schedule: 'every 1h', nextRunAt: new Date(first).toISOString(), runNow: true };
   const once = previewTimes('at 2027-01-05 15:00', item, now);
   assert.deepEqual(hours(once.runs), ['1/4 12:00', '1/5 15:00']);
-  assert.match(once.runs[0].text, /Run now queued/);
-  assert.deepEqual(previewTimes(null, item, now).runs, [once.runs[0]], 'switching a mission to On demand keeps Run now visible');
+  assert.match(once.runs[0].text, /Background run queued/);
+  assert.deepEqual(previewTimes(null, item, now).runs, [once.runs[0]], 'switching a mission to On demand keeps Run once in background visible');
   const paused = previewTimes('every 2h', { ...item, pauseAfterRun: true }, now);
   assert.equal(paused.runs.length, 1);
   assert.match(paused.runs[0].note, /stays paused/);
@@ -127,14 +127,18 @@ test('the editor keeps an existing slot and explains a schedule that cannot run'
 test('the shared timing details retain approvals, missed times and clock changes without assuming any sources', () => {
   const facts = previewFacts({ approvalMode: 'auto', scheduler: { running: true, here: true, enabled: true }, background: { enabled: true } });
   assert.deepEqual(facts.map(entry => entry.id), ['approvals', 'missed', 'clock']);
-  assert.match(fact(facts, 'approvals').text, /Run now/);
+  assert.match(fact(facts, 'approvals').text, /In chat, you can answer.*Run once in background or a scheduled run.*skipped and reported/);
+  assert.match(fact(facts, 'approvals').text, /Routine changes can run automatically/);
+  assert.doesNotMatch(fact(facts, 'approvals').text, /paused|skipped “|Ask rule/);
+  const paused = previewFacts({ item: { enabled: false, schedule: 'every 1h' } });
+  assert.match(fact(paused, 'approvals').text, /Running once leaves the schedule paused/);
   assert.match(fact(facts, 'missed').text, /while Gizmo is closed/);
   assert.match(fact(facts, 'missed').text, new RegExp(`${NETWORK_WAIT_MINUTES} minutes`));
   assert.match(fact(facts, 'clock').text, /daylight saving/);
   const bounded = previewFacts({ lastDay: '2027-03-12' });
   assert.match(fact(bounded, 'missed').text, /only through Last day.*Review missed items/);
   const headless = previewFacts({ approvalMode: 'ask', scheduler: { running: true, here: false, role: 'background' }, background: { enabled: false } });
-  assert.match(fact(headless, 'approvals').text, /skipped and reported/);
+  assert.match(fact(headless, 'approvals').text, /skipped and reported.*Changes need prior permission/);
   assert.match(fact(headless, 'missed').text, /only while Gizmo is open/);
   const direct = previewFacts({ direct: true });
   assert.match(fact(direct, 'approvals').text, /without a model/);
@@ -299,8 +303,8 @@ test('folders use the host’s owner and task check, with no account access and 
   assert.equal(api.connections.status.mock.callCount(), 0);
 });
 
-test('the preview keeps Run now in the task row', () => {
+test('the preview keeps Run once in background in the task row', () => {
   assert.match(readFileSync(new URL('../src/desktop/renderer/main.jsx', import.meta.url), 'utf8'), /import '\.\/schedule-preview\.css';/);
   const parts = readFileSync(new URL('../src/desktop/renderer/ScheduleParts.jsx', import.meta.url), 'utf8');
-  assert.match(parts, /onAction\(id, 'run'\)/, 'Run now is still offered');
+  assert.match(parts, /onAction\(id, 'run'\)/, 'Run once in background is still offered');
 });

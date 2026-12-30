@@ -41,6 +41,7 @@ import { withStoreLock, withStoreLockAsync } from "./store-file.js";
 import { clipLine } from "./plain-text.js";
 import { reportExcerpt, REPORT_NOTICE, UNSAVED_REPORT_NOTICE, REPORT_PAGE_CHARS } from "./run-report-text.js";
 import { executionLine } from "./run-outcome.js";
+import { skippedApproval, skippedExplanation } from "./run-review-facts.js";
 import { isBotId } from "./bot-tasks.js";
 import { checkSpecialty } from "./bot-profile.js";
 export { isBotId, BOT_ID_PATTERN } from "./bot-tasks.js";
@@ -774,8 +775,8 @@ function reportedChange(id, started) {
 
 // A run's report as it is placed in the bot's chat: { note, text }. text is
 // the message the user reads; note tells the model what that message is.
-// run: { started?, outcome, report, truncated?, recorded?, approval? }. A run that refused steps
-// says how many, and the mode it worked in (refusedStepsLine).
+// An on-demand mission can post directly in its bot's chat. Keep the same
+// historical explanation there as in the reader for a scheduled report.
 export function runReportPost(run = {}) {
   const outcome = String(run.outcome ?? "Finished").replace(/\s+/g, " ").trim().slice(0, 40) || "Finished";
   const when = isRunStart(run.started) ? new Date(run.started).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
@@ -784,7 +785,9 @@ export function runReportPost(run = {}) {
   const notice = run.truncated || report.length > RUN_REPORT_CHARS ? `**${warning}**\n\n` : "";
   const body = notice + reportExcerpt(report, RUN_REPORT_CHARS - notice.length).report;
   const task = run.taskName ? ` · ${clipLine(String(run.taskName), 200).replace(/[\\*`_\[\]<>~]/g, "\\$&")}` : "";
-  const refused = refusedStepsLine(run.approval);
+  const refused = run.botName
+    ? skippedExplanation(clipLine(run.botName, 100), skippedApproval(run)).replace(/[\\*`_\[\]<>~]/g, "\\$&")
+    : refusedStepsLine(run.approval);
   const activity = executionLine(run).replace(/[\\*`_\[\]<>~]/g, "\\$&");
   const footer = (activity ? `\n\n_${activity}_` : "") + (refused ? `\n\n_${refused}_` : "") + (Number.isSafeInteger(run.notebookVersion) && run.notebookVersion > 0
     ? `\n\n_Notebook changed (version ${run.notebookVersion}). Open Notebook → Versions to see what changed._` : "");

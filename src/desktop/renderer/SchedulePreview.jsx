@@ -1,6 +1,6 @@
 // The task editor's preview of a schedule before it is saved: the next
 // times on this computer's clock and what each run will be like. It runs
-// nothing and calls no model (schedule-preview-view.js); Run now stays in
+// nothing and calls no model (schedule-preview-view.js); Run once stays in
 // the task's row.
 import React, { useMemo, useState } from 'react';
 import { Button, FormError, Select, useLoader } from './ui.jsx';
@@ -123,8 +123,8 @@ export function BriefSources({ source = 'microsoft', requiredSources = MAIL_AND_
 // spec: the schedule the form says now; item: the task being edited, or
 // null; owner: its bot; host: the Bots page's view ({ scheduler, background }).
 export function SchedulePreview({ spec, times, item = null, owner = null, approvalMode = 'auto', direct = false, host = null, instructions = '', brief = false, mailOnly = false, followUp = false, compact = false }) {
-  const facts = useMemo(() => previewFacts({ approvalMode, scheduler: host?.scheduler, background: host?.background, direct, lastDay: times.lastDay }),
-    [approvalMode, host, direct, times.lastDay]);
+  const facts = useMemo(() => previewFacts({ item, approvalMode, scheduler: host?.scheduler, background: host?.background, direct, lastDay: times.lastDay }),
+    [item, approvalMode, host, direct, times.lastDay]);
   if (times.error) return <p className="page-warning" role="status">{times.error}</p>;
   const state = previewStateText({ item, scheduler: host?.scheduler, spec, times });
   const cutoff = times.review && <p className="subtext" role="status">

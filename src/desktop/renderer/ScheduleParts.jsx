@@ -7,7 +7,8 @@ import { MAIN_BOT } from './bot-appearance.js';
 import { Button, ConfirmButton, Field, Toggle, useLoader, useMinute, whenLabel, LineDiff, SettingsLink, Select } from './ui.jsx';
 import { IconButton } from './Icons.jsx';
 import { MAX_INTERVAL_DAYS, MIN_INTERVAL_MINUTES, MINUTES_PER_UNIT } from '../../schedule-spec.js';
-import { schedulerNotice, DAYS, runNowUnavailable, resumeHint,
+import { RUN_ONCE_LABEL } from '../../approval-wording.js';
+import { schedulerNotice, DAYS, runNowUnavailable, resumeHint, runOnceHint,
   scheduleFileNoticeText, scheduleFileNoticeDismissed, dismissScheduleFileNotice } from './schedule-view.js';
 import { outcomeTagClass } from './outcome-tags.js';
 import { SchedulePreview } from './SchedulePreview.jsx';
@@ -145,10 +146,11 @@ export function ScheduleSwitch({ item, onAction, disabled = false }) {
 export function RunControls({ item, onAction, onEdit }) {
   const { id, runsDisabled } = item;
   const unavailable = runNowUnavailable(item);
+  const hint = unavailable || runOnceHint(item);
   return <>
     {(!item.starter || item.enabled) && <ScheduleSwitch item={item} onAction={onAction} />}
     {!runsDisabled && !item.watch && !item.event && (!item.starter || item.enabled) && <Button variant="text" small icon="play" onClick={() => onAction(id, 'run')} disabled={Boolean(unavailable)}
-      title={unavailable || 'Run once in the background'} aria-label={`Run now · ${item.name}`} aria-description={unavailable || undefined}> Run now</Button>}
+      title={hint} aria-label={`${RUN_ONCE_LABEL} · ${item.name}`} aria-description={hint}> {RUN_ONCE_LABEL}</Button>}
     {onEdit && <IconButton icon="pencil" label={`Edit ${item.name}`} onClick={onEdit} />}
   </>;
 }

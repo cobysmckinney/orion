@@ -185,7 +185,7 @@ test("the shared schedule controls keep mission timing, run reports and administ
   const running = controls({ bot });
   assert.match(running, /No reports yet/);
   assert.doesNotMatch(running, /Delete bot|Delete task/, "removing a mission schedule must keep the bot");
-  assert.match(running, /<button [^>]*disabled=""[^>]*><svg[^]*? Run now<\/button>/);
+  assert.match(running, /<button [^>]*disabled=""[^>]*><svg[^]*? Run once in background<\/button>/);
   assert.match(running, /title="Pause schedule"><input type="checkbox" aria-label="Schedule for Scout" aria-description="Resume sets the next run\. Missed runs don’t queue up\." checked=""/);
   assert.match(running, /aria-label="Edit Scout"[^]*>Remove schedule<\/button>/);
   const task = controls({ job });
@@ -197,7 +197,7 @@ test("the shared schedule controls keep mission timing, run reports and administ
   for (const type of ["bot", "job"]) {
     const limited = controls({ [type]: { ...job, runsDisabled: true, recentRuns: [{ outcome: "Finished" }] } });
     assert.match(limited, /Recent reports[^]*>Finished</);
-    assert.doesNotMatch(limited, /Run now|class="report"/);
+    assert.doesNotMatch(limited, /Run once in background|class="report"/);
     assert.match(limited, /title="Resume schedule"><input type="checkbox" disabled="" aria-label="Schedule for Digest"/);
   }
 });
@@ -530,7 +530,8 @@ test("the sidebar offers only bots, with live status, task results and access to
   const row = markup(ScheduleRow, { entry: { type: "task", item: task }, onAction: NOOP, onEdit: NOOP });
   assert.match(row, /data-task-id="t1"/);
   assert.match(row, /Clean &lt;b&gt;Downloads&lt;\/b&gt;[^]*?Paused[^]*?2 new results/);
-  assert.match(row, /Run now/);
+  assert.match(row, /aria-label="Run once in background · Clean &lt;b&gt;Downloads&lt;\/b&gt;"/);
+  assert.match(row, /aria-description="Steps that need your approval are skipped and reported\. The schedule stays paused\."/);
   // Frequent destinations stay visible. The Tools menu is checked open in the desktop smoke test.
   const places = [...html.matchAll(/<button type="button" id="([\w-]+)" class="place-row"[^>]*><svg[^]*?<\/svg><span>([^<]+)<\/span><\/button>/g)];
   assert.deepEqual(places.map(([, id, label]) => [id, label]), [["nav-review", "Needs review"], ["nav-apps", "Skills"], ["nav-usage", "Usage"], ["nav-help", "Help"], ["settings", "Settings"]]);
@@ -601,9 +602,11 @@ test("specialists keep their messages and only offer a background run for actual
     groups: [{ entry: { role: "RUN REPORT", text: "Done" } }] });
   const bot = { id: "scout", mission: "Check the portal." };
   const menu = specialist(bot);
-  assert.match(menu, /Copy messages[^]*Run details[^]*Run instructions now[^]*End session/);
+  assert.match(menu, /Copy messages[^]*Run details[^]*Run once in background[^]*End session/);
+  assert.match(menu, /Steps that need your approval are skipped and reported/);
+  assert.match(specialist({ ...bot, schedule: "every 1h", enabled: false }), /The schedule stays paused/);
   assert.doesNotMatch(menu, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|Mark done|Pin|Rename|Delete/);
-  for (const mission of [undefined, "", "  ", DEFAULT_MISSION]) assert.doesNotMatch(specialist({ mission }), /Run instructions now/);
+  for (const mission of [undefined, "", "  ", DEFAULT_MISSION]) assert.doesNotMatch(specialist({ mission }), /Run once in background/);
   assert.match(specialist({ ...bot, runNow: true }), /disabled="" title="Already queued\."/);
   assert.match(specialist({ ...bot, lastStatus: "running" }), /disabled="" title="Already running\."/);
   assert.match(specialist(bot, true), /id="new-conversation"[^>]*disabled/);

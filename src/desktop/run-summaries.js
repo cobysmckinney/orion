@@ -9,6 +9,7 @@ import { isReplyWatch } from '../outlook-watch.js';
 import { savedSessionInfo } from '../sessions.js';
 import { executionSummary, isRunStart, listRunStems, runStartedOf, RUNS_KEPT_PER_JOB } from '../run-records.js';
 import { needsReview, reviewFacts } from '../run-outcome.js';
+import { skippedApproval } from '../run-review-facts.js';
 import { reportExcerpt } from '../run-report-text.js';
 import { findJob } from '../schedule.js';
 import { reviewOwner } from '../run-issues.js';
@@ -117,7 +118,8 @@ export function jobIssues(job) {
     if (!run) { issues.push({ stem, unreadable: true }); continue; }
     if (!needsReview(run)) continue;
     const text = run.errors[0] || (isReplyWatch(job) ? run.report.split('\n\n', 1)[0] : run.report);
-    issues.push({ stem, started: run.started, ...reviewFacts(run), summary: reportExcerpt(text.replace(/\s+/g, ' '), 240).report });
+    issues.push({ stem, started: run.started, ...reviewFacts(run), skip: skippedApproval(run),
+      summary: reportExcerpt(text.replace(/\s+/g, ' '), 240).report });
   }
   return issues;
 }

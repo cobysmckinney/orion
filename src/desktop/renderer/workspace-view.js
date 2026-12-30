@@ -4,6 +4,8 @@
 // panel-view.js; useWorkspaceLayout (workspace-layout.js) holds the state.
 import { isPlace } from './nav-view.js';
 import { hasDraftFiles } from './composer-input.js';
+import { plainLine } from '../../approval-wording.js';
+import { skippedApproval, skippedExplanation } from '../../run-review-facts.js';
 
 // Return null when a navigation target isn't available.
 export function placeToShow(target) {
@@ -26,13 +28,18 @@ export function heldSkillCommand(text, conversation, draft) {
   return { kind: 'command', text, attachments: [], conversation };
 }
 
-// A task name can contain a real bot handle. The mention parser treats a
-// quoted line as data, including when the user sends the draft unchanged.
-export function reviewDraft(task, started, sessionId) {
-  const name = task.replace(/\s+/g, ' ').trim();
-  const source = sessionId ? `\n\nRead saved run ${sessionId}.` :
-    ' If you cannot find the report, ask me for it.';
-  return `Review the scheduled run from ${started}.\n> ${name}\n\nWhat succeeded and what still needs attention? Do not repeat or change anything yet.${source}`;
+// A task or bot name can contain a real bot handle. The mention parser
+// treats quoted lines as data. Keep the exact run even without a session.
+export function reviewDraft(run) {
+  const { owner, bot, taskId, task, started } = run.source;
+  const info = skippedApproval(run);
+  const explanation = skippedExplanation(plainLine(bot, 100), info);
+  const question = info?.lastSkipped
+    ? 'Check whether that step is still unfinished. If so, suggest how to finish just that step. Leave completed work alone.'
+    : 'What succeeded and what still needs attention?';
+  const source = run.sessionId ? `Read saved run ${run.sessionId}.` : 'If you cannot find the report, ask me for it.';
+  return [`Review the saved run from ${started} (bot ${owner}, task ${taskId}).`, `> ${plainLine(task, 200)}`,
+    ...(explanation ? [`> ${explanation}`] : []), '', `${question} Do not repeat or change anything yet.`, '', source].join('\n');
 }
 
 export function reviewDraftProblem(chat, summary, draft, action = 'drafting a review') {

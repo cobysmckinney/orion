@@ -5,7 +5,7 @@ import { isReplyRole } from "./ui-roles.js";
 import { plainLine } from "./approval-wording.js";
 import { isReadOnlyTool } from "./tool-definitions.js";
 import { captureProposal, priorDenials, saveProposal } from "./review-proposals.js";
-import { countReviewStep, reviewInfo } from "./run-review-facts.js";
+import { countReviewStep, reviewInfo, reviewKind } from "./run-review-facts.js";
 
 export function createHeadlessUI({ onActivity = () => {}, onToolFinished, job, started } = {}) {
   const transcript = [];
@@ -14,6 +14,10 @@ export function createHeadlessUI({ onActivity = () => {}, onToolFinished, job, s
   let outcome = null;
   let provider = "";
   const review = { steps: [] };
+  // Parallel helpers can finish out of order. Associate the host decision
+  // with its own call without adding it to any model-visible tool result.
+  const skipped = new WeakMap();
+  let dispatched = 0, latest = 0;
   let proposal;
   const ui = {
     transcript,
@@ -28,8 +32,9 @@ export function createHeadlessUI({ onActivity = () => {}, onToolFinished, job, s
     get prompting() { return false; },
     get refusedSteps() { return review.skipped ?? 0; },
     get review() { return reviewInfo(review).review; },
-    skippedApproval(tool, context) {
-      proposal = captureProposal(job, started, tool, context);
+    skippedApproval(tool, reason, context) {
+      skipped.set(tool, { order: ++dispatched, kind: reviewKind(tool.name), reason });
+      if (context) proposal = captureProposal(job, started, tool, context);
     },
     async saveReview(sessionId) {
       if (review.skipped === 1 && !review.uncertain && !review.denied && !review.blocked) {
@@ -67,7 +72,13 @@ export function createHeadlessUI({ onActivity = () => {}, onToolFinished, job, s
     ui[name] = () => {};
   }
   ui.toolFinished = (tool, result) => {
-    countReviewStep(review, tool, result, !isReadOnlyTool(tool?.name, undefined, tool?.args));
+    const status = countReviewStep(review, tool, result, !isReadOnlyTool(tool?.name, undefined, tool?.args));
+    const decision = skipped.get(tool);
+    skipped.delete(tool);
+    if (status === "skipped" && (!decision || decision.order > latest)) {
+      latest = decision?.order ?? dispatched;
+      review.lastSkipped = decision;
+    }
     // Both root and child frames report the actual bounded result here,
     // before it can be condensed into a summary or dropped by compaction.
     onToolFinished?.(tool, result);

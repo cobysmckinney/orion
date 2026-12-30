@@ -2,7 +2,8 @@ import React, { useLayoutEffect, useRef } from 'react';
 import { Icon, IconButton } from './Icons.jsx';
 import { MenuItem, onMenuKeys, useCopied, useMenu, usePreferences } from './ui.jsx';
 import { DEFAULT_MISSION } from './bot-editor.js';
-import { runNowUnavailable } from './schedule-view.js';
+import { runNowUnavailable, runOnceHint } from './schedule-view.js';
+import { RUN_ONCE_LABEL } from '../../approval-wording.js';
 import { useChatActions } from './chat-actions.js';
 import { canSettle } from './chat-store.js';
 import { copyText } from './clipboard.js';
@@ -57,8 +58,9 @@ export function ConversationActions({ chat, bot, summary, busy, activityOpen, on
     </>}
     <MenuItem id="activity-toggle" aria-controls="activity" aria-expanded={activityOpen} onClick={act(() => actions.toggleActivity())}>
       <Icon name="pulse" size={16} /><span>Run details{showUsage && chat.sessionUsage && <small>{chat.sessionUsage} in this session</small>}</span></MenuItem>
-    {canRun && <MenuItem disabled={Boolean(unavailable)} title={unavailable || 'Run once in the background'}
-      onClick={act(() => actions.runBot(bot.id))}><Icon name="play" size={16} />Run instructions now</MenuItem>}
+    {canRun && <MenuItem disabled={Boolean(unavailable)} title={unavailable || runOnceHint(bot)}
+      onClick={act(() => actions.runBot(bot.id))}><Icon name="play" size={16} /><span>{RUN_ONCE_LABEL}
+        <small>Run this bot’s instructions without prompts</small></span></MenuItem>}
     {(bot || canManage) && <span className="header-menu-sep" role="separator" />}
     {bot && <MenuItem className="header-menu-item bot-bar-close" disabled={busy || !!summary?.pending} onClick={act(() => actions.closeChat(chat.id))}>
       <Icon name="chat" size={16} /><span>End session<small>Keep messages and reports</small></span></MenuItem>}

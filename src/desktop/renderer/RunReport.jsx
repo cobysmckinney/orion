@@ -3,13 +3,44 @@ import { Button, FormError, useLoader } from './ui.jsx';
 import { LoadError } from './LoadError.jsx';
 import { Briefing } from './Briefing.jsx';
 import { Markdown } from './Markdown.jsx';
+import { useSubmission } from './EditorForm.jsx';
+import { useChatActions } from './chat-actions.js';
+import { MAIN_BOT } from './bot-appearance.js';
 import { executionLine } from '../../run-outcome.js';
-import { refusedStepsLine } from '../../approval-wording.js';
+import { skippedApproval, skippedExplanation } from '../../run-review-facts.js';
 import { isSuccess } from '../../outcomes.js';
 import { runStem } from '../../run-report-text.js';
-import { taskForBot } from './task-thread.js';
+import { resultTime, taskForBot, threadRuns } from './task-thread.js';
 
 export const ReportDirectory = createContext({ profiles: [] });
+export const reportId = (owner, taskId, started) => [owner, taskId, runStem(started)].join('/');
+
+function SkippedStep({ bot, id, info, started, changed }) {
+  const actions = useChatActions();
+  const draft = useSubmission(() => actions.reviewRun(id));
+  return <div className="review-decision skipped-step">
+    {started && <h3>Last skipped step · <time dateTime={started}>{resultTime(started)}</time></h3>}
+    <p>{skippedExplanation(bot, info)}</p>
+    <div className="review-decision-actions">
+      <Button small icon="chat" disabled={changed || draft.saving} onClick={() => draft.run()}>Review and edit in chat</Button>
+      <span className="caption">{changed ? 'Save or undo your edits before opening chat.' : 'Opens a draft. Nothing is sent.'}</span>
+    </div>
+    <FormError>{draft.error}</FormError>
+  </div>;
+}
+
+// A specialist’s recent list also includes its other tasks. Match the
+// exact history, including older results found by the existing review scan.
+export function LastSkippedStep({ owner, task, changed }) {
+  const { lastSkips } = useContext(ReportDirectory);
+  const saved = lastSkips?.[task.id];
+  for (const run of threadRuns(task)) {
+    const id = reportId(owner.id, task.id, run.started);
+    const info = skippedApproval(run) ?? (saved?.id === id && saved);
+    if (info) return <SkippedStep key={id} bot={owner.name} id={id} started={run.started} info={info} changed={changed} />;
+  }
+  return null;
+}
 
 // History can show another bot's report. Use the owner and job of the
 // displayed record, never the active chat, list order or a search snippet.
@@ -29,7 +60,8 @@ function ResultBody({ id, run, page, setPage, children }) {
     acknowledged.current = id;
     onSchedule(bot, taskId, 'seen', { owner, started: newest }).catch(problem => setError(problem.message));
   }, [id, unread, bot, taskId, owner, newest, onSchedule]);
-  const refused = refusedStepsLine(run.approval);
+  const skip = skippedApproval(run);
+  const actor = run.source?.bot ?? bot?.name ?? (owner === MAIN_BOT ? 'Gizmo' : owner);
   const activity = executionLine(run);
   // A page boundary can be inside Markdown or a proposed reply.
   const text = run.report || 'No written report.';
@@ -45,15 +77,14 @@ function ResultBody({ id, run, page, setPage, children }) {
     <FormError>{error}</FormError>
     {run.outcome && !isSuccess(run.outcome) && <strong className="result-outcome">{run.outcome}</strong>}
     {activity && <p className="caption">{activity}</p>}
-    {refused && <p className="caption">{refused}</p>}
+    {skip && (children ? <p className="subtext">{skippedExplanation(actor, skip)}</p>
+      : <SkippedStep id={id} bot={actor} info={skip} />)}
     {run.errors?.length > 0 && <div className="bot-run-errors"><h4>Errors</h4>
       <ul>{run.errors.map((message, index) => <li key={index}>{message}</li>)}</ul>
     </div>}
     {children ? children(run, body) : body}
   </>;
 }
-
-export const reportId = (owner, taskId, started) => [owner, taskId, runStem(started)].join('/');
 
 // A complete roster entry is already the saved report. Search hits,
 // older records and shortened entries need an owner-checked page first.

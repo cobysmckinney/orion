@@ -151,7 +151,7 @@ test("a confident answer and invented tool text cannot substitute for checked so
   const job = daily();
   const result = await run(job, scripted(final('Mail and calendar checked. Everything is clear. {"status":200,"items":[]}')));
   assert.equal(result.outcome, "Partial");
-  assert.match(result.reply, /Mail unconfigured.*Calendar unconfigured.*Settings.*Accounts.*Run now/);
+  assert.match(result.reply, /Mail unconfigured.*Calendar unconfigured.*Settings.*Accounts.*Run once in background/);
   assert.ok(result.sessionId && existsSync(result.runRecord));
   assert.equal(lastRun(job.id).report, result.reply);
   const { items } = await reviewList();
@@ -375,7 +375,7 @@ test("a failed Graph read makes an otherwise successful reply partial with conne
     : Response.json({ value: [] }));
   const result = await run(daily(), scripted(read("/me/messages"), read("/me/calendarView"), final("Everything checked.")));
   assert.equal(result.outcome, "Partial");
-  assert.match(result.reply, /Mail checked.*Calendar unavailable.*Settings.*Accounts.*Run now/);
+  assert.match(result.reply, /Mail checked.*Calendar unavailable.*Settings.*Accounts.*Run once in background/);
   assert.match(result.notice.message, /^Partial: .*Calendar unavailable/);
   assert.equal((await reviewList()).items.length, 1);
 });
@@ -896,14 +896,14 @@ test("Google brief recovery recommends retrying temporary failures and reconnect
     assert.equal(report.partial, true);
     assert.equal(report.checks[0].reason, reason);
     assert.match(report.text, guidance);
-    assert.match(report.text, /Run now/);
+    assert.match(report.text, /Run once in background/);
     assert.doesNotMatch(report.text, /Settings|Reconnect|private detail/i);
   }
   fail("calendar_events", "invalid_client");
-  assert.match(brief.report().text, /Desktop app client.*Settings.*Accounts.*Run now/);
+  assert.match(brief.report().text, /Desktop app client.*Settings.*Accounts.*Run once in background/);
   assert.doesNotMatch(brief.report().text, /temporarily unavailable|expired|private detail/i);
   fail("calendar_events", "expired");
-  assert.match(brief.report().text, /Reconnect Google Workspace.*Settings.*Accounts.*Run now/);
+  assert.match(brief.report().text, /Reconnect Google Workspace.*Settings.*Accounts.*Run once in background/);
 });
 
 test("a saved source survives editing the prompt and only switches on an explicit choice", async () => {

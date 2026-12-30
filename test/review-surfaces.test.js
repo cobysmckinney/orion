@@ -23,6 +23,24 @@ test('approval scopes are discoverable on eligible cards, and unavailable on req
   }
 });
 
+test('a prompt names the acting bot, the original skip when known, and the current one-time decision', () => {
+  const prompt = { id: 'a', kind: 'confirm', tool: 'make_directory', title: 'Create folder?',
+    approvalOwner: 'Warehouse', allowAlways: true, allowBot: true, allowTask: true, alwaysScope: 'new folders in Work' };
+  const show = extra => markup(PromptCard, { actor: 'Warehouse', prompt: { ...prompt, ...extra } });
+  const rule = show({ approvalReason: 'rule' });
+  assert.match(rule, /aria-describedby="[^"]*approval-decision"/);
+  assert.match(rule, /Warehouse needs your decision\. A shared Ask rule requires your approval\. Allow once covers just this action\./);
+  assert.match(rule, /class="settings-link"[^>]*>[^<]*Rules/);
+  assert.match(rule, /Allow for longer/);
+  const review = show({ approvalReason: 'review', skippedReason: 'rule', reviewRequired: true });
+  assert.match(review, /Warehouse skipped “Create a folder”\. A shared Ask rule requires your approval\. Background runs can’t wait for an answer\./);
+  assert.match(review, /This one-time review requires a fresh decision/);
+  assert.doesNotMatch(review, /Allow for longer|settings-link/);
+  const unknown = show({ approvalReason: 'review', skippedReason: 'PRIVATE', reviewRequired: true });
+  assert.doesNotMatch(unknown, /PRIVATE|skipped|shared Ask/);
+  assert.doesNotMatch(show({ approvalReason: 'PRIVATE' }), /PRIVATE|approval-decision/);
+});
+
 test('permissions identify the owner, scope, duration and individual command reference safely', () => {
   const scopes = { bots: [{ id: 'main', name: 'Gizmo' }, { id: 'baadbeef', name: '<Accounts>' }], warnings: [],
     grants: [

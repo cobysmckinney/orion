@@ -399,6 +399,8 @@ async function checkReview({ fixture, js, has, click, until, idle, fill, capture
     await click('.review-decision button', 'Approve and continue');
     await until('document.querySelector("#confirm")?.getAttribute("aria-disabled") === "false"');
     await has('#prompt', 'Inventory.txt');
+    await has('#approval-decision', 'Changes require your approval in this mode.');
+    await has('#approval-decision', 'This one-time review requires a fresh decision.');
     assert.equal(await js('!!document.querySelector("#always")'), false, 'the one-step review must never grant longer access');
     await js('document.getElementById("prompt-label").focus()');
     await until('document.activeElement?.id === "prompt-label"');
@@ -433,6 +435,8 @@ async function checkReview({ fixture, js, has, click, until, idle, fill, capture
     await addApprovalRuleAsync({ tool: 'make_directory', decision: 'ask' });
     await send(folderRequest);
     await until('document.querySelector("#always")?.getAttribute("aria-disabled") === "false"');
+    await has('#approval-decision', 'A shared Ask rule requires your approval.');
+    await has('#approval-decision', 'Allow once covers just this action.');
     await click('#always');
     await until('document.querySelector("#allow-bot")?.getAttribute("aria-disabled") === "false"');
     await has('#prompt', 'Allow for this task');
