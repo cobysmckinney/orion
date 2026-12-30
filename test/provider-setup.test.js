@@ -814,11 +814,13 @@ test("two chats on two models are budgeted for their own windows, without CONTEX
   assert.doesNotMatch(readFileSync(CONFIG_PATH, "utf8"), /CONTEXT_TOKENS/);
 });
 
-test("an unknown window is never a chat message: the activity says how to set it, and the UI is told which model (#742)", async () => {
+test("an unknown window is shown outside chat and the context meter follows saved changes immediately (#742, #1283)", async (t) => {
   const p = addProvider({ name: "Self-hosted", apiUrl: "https://selfhosted.invalid/v1", model: "unknown-window-model" });
   const ui = mockUi();
   ui.contextWindow = (value) => ui.events.push(["contextWindow", value]);
-  const { agent } = await agentWith(async () => final("ok"), { ui });
+  let requests = 0;
+  const { agent } = await agentWith(async () => { requests++; return final("ok"); }, { ui });
+  t.after(() => agent.quit());
   agent.useChatModel({ providerId: p.id, model: "unknown-window-model" });
   await agent.submit("one");
   await agent.submit("two");
@@ -830,10 +832,29 @@ test("an unknown window is never a chat message: the activity says how to set it
   assert.ok(activity.some((text) => /^Context window unknown for unknown-window-model; assuming 32,000 tokens.*\/context window <tokens>.*Settings, AI model/.test(text)), activity.join("\n"));
   // The terminals show that line even with the activity log off.
   assert.equal(isWarningActivity(activity.find((text) => text.startsWith("Context window unknown"))), true);
-  // Once a window is saved, the UI hears that it is known.
+  // The meter projects the same conversation against the new budget even
+  // before the next model call. Clearing the override does the reverse.
+  const before = agent.contextSnapshot();
   await agent.submit("/context window 131072");
+  await agent.submit("/context");
+  assert.match(messages(ui, "CONTEXT").at(-1), /^Context window 131,072 tokens for unknown-window-model[\s\S]*Next request:/);
+  const saved = agent.contextSnapshot();
+  assert.deepEqual([saved.window, saved.source, saved.budgetChars], [131_072, "model", 402_752]);
+  assert.deepEqual(saved.request.parts, before.request.parts);
+  assert.equal(saved.request.percent, Math.round(100 * before.request.chars / saved.budgetChars));
+  assert.equal(requests, 2);
+
   await agent.submit("three");
   assert.equal(ui.events.filter(([name]) => name === "contextWindow").at(-1)[1], null);
+  const third = agent.contextSnapshot();
+  await agent.submit("/context window clear");
+  await agent.submit("/context");
+  assert.match(messages(ui, "CONTEXT").at(-1), /^Context window unknown for unknown-window-model; assuming 32,000 tokens[\s\S]*Next request:/);
+  const cleared = agent.contextSnapshot();
+  assert.deepEqual([cleared.window, cleared.source, cleared.budgetChars], [32_000, "unknown", 95_200]);
+  assert.deepEqual(cleared.request.parts, third.request.parts);
+  assert.equal(cleared.request.percent, Math.round(100 * third.request.chars / cleared.budgetChars));
+  assert.equal(requests, 3);
 });
 
 test("/context window saves this chat's model window, and /context names it as the source", async () => {

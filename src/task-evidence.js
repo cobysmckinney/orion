@@ -1,11 +1,15 @@
-import { canonicalPath, currentCanonicalPath, resolveAbsPath } from './paths.js';
+import { canonicalEntryPath, canonicalPath, currentCanonicalPath, resolveAbsPath } from './paths.js';
+import { artifactDestination } from './artifacts/create.js';
 import { createHash } from 'node:crypto';
 import { isAbsolute, normalize } from 'node:path';
 import { toolOperationKey } from './tool-results.js';
 import { MAX_TASK_TEXT_CHARS as MAX_OBJECTIVE_CHARS } from './message-input.js';
 
 const FILE_OBSERVATIONS = new Set(['read_file', 'file_info']);
-const FILE_MUTATIONS = new Set(['edit_file', 'delete_path', 'move_path', 'make_directory']);
+const TRANSFERS = new Set(['move_path', 'copy_path']);
+const PATH_TOOLS = new Set(['edit_file', 'delete_path', 'make_directory', ...TRANSFERS]);
+const FILE_OUTPUTS = new Set([...TRANSFERS, 'write_document', 'create_artifact']);
+const FILE_MUTATIONS = new Set([...PATH_TOOLS, ...FILE_OUTPUTS]);
 // Actions of the computer tool (removed in 27.1) and their screen observations
 // (kind computer_state or computer_verified) are only ever restored from a
 // task saved by 6.4 or earlier: nothing records new ones.
@@ -13,9 +17,6 @@ const FILE_MUTATIONS = new Set(['edit_file', 'delete_path', 'move_path', 'make_d
 export const BOOKKEEPING_TOOLS = new Set(['update_plan', 'task_notes', 'use_skill', 'load_tools']);
 // file_info on a path that is not there: a definite answer about the target.
 const confirmsAbsence = result => result.exists === false && /ENOENT/.test(String(result.error));
-function actionTarget(name, args) {
-  return FILE_MUTATIONS.has(name) ? fileTarget(args.path ?? args.file_path) : null;
-}
 // Untargeted actions (run_shell, custom tools, memory_save, ...) are matched
 // by their exact operation. Only a digest is kept: sessions never store arguments.
 const operationHash = (name, args) => createHash('sha256').update(toolOperationKey({ name, args })).digest('hex');
@@ -23,7 +24,7 @@ const operationHash = (name, args) => createHash('sha256').update(toolOperationK
 // continuation reopen a decision. Keep only hashes, never a second copy
 // of a command, a file body, recipients or a model's explanation.
 export function denialKey(name, args = {}) {
-  if (FILE_MUTATIONS.has(name) || name === 'copy_path') {
+  if (PATH_TOOLS.has(name)) {
     const target = args.path ?? args.file_path ?? args.source;
     if (typeof target === 'string') return operationHash(name, {
       path: fileTarget(target) ?? target,
@@ -131,11 +132,50 @@ const copyArtifact = artifact => ({ version: 1, sourceActionId: artifact.sourceA
 // cut where the record is created. A record that cannot be saved fails every
 // checkpoint, which refuses every later change in the task.
 const MAX_TARGET_CHARS = 4096;
-function fileTarget(value) {
+function fileTarget(value, canonicalize = canonicalPath) {
   if (typeof value !== 'string' || !value.length) return null;
-  const target = canonicalPath(resolveAbsPath(value));
+  const target = canonicalize(resolveAbsPath(value));
   return target.length <= MAX_TARGET_CHARS ? target : null;
 }
+
+// A move renames the entry itself, even when it is a link. Resolve parent
+// folders only, so both endpoints keep their identity after the move.
+// A writer's receipt names the final file (including a generated suffix).
+function actionPaths(name, args, result = {}, pending) {
+  if (TRANSFERS.has(name)) {
+    const source = fileTarget(result.source ?? args.source, canonicalEntryPath);
+    const target = fileTarget(result.destination ?? args.destination, canonicalEntryPath);
+    return source && target ? { source, target } : { target: null };
+  }
+  if (name === 'create_artifact' && !result.path && args.type) {
+    // Do not choose a new name if the proposed file may now exist.
+    if (pending) return { target: pending.target };
+    try { return { target: fileTarget(artifactDestination(args).path) }; }
+    catch { return { target: null }; } // A malformed request or inaccessible folder.
+  }
+  if (FILE_OUTPUTS.has(name)) return { target: fileTarget(result.path ?? args.path) };
+  return { target: PATH_TOOLS.has(name) ? fileTarget(args.path ?? args.file_path ?? result.path) : null };
+}
+
+// Older receipts for these tools have just the argument digest. Keep it
+// alongside the resolved paths so an exact retry can still be recognized
+// across an upgrade. Older readers allow operationHash only on null targets.
+function actionIdentity(name, args, result, pending) {
+  const paths = actionPaths(name, args, result, pending);
+  if (paths.target !== null && !FILE_OUTPUTS.has(name)) return paths;
+  const hash = pending?.requestHash ?? pending?.operationHash ?? operationHash(name, args);
+  return paths.target === null ? { ...paths, operationHash: hash } : { ...paths, requestHash: hash };
+}
+
+function validFileIdentity(item) {
+  return (item.source === undefined || TRANSFERS.has(item.name) && item.target !== null &&
+    typeof item.source === 'string' && isAbsolute(item.source) && item.source.length <= MAX_TARGET_CHARS) &&
+    (item.requestHash === undefined || FILE_OUTPUTS.has(item.name) && item.target !== null && revision(item.requestHash));
+}
+const fileIdentityFields = item => ({
+  ...(item.source && { source: item.source }),
+  ...(item.requestHash && { requestHash: item.requestHash }),
+});
 const storedObjective = value => typeof value === 'string' && value.trim() ? value.slice(0, MAX_OBJECTIVE_CHARS) : undefined;
 const ACTION_STATES = new Set(['not_executed', 'failed', 'outcome_unknown', 'submitted', 'verified']);
 
@@ -143,8 +183,9 @@ const ACTION_STATES = new Set(['not_executed', 'failed', 'outcome_unknown', 'sub
 // MAX_ARCHIVED verified receipts, and the oldest go first when it is full.
 // A dropped action that was not verified is counted (droppedUnresolved): a
 // task that forgot an unresolved action is never reported as Verified.
-// Each subagent run keeps its own record of the same size (startChild); the
-// task's record keeps the latest MAX_SUBRECORDS of them.
+// Each subagent run keeps its own record of the same size (startChild).
+// Keep the latest MAX_SUBRECORDS unless more are still running, up to the
+// saved record limit.
 const MAX_ACTIONS = 100;
 const MAX_ARCHIVED = 100;
 const MAX_SUBRECORDS = 20;
@@ -182,14 +223,20 @@ const LATER_SETTLED_STATES = new Set(['submitted', 'verified']);
 // Keep matching receipts for retired tools in existing work records.
 const MATCH_OPERATION = new Set(['graph_request', 'run_remote', 'script_run', 'open_remote_desktop',
   'change_snapshot', 'change_apply', 'change_rollback', 'change_verify', 'memory_save', 'memory_delete']);
+function sameOperation(action, later) {
+  if (later.name !== action.name) return false;
+  if (MATCH_OPERATION.has(action.name) || (FILE_MUTATIONS.has(action.name) && !action.target)) {
+    return Boolean(action.operationHash && action.operationHash === (later.operationHash ?? later.requestHash));
+  }
+  return later.target === action.target &&
+    (!TRANSFERS.has(action.name) || Boolean(action.source && action.source === later.source));
+}
 // archived: the record's verified actions no longer in `actions`. A retry
 // that was verified and archived still settles the attempt before it.
 export function wasRetried(action, actions, archived = [], sameRecord = true) {
   if (!RETRIED_STATES.has(action.state)) return false;
   return [...actions, ...archived].some(later => LATER_SETTLED_STATES.has(later.state ?? 'verified') &&
-    later.name === action.name && later.target === action.target &&
-    (!MATCH_OPERATION.has(action.name) || Boolean(action.operationHash && action.operationHash === later.operationHash)) &&
-    cameAfter(later, action, sameRecord));
+    sameOperation(action, later) && cameAfter(later, action, sameRecord));
 }
 // An edit that left the file as it was (edit_file answers "unchanged"): the
 // call settled, so it still retries a failed attempt, but it wrote nothing.
@@ -315,7 +362,7 @@ export function validTaskEvidence(value) {
         (action.expectedRevision !== null && !revision(action.expectedRevision)) || typeof action.observedAt !== 'string' ||
         (action.expectedPredicateHash !== undefined && (!revision(action.expectedPredicateHash) || action.name !== 'computer' ||
           !action.target?.startsWith('window:') || typeof action.operation !== 'string' || action.operation.length > 64)) ||
-        (action.operationHash !== undefined && (!revision(action.operationHash) || action.target !== null)) ||
+        !validFileIdentity(action) || (action.operationHash !== undefined && (!revision(action.operationHash) || action.target !== null)) ||
         (action.inspectionHash !== undefined && (!revision(action.inspectionHash) || action.target !== null || action.state !== 'outcome_unknown')) ||
         (action.unchanged !== undefined && (action.unchanged !== true || action.name !== 'edit_file' ||
           action.state !== 'submitted' || action.expectedRevision !== null)) ||
@@ -324,7 +371,7 @@ export function validTaskEvidence(value) {
         (action.artifact !== undefined && (action.state !== 'submitted' && action.state !== 'verified' ||
           !validArtifact(action.artifact, action) || action.artifact.observedAt !== action.observedAt))) return null;
     actions.push({ id: action.id, name: action.name, target: action.target, state: action.state,
-      expectedRevision: action.expectedRevision, observedAt: action.observedAt,
+      expectedRevision: action.expectedRevision, observedAt: action.observedAt, ...fileIdentityFields(action),
       ...(action.state === 'not_executed' && approvalStatuses.has(action.approvalStatus) && { approvalStatus: action.approvalStatus }),
       ...(action.expectedPredicateHash ? { expectedPredicateHash: action.expectedPredicateHash, operation: action.operation } : {}),
       ...(action.operationHash ? { operationHash: action.operationHash } : {}),
@@ -371,7 +418,7 @@ export function validTaskEvidence(value) {
     !['revision_equal', 'cua_verify_state'].includes(item.predicate) ||
     typeof item.name !== 'string' || !/^[a-zA-Z0-9_]{1,64}$/.test(item.name) ||
     (item.target !== null && (typeof item.target !== 'string' || item.target.length > MAX_TARGET_CHARS)) ||
-    typeof item.verifiedAt !== 'string' ||
+    !validFileIdentity(item) || typeof item.verifiedAt !== 'string' ||
     (item.predicate === 'revision_equal' ? !FILE_MUTATIONS.has(item.name) || !revision(item.expectedRevision)
       : item.name !== 'computer' || !item.target?.startsWith('window:') || !revision(item.expectedPredicateHash)) ||
     (item.artifact !== undefined && (!validArtifact(item.artifact, { ...item, expectedRevision: item.expectedRevision }) ||
@@ -414,7 +461,7 @@ export function validTaskEvidence(value) {
     ...(value.lastRefusal?.length && value.learningRefusal === true && { learningRefusal: true }),
     ...(value.denials?.length && value.knowledgeHeld === true && { knowledgeHeld: true }),
     ...(value.archived !== undefined ? { archived: archived.map(item => ({ id: item.id, name: item.name, target: item.target,
-      verifiedAt: item.verifiedAt, predicate: item.predicate,
+      verifiedAt: item.verifiedAt, predicate: item.predicate, ...fileIdentityFields(item),
       ...(item.artifact ? { artifact: copyArtifact(item.artifact) } : {}),
       ...(item.predicate === 'revision_equal' ? { expectedRevision: item.expectedRevision } : { expectedPredicateHash: item.expectedPredicateHash }) })) } : {}),
     ...(objective !== undefined ? { objective } : {}),
@@ -442,6 +489,7 @@ function withCurrentTargets(record) {
     return typeof next === 'string' && next.length <= MAX_TARGET_CHARS ? next : target;
   };
   const retarget = (item) => ({ ...item, target: map(item.target),
+    ...(item.source && { source: map(item.source) }),
     ...(item.verification?.observation ? { verification: { ...item.verification, observation: { ...item.verification.observation, target: map(item.verification.observation.target) } } } : {}) });
   return { ...record, actions: record.actions.map(retarget), observations: record.observations.map(retarget),
     ...(record.archived ? { archived: record.archived.map(retarget) } : {}) };
@@ -471,6 +519,13 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   // knowledge write under a different name or with a rewritten body.
   let knowledgeHeld = learningRefusal || own?.knowledgeHeld === true;
   family ??= { children: [], live: new Set(), nextChild: own?.nextChild ?? 0, clock: 0 };
+  // Resume after the last result in every record. A rapid restart can
+  // otherwise give a retry the same timestamp as the worker's failure.
+  if (own) for (const item of [...actions, ...observations, ...archived]) {
+    const at = item.observedAt ?? item.verifiedAt;
+    const time = Date.parse(at);
+    if (time > family.clock && /^\d{4}-/.test(at)) family.clock = time;
+  }
   const familyRecords = () => [family.root, ...family.children];
   // The time a result is recorded. Never the same twice within one task, so
   // results in different records of it can be put in order (cameAfter).
@@ -489,7 +544,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
         (actions[i].name === 'computer' ? observation.kind === 'computer_verified' && observation.actionId === actions[i].id
           : observation.revision === actions[i].expectedRevision))) {
         const action = actions.splice(i, 1)[0];
-        archived.push({ id: action.id, name: action.name, target: action.target,
+        archived.push({ id: action.id, name: action.name, target: action.target, ...fileIdentityFields(action),
           verifiedAt: action.verification.observation.observedAt, predicate: action.verification.predicate,
           ...(action.artifact ? { artifact: action.artifact } : {}),
           ...(action.name === 'computer' ? { expectedPredicateHash: action.expectedPredicateHash }
@@ -600,21 +655,24 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
     // This record and, for the task's own record, its subagents' records.
     records() { return isRoot ? familyRecords() : [ledger]; },
     droppedUnresolved() { return droppedUnresolved; },
-    // A new record for one subagent run, kept with the task's record. The
-    // oldest finished subagent records go once there are MAX_SUBRECORDS; what
-    // they left unresolved is counted as dropped.
+    // A helper can close while a timed-out call is still working. Keep its
+    // record for duplicate checks and recovery until the call also settles.
+    hasPendingCalls() { return inFlight.size > 0 || unreturned.size > 0; },
     startChild() {
       if (!isRoot) return family.root.startChild();
-      const child = createTaskEvidence(`${taskId.slice(0, 50)}-s${++family.nextChild}`, null, undefined, family);
-      family.children.push(child);
-      family.live.add(child);
-      for (let i = 0; family.children.length > MAX_SUBRECORDS && i < family.children.length;) {
+      for (let i = 0; family.children.length >= MAX_SUBRECORDS && i < family.children.length;) {
         const old = family.children[i];
-        if (family.live.has(old)) { i++; continue; }
+        if (family.live.has(old) || old.hasPendingCalls()) { i++; continue; }
         family.children.splice(i, 1);
         droppedUnresolved += old.ownUnresolved().length + old.droppedUnresolved();
         verifiedCount += old.snapshot().verifiedCount + old.actions.filter(action => action.state === 'verified').length;
       }
+      if (family.children.length >= MAX_SAVED_SUBRECORDS) {
+        throw new Error(`Task evidence capacity reached: ${MAX_SAVED_SUBRECORDS} helpers still have work in progress, so no new helper was started.`);
+      }
+      const child = createTaskEvidence(`${taskId.slice(0, 50)}-s${++family.nextChild}`, null, undefined, family);
+      family.children.push(child);
+      family.live.add(child);
       return child;
     },
     // The subagent run this record belongs to has ended.
@@ -628,12 +686,10 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
     },
     begin(name, args = {}, inspectionKey = null) {
       reserve();
-      const target = actionTarget(name, args);
-      const action = { id: `${taskId}:${++serial}`, name, target,
-        state: 'outcome_unknown', expectedRevision: null, observedAt: stamp(),
-        ...(target === null ? { operationHash: operationHash(name, args) } : {}) };
+      const action = { id: `${taskId}:${++serial}`, name, ...actionIdentity(name, args),
+        state: 'outcome_unknown', expectedRevision: null, observedAt: stamp() };
       const key = inspectionHash(inspectionKey);
-      if (target === null && key) action.inspectionHash = key;
+      if (action.target === null && key) action.inspectionHash = key;
       actions.push(action);
       inFlight.add(action.id);
       return action;
@@ -643,8 +699,12 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
     observe(name, args = {}, result = {}, observedAt = stamp(), inspected = null) {
       {
         if (FILE_OBSERVATIONS.has(name) && result.complete !== false && (!result.error || confirmsAbsence(result))) {
-          const target = fileTarget(args.filename ?? args.path ?? args.file_path);
-          if (target) noteInspection(item => FILE_MUTATIONS.has(item.name) && item.target === target, observedAt);
+          const path = args.filename ?? args.path ?? args.file_path;
+          const target = fileTarget(path);
+          let entry;
+          if (target) noteInspection(item => TRANSFERS.has(item.name)
+            ? item.target !== null && item.target === (entry ??= fileTarget(path, canonicalEntryPath))
+            : FILE_MUTATIONS.has(item.name) && item.target === target, observedAt);
         }
         // A feature can identify the resource a call acted on. A read of
         // something unrelated then leaves the retry block in place.
@@ -659,7 +719,9 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
           if (target && observedRevision) {
             // A current value can attest only the latest eligible write to a target.
             // It cannot prove that earlier writes ever took effect.
-            const action = actions.findLast(item => item.target === target && !wroteNothing(item));
+            // A refusal never reached the file. An uncertain write still might have.
+            const action = actions.findLast(item => item.target === target &&
+              item.state !== 'not_executed' && !wroteNothing(item));
             if (action?.state === 'submitted' && action.expectedRevision === observedRevision) {
               action.state = 'verified';
               action.verification = { observation, predicate: 'revision_equal' };
@@ -679,14 +741,18 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
         for (const record of familyRecords()) record.observe(name, args, result, observedAt, inspected);
         return null;
       }
-      const target = FILE_MUTATIONS.has(name) ? fileTarget(args.path ?? args.file_path ?? result.path) : null;
       const state = result.not_executed || result.denied ? 'not_executed'
         : result.outcome_unknown || result.cancelled || result.timeout || result.timed_out ? 'outcome_unknown'
         : result.error || result.ok === false || (typeof result.exit_code === 'number' && result.exit_code !== 0) ? 'failed' : 'submitted';
       const existing = actionId ? actions.find(item => item.id === actionId && item.name === name) : null;
       if (!existing) reserve();
       const action = existing ?? { id: `${taskId}:${++serial}` };
-      Object.assign(action, { name, target, state, expectedRevision: revision(result.revision), observedAt });
+      const identity = actionIdentity(name, args, result, existing);
+      const { target } = identity;
+      delete action.source;
+      delete action.requestHash;
+      delete action.operationHash;
+      Object.assign(action, { name, ...identity, state, expectedRevision: revision(result.revision), observedAt });
       if (state === 'not_executed' && approvalStatuses.has(result.approval_status)) action.approvalStatus = result.approval_status;
       delete action.artifact;
       // Only an unknown action carries an inspection mark (validTaskEvidence).
@@ -695,8 +761,6 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
       else if (!action.inspectionHash && inspectionKey) action.inspectionHash = inspectionHash(inspectionKey);
       if (name === 'edit_file' && state === 'submitted' && result.action === 'unchanged' && !action.expectedRevision) action.unchanged = true;
       inFlight.delete(action.id);
-      if (target !== null) delete action.operationHash;
-      else action.operationHash ??= operationHash(name, args);
       if (state === 'submitted') {
         const candidate = name === 'edit_file' && target && revision(result.revision)
           ? { version: 1, sourceActionId: action.id, kind: 'file', uri: target,
@@ -780,12 +844,15 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
     return null;
   }
   function matching(name, args, accept) {
-    const target = actionTarget(name, args);
-    // Without a target, one unknown command must not block unrelated calls
-    // of the same tool. Legacy records without a digest still block by name.
-    // An action whose target was inspected since (noteInspection) no longer blocks.
-    const operation = target === null ? operationHash(name, args) : null;
-    return actions.find(action => action.state === 'outcome_unknown' && action.name === name && action.target === target &&
-      (target !== null || !action.operationHash || action.operationHash === operation) && accept(action)) ?? null;
+    let paths, hash;
+    return actions.find(action => {
+      if (action.state !== 'outcome_unknown' || action.name !== name || !accept(action)) return false;
+      // A legacy unknown without a target or digest still blocks by name.
+      if (action.target === null) return !action.operationHash || action.operationHash === (hash ??= operationHash(name, args));
+      // If the first save happened, an automatic name may now get a suffix.
+      if (name === 'create_artifact' && action.requestHash === (hash ??= operationHash(name, args))) return true;
+      paths ??= actionPaths(name, args);
+      return action.target === paths.target && (!action.source || action.source === paths.source);
+    }) ?? null;
   }
 }

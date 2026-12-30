@@ -24,7 +24,7 @@ const { TOOL_REGISTRY } = await import("../src/tools.js");
 const { TOOL_DEFINITIONS, isReadOnlyTool } = await import("../src/tool-definitions.js");
 const toolsets = await import("../src/toolsets.js");
 const { featureRequiredGroups, featurePreflight } = await import("../src/features/index.js");
-const { zipParts } = await import("../src/ooxml-package.js");
+const { readRelationships, zipParts } = await import("../src/ooxml-package.js");
 const { parseXlsx } = await import("../src/xlsx-extraction.js");
 const { buildXlsx, normalizeSheets } = await import("../src/documents/xlsx-writer.js");
 const { fileRevision } = await import("../src/file-writes.js");
@@ -49,8 +49,8 @@ Prices hold until \`2027-01-31\`.
 - Price is 4% lower
 - Support is 24/7
   - includes weekends
-1. Sign the renewal
-2. File the contract
+5. Sign the renewal
+6. File the contract
 
 | Vendor | Score | Notes |
 |:-------|------:|:-----:|
@@ -65,6 +65,18 @@ total	= 42
 
 ---
 Closing line.`;
+
+// The reader returns only the paragraph text. Check each paragraph's
+// numbering ID and level against the ordered instances in numbering.xml.
+function wordNumbering(zip) {
+  const document = zip.read("word/document.xml"), numbering = zip.read("word/numbering.xml");
+  const paragraphs = [...document.matchAll(/<w:numPr><w:ilvl w:val="(\d+)"\/><w:numId w:val="(\d+)"\/><\/w:numPr>/g)];
+  const starts = [...numbering.matchAll(/<w:num w:numId="(\d+)"><w:abstractNumId w:val="1"\/><w:lvlOverride w:ilvl="(\d+)"><w:startOverride w:val="(\d+)"\/>/g)];
+  return {
+    paragraphs: paragraphs.map(([, level, id]) => [Number(id), Number(level)]),
+    starts: starts.map(([, id, level, start]) => [Number(id), Number(level), Number(start)]),
+  };
+}
 
 test("a Markdown report saves as a .docx that extract_document reads back with the same text", async () => {
   const path = target(".docx");
@@ -88,11 +100,65 @@ test("a Markdown report saves as a .docx that extract_document reads back with t
   assert.deepEqual(zip.names, ["[Content_Types].xml", "_rels/.rels", "word/document.xml", "word/_rels/document.xml.rels", "word/styles.xml", "word/numbering.xml"]);
   const document = zip.read("word/document.xml");
   assert.match(document, /<w:pStyle w:val="Heading1"\/>/);
-  assert.match(document, /<w:numPr><w:ilvl w:val="1"\/><w:numId w:val="1"\/><\/w:numPr>/, "the nested bullet is one level in");
-  assert.match(document, /<w:numId w:val="2"\/>/, "the numbered list has its own numbering");
+  assert.deepEqual(wordNumbering(zip), {
+    paragraphs: [[1, 0], [1, 0], [1, 1], [2, 0], [2, 0]],
+    starts: [[2, 0, 5]],
+  }, "both ordered items share a list starting at five after the bullets");
   assert.match(document, /<w:hyperlink r:id="rId3"/);
   assert.match(zip.read("word/_rels/document.xml.rels"), /Target="https:\/\/acme\.example\.test\/quote\?id=7&amp;v=2" TargetMode="External"/);
-  assert.match(zip.read("word/numbering.xml"), /<w:startOverride w:val="1"\/>/);
+});
+
+test("Word links keep balanced parentheses and share a relationship only for the same full target", async () => {
+  const a = "https://e.test/v(1)/a", b = "https://e.test/v(1)/b", mercury = "https://e.test/Mercury_(planet)";
+  const markdown = `[A](${a}) [B](${b})\n\n[Mercury](${mercury}) [Again](${a} "title")`;
+  const links = parseMarkdown(markdown).flatMap((block) => block.lines.flat()).filter((run) => run.link);
+  assert.deepEqual(links.map((run) => [run.text, run.link]), [["A", a], ["B", b], ["Mercury", mercury], ["Again", a]]);
+
+  const path = target(".docx");
+  assert.equal((await write({ path, markdown })).action, "document_created");
+  assert.deepEqual(texts(path), ["A B", "Mercury Again"]);
+  const zip = zipParts(readFileSync(path), () => {});
+  const relationships = readRelationships(zip.read("word/_rels/document.xml.rels"), () => {}, "DOCX", { hyperlinks: true });
+  const ids = [...zip.read("word/document.xml").matchAll(/<w:hyperlink r:id="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(ids.map((id) => relationships.get(id)?.target), [a, b, mercury, a]);
+  assert.equal(ids[0], ids[3]);
+  assert.equal([...relationships.values()].filter((rel) => rel.hyperlink).length, 3);
+});
+
+test("Word link destinations allow nesting and escaped parentheses while incomplete links stay literal", () => {
+  const runs = (input) => parseInline(input).map((run) => [run.text, run.link]);
+  assert.deepEqual(runs('[deep](https://e.test/a(b(c)d)/z "title (one)").'), [["deep", "https://e.test/a(b(c)d)/z"], [".", null]]);
+  assert.deepEqual(runs('[title]( https://e.test/a(1) "a ) sign" )!'), [["title", "https://e.test/a(1)"], ["!", null]]);
+  assert.deepEqual(runs("[literal](https://e.test/a\\)b)"), [["literal", "https://e.test/a)b"]]);
+  const broken = "[broken](https://e.test/path(1)";
+  assert.deepEqual(runs(`${broken} [ok](https://e.test/ok)`), [[broken + " ", null], ["ok", "https://e.test/ok"]]);
+  assert.deepEqual(runs(`${broken} and [ok](https://e.test/ok) end)`), [[broken + " and ", null], ["ok", "https://e.test/ok"], [" end)", null]]);
+  const long = "[too long](https://e.test/(" + "x".repeat(2_000) + "))";
+  assert.deepEqual(runs(long), [[long, null]]);
+});
+
+test("Word code lines starting with fence markers survive and the following heading retains its style", async () => {
+  for (const fence of ["```", "~~~"]) {
+    const code = ["one", fence + "literal", "two"];
+    const markdown = [fence + "js", ...code, fence, "# After"].join("\n");
+    const blocks = parseMarkdown(markdown);
+    assert.deepEqual(blocks[0], { type: "code", lines: code });
+    assert.equal(blocks[1].type, "heading");
+    assert.equal(blocks[1].level, 1);
+    const path = target(".docx");
+    assert.equal((await write({ path, markdown })).action, "document_created");
+    assert.deepEqual(texts(path), [...code, "After"]);
+    const document = zipParts(readFileSync(path), () => {}).read("word/document.xml");
+    const styles = [...document.matchAll(/<w:pStyle w:val="([^"]+)"\/>/g)].map((match) => match[1]);
+    assert.deepEqual(styles, ["Code", "Code", "Code", "Heading1"]);
+  }
+});
+
+test("Word code closes only with enough matching markers and no trailing text", () => {
+  const code = ["~~~", "````", "    ~~~~", "~~~~ writing", "~~~~~more"];
+  const blocks = parseMarkdown(["~~~~", ...code, "   ~~~~~ \t", "After"].join("\n"));
+  assert.deepEqual(blocks[0], { type: "code", lines: code });
+  assert.equal(blocks[1].type, "paragraph");
 });
 
 test("a table of rows saves as an .xlsx whose values and text-typed IDs survive", async () => {
@@ -446,10 +512,41 @@ test("inline Markdown: emphasis, code, links and escapes, and snake_case left al
   assert.ok(Date.now() - started < 1_000, `unmatched delimiters took ${Date.now() - started} ms`);
 });
 
+test("Word numbering continues around a nested bullet and restarts after a sibling bullet", async () => {
+  const path = target(".docx");
+  const markdown = "5. First\n  - Detail\n6. Second\n- Divider\n1. Restart\n2. Next";
+  assert.equal((await write({ path, markdown })).action, "document_created");
+  assert.deepEqual(texts(path), ["First", "Detail", "Second", "Divider", "Restart", "Next"]);
+  assert.deepEqual(wordNumbering(zipParts(readFileSync(path), () => {})), {
+    paragraphs: [[2, 0], [1, 1], [2, 0], [1, 0], [3, 0], [3, 0]],
+    starts: [[2, 0, 5], [3, 0, 1]],
+  });
+});
+
+test("Word gives nested ordered lists their own starts after a bullet and under a new parent", async () => {
+  const path = target(".docx");
+  const markdown = [
+    "1. Parent", "  3. First", "  4. Second", "  - Divider", "  5. Restart", "  6. Next",
+    "2. Other parent", "  5. New list", "    4. Grandchild", "  6. Continue",
+  ].join("\n");
+  assert.equal((await write({ path, markdown })).action, "document_created");
+  assert.deepEqual(wordNumbering(zipParts(readFileSync(path), () => {})), {
+    paragraphs: [[2, 0], [3, 1], [3, 1], [1, 1], [4, 1], [4, 1], [2, 0], [5, 1], [6, 2], [5, 1]],
+    starts: [[2, 0, 1], [3, 1, 3], [4, 1, 5], [5, 1, 5], [6, 2, 4]],
+  });
+});
+
+test("a table beginning with a list marker still ends the earlier numbered list", () => {
+  const blocks = parseMarkdown("3. First\n4. Second\n1. Header | Value\n--- | ---\nX | Y\n1. Fresh");
+  assert.deepEqual(blocks.map((block) => block.type), ["item", "item", "table", "item"]);
+  assert.notEqual(blocks[3].list, blocks[0].list);
+  assert.equal(blocks[3].start, 1);
+});
+
 test("block Markdown: list levels and numbering, table alignment, headings and rules", () => {
   const blocks = parseMarkdown("3. third\n4. fourth\n\n5. still the same list\n- bullet\n    - deeper\n  - back up\n\npara\n\n1. new list\n\n## Title ##\n* * *\n|a|b|\n|-:|:-:|\n|1|\n");
   const items = blocks.filter((block) => block.type === "item").map((block) => [block.ordered, block.list, block.start, block.level]);
-  assert.deepEqual(items, [[true, 1, 3, 0], [true, 1, 3, 0], [true, 1, 3, 0], [false, 1, 3, 0], [false, 1, 3, 1], [false, 1, 3, 1], [true, 2, 1, 0]]);
+  assert.deepEqual(items, [[true, 1, 3, 0], [true, 1, 3, 0], [true, 1, 3, 0], [false, 2, 1, 0], [false, 3, 1, 1], [false, 4, 1, 1], [true, 5, 1, 0]]);
   const heading = blocks.find((block) => block.type === "heading");
   assert.equal(heading.level, 2);
   assert.equal(heading.lines[0][0].text, "Title");

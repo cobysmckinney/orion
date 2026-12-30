@@ -1,6 +1,6 @@
 import test, { beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { executeLlmCall, fetchAvailableModels, fetchModelListing, streamDeadline } from '../src/api.js';
+import { executeLlmCall, fetchAvailableModels, fetchModelListing, mergeReasoningDetails, readChatStream, streamDeadline } from '../src/api.js';
 import { readTunables } from '../src/config.js';
 import { createBalancer } from '../src/load-balancer.js';
 
@@ -54,22 +54,55 @@ test('official SDK sends native tools and assembles streamed text, metadata, too
   assert.equal(reply.usage.total_tokens, 42); assert.equal(usages.length, 1);
 });
 
-test('streamed OpenRouter reasoning is shown and its reasoning_details blocks are assembled whole', async () => {
+test('streamed OpenRouter reasoning is shown once and blocks stay in first-seen order (#1281)', async () => {
   const reasoning = [];
   globalThis.fetch = async () => sse([
-    chunk({ role: 'assistant', reasoning: 'Plan: ', reasoning_details: [{ type: 'reasoning.text', text: 'Plan: ', format: 'unknown', index: 0 }] }),
-    chunk({ reasoning: 'read config', reasoning_details: [{ type: 'reasoning.text', text: 'read config', index: 0 }] }),
-    chunk({ reasoning_details: [{ type: 'reasoning.encrypted', data: 'abc', index: 1 }] }),
-    chunk({ reasoning_details: [{ type: 'reasoning.encrypted', data: 'def', index: 1 }] }),
+    chunk({ role: 'assistant', reasoning: 'Plan: ', reasoning_details: [{ type: 'reasoning.text', text: 'Plan: ', signature: 'abc', format: 'unknown', index: 7 }] }),
+    chunk({ reasoning_details: [{ type: 'reasoning.summary', summary: 'first' }] }),
+    chunk({ reasoning_details: [{ type: 'reasoning.encrypted', data: 'opaque', index: 2 }] }),
+    chunk({ reasoning_details: [{ type: 'reasoning.summary', summary: 'second' }] }),
+    chunk({ reasoning: 'read config', reasoning_details: [{ type: 'reasoning.text', text: 'read config', signature: 'def', index: 7 }] }),
     chunk({ tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'list_files', arguments: '{"path":"."}' } }] }, 'tool_calls'),
   ]);
   const reply = await executeLlmCall([], () => {}, undefined, { ...options, onReasoning: text => reasoning.push(text) });
   assert.equal(reasoning.join(''), 'Plan: read config');
   assert.deepEqual(reply.message.reasoning_details, [
-    { type: 'reasoning.text', text: 'Plan: read config', format: 'unknown', index: 0 },
-    { type: 'reasoning.encrypted', data: 'abcdef', index: 1 },
+    { type: 'reasoning.text', text: 'Plan: read config', signature: 'abcdef', format: 'unknown', index: 7 },
+    { type: 'reasoning.summary', summary: 'first' },
+    { type: 'reasoning.encrypted', data: 'opaque', index: 2 },
+    { type: 'reasoning.summary', summary: 'second' },
   ]);
   assert.equal(reply.message.reasoning, undefined, 'readable reasoning is shown, not stored');
+});
+
+test('thousands of indexed reasoning blocks accept later fragments in reverse order, isolated per stream (#1281)', async () => {
+  const count = 4_000;
+  function* events() {
+    for (let index = 0; index < count; index++) {
+      yield chunk({ reasoning_details: [{ type: 'reasoning.encrypted', index, data: 'abc' }] });
+    }
+    for (let index = count - 1; index >= 0; index--) {
+      yield chunk({ reasoning_details: [{ index, data: 'def' }] });
+    }
+    yield chunk({ content: 'done' }, 'stop');
+  }
+  const [large, small] = await Promise.all([
+    readChatStream(events()),
+    readChatStream([chunk({ content: 'ok', reasoning_details: [{ index: 0, data: 'other' }] }, 'stop')]),
+  ]);
+  assert.deepEqual(small.message.reasoning_details, [{ index: 0, data: 'other' }]);
+  assert.equal(large.message.reasoning_details.length, count);
+  for (const [index, block] of large.message.reasoning_details.entries()) {
+    assert.deepEqual(block, { type: 'reasoning.encrypted', index, data: 'abcdef' });
+  }
+});
+
+test('merging separate reasoning updates leaves the supplied blocks unchanged (#1281)', () => {
+  const previous = [{ index: 2, summary: 'one', format: 'old' }];
+  const fragment = { index: 2, summary: ' two', format: 'new' };
+  assert.deepEqual(mergeReasoningDetails(previous, [null, fragment]), [{ index: 2, summary: 'one two', format: 'new' }]);
+  assert.deepEqual(previous, [{ index: 2, summary: 'one', format: 'old' }]);
+  assert.deepEqual(fragment, { index: 2, summary: ' two', format: 'new' });
 });
 
 test('compatible JSON gateway replies still use one SDK request', async () => {

@@ -53,7 +53,7 @@ async function pauseInput(browser, operation, args, pauseAt) {
       const call = /"method":"(\w+)"/.exec(params.expression)?.[1];
       const result = {
         inspectFill: { fields: [{ target: "Name" }, { target: "City" }], submit: { target: "Save" } },
-        focusField: { target: "Field" }, fieldValue: { value: text, length: text.length },
+        focusField: { target: "Field" }, fieldValue: { value: text, length: text.length, verified: true, focused: true },
         locate: { x: 10, y: 20, target: "Save" },
       }[call];
       return { result: { value: { result, nextRef: 4 } } };
