@@ -964,6 +964,50 @@ test("the review stays out of the way: not during a turn, not when learning is o
   await botChatReviewsIdle();
 });
 
+test("a notebook review rechecks learning after waiting for the shared provider", async t => {
+  const { bot, state } = boundChat();
+  t.after(() => state.reviewer.close());
+  const { event, seen } = chatTurn("NO CHANGE");
+  const ready = Promise.withResolvers();
+  let waiting = false;
+  event.withModel = async (_signal, send) => { waiting = true; await ready.promise; return send(); };
+  botsFeature.onRequestFinished(event, { state });
+  const pending = state.reviewer.flush();
+  assert.equal(waiting, true);
+  assert.deepEqual(seen.prompts, []);
+  const { CONFIG_PATH } = await import("../src/constants.js");
+  writeFileSync(CONFIG_PATH, "LEARNING=off\n");
+  ready.resolve();
+  assert.equal(await pending, null);
+  assert.deepEqual(seen.prompts, []);
+  assert.deepEqual(seen.activity, []);
+  assert.equal(bots.pendingChat(bot.id).length, 1);
+  writeFileSync(CONFIG_PATH, "LEARNING=auto\n");
+  assert.equal((await state.reviewer.flush()).status, "unchanged");
+  assert.equal(seen.prompts.length, 1);
+});
+
+test("a queued notebook review keeps the original approval requirement and reply", async t => {
+  const { bot, state } = boundChat();
+  t.after(() => state.reviewer.close());
+  saveConfig({ LEARNING: "suggest", LEARNING_DAILY_LIMIT: "1" });
+  const { event, seen } = chatTurn(skipNewsletters);
+  event.info.replyId = randomUUID();
+  const ready = Promise.withResolvers();
+  event.withModel = async (_signal, send) => { await ready.promise; return send(); };
+  botsFeature.onRequestFinished(event, { state });
+  const pending = state.reviewer.flush();
+  assert.equal(seen.prompts.length, 0);
+  saveConfig({ LEARNING: "auto" });
+  ready.resolve();
+  assert.equal((await pending).status, "queued");
+  assert.equal(bots.readNotebook(bot.id), "");
+  assert.equal(seen.notices[0].name, bot.id);
+  assert.equal(takeReflectionSlot(1), false);
+  data.forBot(suggestionFromDesktop)(bot.id, seen.notices[0].suggestionId, "approve");
+  assert.equal(bots.notebookHistory(bot.id)[0].replyId, event.info.replyId);
+});
+
 test("the review runs by itself once the chat has been quiet", async () => {
   const { bot } = boundChat();
   bots.recordChatExchange(bot.id, { user: "Skip receipts.", reply: "OK." });

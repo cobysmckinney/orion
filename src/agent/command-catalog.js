@@ -69,7 +69,8 @@ export const COMMANDS = [
     "this bot's skills folder.\n" +
     "Gizmo also learns skills from finished multi-step tasks (LEARNING=auto|suggest|off\n" +
     `in ${DATA_DIR_LABEL}/config). /skills undo <name> restores a skill's previous version;\n` +
-    "/skills curate merges near-duplicate learned skills and archives unused ones.",
+    "/skills curate merges near-duplicate learned skills and archives unused ones.\n" +
+    "Comparing skills uses one daily review for up to 6 model requests.",
   picker: [
     { command: "/skills list", description: "List available workflows" },
     { command: "/skills show", description: "Read a workflow", usage: "<name>" },

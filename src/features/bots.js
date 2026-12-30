@@ -336,7 +336,8 @@ function chatTurnFinished(event, state) {
   if (!bot || info.reviewCorrection || !String(info.userText ?? "").trim()) return;
   try {
     if (!savedNotebook(info, bot.id)) recordChatExchange(bot.id, { user: info.userText, reply: info.finalText, replyId: info.replyId });
-    if (pendingChat(bot.id).length) state.reviewer.schedule(bot.id, { callModel: event.callModel, notify: event.notify, activity: event.activity });
+    if (pendingChat(bot.id).length) state.reviewer.schedule(bot.id, { callModel: event.callModel, withModel: event.withModel,
+      notify: event.notify, activity: event.activity });
   } catch { /* the review is a convenience; the turn already ended */ }
 }
 
