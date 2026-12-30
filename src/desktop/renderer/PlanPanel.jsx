@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from './Icons.jsx';
 import { Button } from './ui.jsx';
 import { api } from './chat-actions.js';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';
+import { focusIsLost } from './focus-policy.js';
 
 const marks = { pending: '○', in_progress: '◐', done: '✓', blocked: '!' };
 const states = { pending: 'Pending', in_progress: 'In progress', done: 'Done', blocked: 'Blocked' };
@@ -21,6 +22,10 @@ function StepDetails({ chatId, selected, revision, plan, busy, pausing, close })
     : pausing ? 'The task is pausing. Resume it before changing a step.' : '';
   const outdated = waiting ? waiting + ' Copy any instructions you want to keep.'
     : !current ? 'The plan changed. Copy any instructions you want to keep and reopen the step.' : '';
+  // The empty field or a button that had focus goes with the run. Go to the
+  // reason, not to a button the next key press would use.
+  const reason = useRef(null);
+  useLayoutEffect(() => { if (outdated && focusIsLost()) reason.current?.focus(); }, [outdated]);
   const change = useSubmission(async action => {
     await api.chats.controlPlan(chatId, selected.revision, index, action, action === 'instruct' ? text.trim() : '');
     close();
@@ -42,12 +47,12 @@ function StepDetails({ chatId, selected, revision, plan, busy, pausing, close })
       <ul>{item.activity.map((entry, i) => <li key={i}>{entry}</li>)}</ul>
       <p className="caption">For verification and undo, check the action history under the reply.</p>
     </>}
-    {pending && waiting && !text.trim() && <p>{waiting}</p>}
+    {pending && waiting && !text.trim() && <p ref={reason} tabIndex={-1}>{waiting}</p>}
     {pending && (!waiting || text.trim()) && <form className="editor" aria-busy={change.saving} onSubmit={event => {
       event.preventDefault();
       if (!outdated && text.trim()) change.run('instruct');
     }}>
-      {outdated && <p role="alert">{outdated}</p>}
+      {outdated && <p role="alert" ref={reason} tabIndex={-1}>{outdated}</p>}
       <label className="field">
         <span>Add instructions for this step</span>
         <textarea rows={3} maxLength={2000} value={text} onChange={event => setText(event.target.value)} readOnly={change.saving || !!outdated} />

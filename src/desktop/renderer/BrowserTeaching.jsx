@@ -91,7 +91,11 @@ function TeachingReview({ tabId, session, botName, draft, setDraft, close }) {
     initialFocus="input" onCancel={close}>
     <h2>Review browser skill</h2>
     <p className="subtext">Save to {botName}’s skills. Saving starts no task and grants no approvals.</p>
-    <form className="editor workflow-form" aria-busy={saving} onSubmit={event => {
+    <form className="editor workflow-form" aria-busy={saving} onKeyDown={event => {
+      // Focus follows a moved or removed step. A held Enter would go on to
+      // move it back, or to preview the list.
+      if (event.key === 'Enter' && event.repeat) event.preventDefault();
+    }} onSubmit={event => {
       event.preventDefault();
       if (!preview) run('preview');
     }}>
