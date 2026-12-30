@@ -543,6 +543,163 @@ test("a fill that stops part-way says exactly which fields were entered", async 
   assert.deepEqual([elementByLabel(tab, "Subscribe").checked, tab.saved], [false, 0]);
 });
 
+test("a known text limit refuses the whole form before input and counts existing text when adding", async () => {
+  const tab = formTab();
+  const refs = await formRefs(tab);
+  const name = elementByLabel(tab, "Full name");
+  name.maxLength = 3;
+  const fields = [{ ref: refs.subscribe, checked: true }, { ref: refs.name, text: "ABCDE" }];
+  const fill = { fields, submit_ref: refs.save };
+  const prompt = fillApprovalText(fill, await tab.driver.describeFill(fields, refs.save));
+  assert.match(prompt, /refused and change nothing.*field 2.*3 characters/);
+  await assert.rejects(tab.driver.run("fill", fill), /field 2.*3 characters.*No field was changed/);
+  await assert.rejects(tab.driver.run("type", { ref: refs.name, text: "ABCDE", replace: true, submit: true }), /3 characters/);
+  name.value = "AB";
+  await assert.rejects(tab.driver.run("type", { ref: refs.name, text: "CD", submit: true }), /3 characters/);
+  await assert.rejects(tab.driver.run("fill", { fields: [{ ref: refs.name, text: "CD", replace: false }] }), /3 characters/);
+  assert.deepEqual(inputsSent(tab), []);
+  assert.equal(tab.page.document.activeElement, null);
+  const exact = await tab.driver.run("type", { ref: refs.name, text: "C", submit: true });
+  assert.deepEqual([exact.field_holds, exact.submitted], ["ABC", "Enter pressed"]);
+  const replaced = await tab.driver.run("fill", { fields: [{ ref: refs.name, text: "XYZ" }], submit_ref: refs.save });
+  assert.deepEqual([replaced.ok, name.value, tab.saved], [true, "XYZ", 1]);
+});
+
+for (const [kind, change] of [
+  ["truncated", field => { field.value = field.value.slice(0, 3); }],
+  ["changed beyond the preview", field => { field.value = field.value.slice(0, -1) + "!"; }],
+  ["removed", field => { field.isConnected = false; }],
+  ["unchanged", () => {}],
+]) {
+  test(`only verified text can be followed by another field, Save or Enter (field ${kind})`, async () => {
+    const text = "a".repeat(400) + "z";
+    const good = kind === "unchanged";
+    for (const operation of ["fill", "type"]) {
+      const tab = formTab();
+      const refs = await formRefs(tab);
+      const enter = tab.onInput;
+      tab.onInput = (method, params) => {
+        enter(method, params);
+        if (method === "Input.insertText") change(tab.page.document.activeElement);
+      };
+      const field = { ref: refs.name, text, replace: true };
+      const result = await tab.driver.run(operation, operation === "type" ? { ...field, submit: true }
+        : { fields: [field, { ref: refs.subscribe, checked: true }], submit_ref: refs.save });
+      assert.equal(elementByLabel(tab, "Subscribe").checked, good && operation === "fill");
+      assert.equal(tab.saved, Number(good && operation === "fill"));
+      assert.equal(inputsSent(tab).includes("Input.dispatchKeyEvent"), good && operation === "type");
+      if (good) {
+        const entry = result.filled?.[0] ?? result;
+        assert.equal(result.ok, true);
+        assert.ok(result.submitted);
+        assert.deepEqual([entry.field_holds, entry.field_chars], ["a".repeat(399) + "…", 401]);
+      } else {
+        assert.deepEqual([result.ok, result.submitted, result.not_executed, result.outcome_unknown], [undefined, undefined, undefined, true]);
+        assert.match(result.error, /text|read back/i);
+        if (operation === "fill") {
+          assert.deepEqual(result.filled, []);
+          assert.deepEqual(result.uncertain, [refs.name]);
+          assert.deepEqual(result.not_filled, [refs.subscribe]);
+        }
+      }
+    }
+  });
+}
+
+test("adding text verifies the original prefix too, including a masked field", async () => {
+  for (const label of ["Full name", "Password"]) {
+    const tab = formTab();
+    const refs = await formRefs(tab);
+    const field = elementByLabel(tab, label);
+    field.value = "private-before";
+    const enter = tab.onInput;
+    tab.onInput = (method, params) => {
+      enter(method, params);
+      if (method === "Input.insertText") field.value = "X" + field.value.slice(1);
+    };
+    const result = await tab.driver.run("type", { ref: label === "Password" ? refs.password : refs.name, text: "-suffix", submit: true });
+    assert.equal(result.outcome_unknown, true);
+    assert.deepEqual(inputsSent(tab), ["Input.insertText"]);
+    assert.equal(tab.page.world.__pageAgentState.prefixes.has(field), false);
+    if (label === "Password") assert.doesNotMatch(JSON.stringify(result), /rivate-before|suffix/);
+  }
+});
+
+test("a fill can append, recheck the whole masked value before Save and then forget the prefix", async () => {
+  const tab = formTab();
+  const refs = await formRefs(tab);
+  const password = elementByLabel(tab, "Password");
+  password.value = "before";
+  const result = await tab.driver.run("fill", {
+    fields: [{ ref: refs.password, text: "-suffix", replace: false }, { ref: refs.name, text: "Ada" }], submit_ref: refs.save,
+  });
+  assert.deepEqual([result.ok, tab.saved, password.value], [true, 1, "before-suffix"]);
+  assert.equal(result.filled[0].field_holds, "13 hidden characters");
+  assert.doesNotMatch(JSON.stringify(result), /before|suffix/);
+  assert.equal(tab.page.world.__pageAgentState.prefixes.has(password), false);
+});
+
+test("an unverified preview cannot authorize Enter, even when the preview matches", async () => {
+  const tab = formTab();
+  const { name } = await formRefs(tab);
+  const debug = tab.webContents.debugger, send = debug.sendCommand;
+  debug.sendCommand = async (method, params) => {
+    const response = await send(method, params);
+    if (params?.expression?.includes('"method":"fieldValue"')) delete response.result.value.result.verified;
+    return response;
+  };
+  const result = await tab.driver.run("type", { ref: name, text: "Ada", replace: true, submit: true });
+  assert.deepEqual(inputsSent(tab), ["Input.insertText"]);
+  assert.equal(result.outcome_unknown, true);
+  assert.match(result.error, /read back.*Enter was not pressed/);
+});
+
+test("a changed or missing earlier field blocks Save even if it matched when entered", async () => {
+  for (const change of [field => { field.value = "X"; }, field => { field.isConnected = false; }]) {
+    const tab = formTab();
+    const refs = await formRefs(tab);
+    const enter = tab.onInput;
+    tab.onInput = (method, params) => {
+      enter(method, params);
+      if (params.type === "mouseMoved" && params.y === 130) change(elementByLabel(tab, "Full name"));
+    };
+    const result = await tab.driver.run("fill", {
+      fields: [{ ref: refs.name, text: "Ada" }, { ref: refs.subscribe, checked: true }], submit_ref: refs.save,
+    });
+    assert.equal(tab.saved, 0);
+    assert.equal(result.submitted, undefined);
+    assert.match(result.error, /submit control was not clicked/);
+    assert.match(result.error, new RegExp(refs.name));
+  }
+});
+
+test("Enter is withheld when typing moved focus or the site reformatted the text", async () => {
+  for (const change of [
+    tab => elementByLabel(tab, "Subscribe").focus(),
+    tab => { elementByLabel(tab, "Full name").value = "123-456"; },
+  ]) {
+    const tab = formTab();
+    const { name } = await formRefs(tab);
+    const enter = tab.onInput;
+    tab.onInput = (method, params) => { enter(method, params); if (method === "Input.insertText") change(tab); };
+    const result = await tab.driver.run("type", { ref: name, text: "123456", replace: true, submit: true });
+    assert.deepEqual(inputsSent(tab), ["Input.insertText"]);
+    assert.match(result.error, /Enter was not pressed/);
+    assert.equal(result.field_holds, elementByLabel(tab, "Full name").value);
+  }
+});
+
+test("a textarea's native line-ending normalization preserves the intended text", async () => {
+  const page = standInDocument(el => el("body", {}, el("textarea", { "aria-label": "Note" })));
+  const tab = standInTab(page);
+  const field = elementByLabel(tab, "Note");
+  field.maxLength = 3;
+  tab.onInput = (method, params) => { if (method === "Input.insertText") field.value = params.text.replace(/\r\n/g, "\n"); };
+  const [ref] = refsIn((await tab.driver.run("snapshot", {})).content);
+  const result = await tab.driver.run("fill", { fields: [{ ref, text: "A\r\nB" }] });
+  assert.deepEqual(result.filled, [{ ref, field_holds: "A\nB" }]);
+});
+
 // --- The outline with an action's result (#238) ------------------------------
 
 test("an action returns the page's outline when asked, and its result is unchanged otherwise", async () => {
