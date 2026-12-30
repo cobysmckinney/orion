@@ -130,25 +130,51 @@ function holdAddress(view) {
   };
 }
 
+// One labelled, JSON-quoted line per post. A message cannot add lines
+// that appear to be from another speaker.
+function postLine(post, limit) {
+  const status = post.to ? " to " + post.to : post.status === "complete" ? "" : " (" + (post.status ?? "failed") + ")";
+  const label = post.status === "unanswered" ? "Unanswered: " : "";
+  return label + post.from + status + ":" + JSON.stringify(excerpt(post.message ?? post.error, limit));
+}
+
+const sentLength = text => JSON.stringify(text).length;
+
+// Choose which questions stay whole. A guest has a single chance to
+// answer, so its questions take precedence over all other posts, in
+// order. The lead keeps a useful excerpt of each answer first.
+function questionLimits(posts, budget, questions, onOmitted) {
+  const limits = new Map();
+  if (!questions.length) return limits;
+  const minimum = onOmitted ? 1 : MIN_POST_SPACE;
+  let room = budget - sentLength(posts.map(post => postLine(post, minimum)).join("\n"));
+  for (const post of questions) {
+    const extra = sentLength(postLine(post, MAX_BOT_POST)) - sentLength(postLine(post, minimum));
+    if (extra <= room) {
+      limits.set(post, MAX_BOT_POST);
+      room -= extra;
+    } else if (onOmitted) {
+      limits.set(post, 0); // Never ask the guest to answer a fragment.
+      onOmitted(post);
+    }
+  }
+  return limits;
+}
+
 // Board notes survive history compaction. Count the JSON escaping in the
 // outgoing message. Shorten long posts equally, keeping the authors, the
-// current question and the original posts in the chat intact.
-function postsForModel(posts, budget, question) {
+// pending questions and the original posts in the chat intact.
+function postsForModel(posts, budget, questions = [], onOmitted) {
   const full = JSON.stringify(posts);
-  if (JSON.stringify(full).length <= budget) return full;
-  // In a tight window use one labelled, JSON-quoted line per post. A
-  // message cannot add lines that appear to be from another speaker.
+  if (sentLength(full) <= budget) return full;
+  const limits = questionLimits(posts, budget, questions, onOmitted);
   // Find the longest equal excerpt that fits. Halving the limit can
   // throw away half of a very short excerpt on a full roster.
   let low = 1, high = MAX_BOT_POST, best;
   while (low <= high) {
     const limit = Math.floor((low + high) / 2);
-    const text = posts.map(post => {
-      const status = post.to ? " to " + post.to : post.status === "complete" ? "" : " (" + (post.status ?? "failed") + ")";
-      const message = post === question ? post.message : excerpt(post.message ?? post.error, limit);
-      return post.from + status + ":" + JSON.stringify(message);
-    }).join("\n");
-    if (JSON.stringify(text).length <= budget || limit === 1) {
+    const text = posts.map(post => postLine(post, limits.get(post) ?? limit)).join("\n");
+    if (sentLength(text) <= budget || limit === 1) {
       best = text;
       low = limit + 1;
     } else high = limit - 1;
@@ -526,8 +552,21 @@ export async function startBotBoard(ctx, turn, offered) {
     throw new Error("Check your bot invitations.");
   }
   const posts = [];
+  const pending = new Map();
   const questions = new Map();
   const replies = new Set();
+
+  function ask(sender, target, post) {
+    questions.set(post, { sender, target });
+    if (!pending.has(target)) pending.set(target, []);
+    pending.get(target).push(post);
+  }
+
+  function unanswered(post, member) {
+    questions.get(post).unanswered = tag(member);
+    turn.current.helpersPartial = true;
+  }
+
   // A correction restored with the task precedes this draft. Only a new
   // update can retire the invitations the user has just chosen.
   const priorUpdate = turn.current.lastUpdate;
@@ -586,7 +625,6 @@ export async function startBotBoard(ctx, turn, offered) {
   };
 
   const participants = new Set([lead.id]);
-  const questionsAsked = [];
   board.hintSlots = new Map();
   board.guidance = () => "";
   const calls = new WeakMap();
@@ -633,6 +671,8 @@ export async function startBotBoard(ctx, turn, offered) {
 
   async function respond(member, followUp, signal, step) {
     ctx.checkTurn(turn);
+    const incoming = pending.get(member.id) ?? [];
+    pending.delete(member.id);
     // A previous contribution is not permission. Re-resolve the exact
     // profile after any wait (including approval or another guest).
     const previous = board.previous?.find(item => item.id === member.id);
@@ -642,13 +682,14 @@ export async function startBotBoard(ctx, turn, offered) {
       if (!current) {
         turn.current.helpersPartial = true;
         replies.delete(member.id);
+        for (const post of incoming) unanswered(post, member);
         const post = { from: tag(member), ...blocked("This bot is no longer available for this follow-up.") };
         posts.push(post);
         return { post };
       }
       member = current;
     }
-    const history = budget ? postsForModel(posts, budget.guest, questions.get(member.id)) : JSON.stringify(posts);
+    const history = budget ? postsForModel(posts, budget.guest, incoming, post => unanswered(post, member)) : JSON.stringify(posts);
     const round = followUp ? "reply" : followUps ? "first" : "only";
     const prompt = () => brief(board, member, history, round, round === "first" ? hint() : "");
     const report = await runInWorkspace({ directory: member.directory, conversationId: null },
@@ -659,6 +700,7 @@ export async function startBotBoard(ctx, turn, offered) {
     if (previous) board.contacted.add(member.id);
     const result = postOf(report);
     if (result.message) participants.add(member.id);
+    else for (const post of incoming) unanswered(post, member);
     if (result.status !== "complete") turn.current.helpersPartial = true;
     const post = { from: tag(member), ...result };
     posts.push(post);
@@ -701,8 +743,7 @@ export async function startBotBoard(ctx, turn, offered) {
       const { post, target } = await visit(member, item.followUp);
       if (remember) await rememberInvitations(ctx, turn, remember, ready, post);
       if (!followUps || item.followUp || !post.message) continue;
-      if (target && target !== member.id) questionsAsked.push([member.id, target]);
-      if (target) questions.set(target, post);
+      if (target && target !== member.id) ask(member.id, target, post);
       // For a broadcast the lead chooses which answers need a follow-up.
       // A smaller assignment can return to its author as soon as a peer replies.
       if (!board.inviteAll && target && target !== member.id) waiting.push({ member, target, after: posts.length });
@@ -726,6 +767,11 @@ export async function startBotBoard(ctx, turn, offered) {
     // lead to use them, including a guest invited later in the task.
     // The queue also knows about guests that never reached approval.
     if (corrected()) return false;
+    // A late question may name a guest who has already used both posts.
+    for (const member of members) {
+      for (const post of pending.get(member.id) ?? []) unanswered(post, member);
+      pending.delete(member.id);
+    }
     if (turn.current.deadline?.expired) {
       turn.current.helpersPartial = true;
       followUps = false;
@@ -739,7 +785,25 @@ export async function startBotBoard(ctx, turn, offered) {
   // calls in history. A direct invitation exists only on the board.
   const askedByLead = new WeakSet();
   const leadPosts = () => posts.filter(post => !askedByLead.has(post));
-  const boardNote = (history = budget ? postsForModel(leadPosts(), leadSpace) : JSON.stringify(posts)) => [
+
+  // Give the lead first chance to see the questions a guest missed.
+  // Mark only the request copy. Original posts stay intact in the chat.
+  function leadHistory() {
+    const missed = [], answered = [];
+    const visible = (budget ? leadPosts() : posts).map(post => {
+      const question = questions.get(post);
+      if (question?.unanswered) {
+        const copy = { ...post, status: "unanswered", to: question.unanswered };
+        missed.push(copy);
+        return copy;
+      }
+      if (question) answered.push(post);
+      return post;
+    });
+    return budget ? postsForModel(visible, leadSpace, [...missed, ...answered]) : JSON.stringify(visible);
+  }
+
+  const boardNote = (history = leadHistory()) => [
     (posts.length || outstanding) && leadNote(board, history,
       members.filter(member => replies.has(member.id)), outstanding),
     ...invitations.notices,
@@ -758,18 +822,17 @@ export async function startBotBoard(ctx, turn, offered) {
       return blocked("This batch cannot fit. Use the existing posts or ask fewer questions.");
     }
     replies.delete(member.id);
-    questionsAsked.push([lead.id, member.id]);
     const post = { from: tag(lead), to: bot, message: question.trim() };
     posts.push(post);
     askedByLead.add(post);
-    questions.set(member.id, post);
+    ask(lead.id, member.id, post);
     const { post: reply } = await respond(member, true, signal, step);
     updateTeamTask();
     return reply;
   }
   function updateTeamTask() {
     if (participants.size > 1) turn.teamTask = { ids: [...participants], generation,
-      followUps: questionsAsked.filter(([, target]) => participants.has(target)) };
+      followUps: [...questions.values()].filter(({ target }) => participants.has(target)).map(({ sender, target }) => [sender, target]) };
   }
   function fitOutstanding() {
     if (!outstanding || !budget) return;

@@ -1773,6 +1773,80 @@ test("a busy board keeps each addressed question intact and gives the lead every
   assert.equal(agent.conversation.at(-1).content, "Combined.");
 });
 
+for (const mode of ["native", "bridge"]) {
+  for (const count of [6, 18]) {
+    test(`${count} guests share one reply to two questions for the same bot in ${mode}`, async t => {
+      process.env.TOOL_MODE = mode;
+      const bots = Array.from({ length: count }, (_, i) => make("Bot" + i));
+      const text = "@All check the figures.";
+      const { agent, requests, events } = await setup(t, ({ bot }, round) => {
+        if (!bot) return answer("Combined.");
+        if (round > count) return answer("Both amounts confirmed.");
+        if (bot === "Bot1" || bot === "Bot2") return answer("@Bot0 check ".padEnd(1_580, '"') + "entry for " + bot + "?");
+        return answer(("Findings from " + bot).padEnd(1_100, "x"));
+      });
+      await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+      assert.deepEqual(requests.map(request => request.bot), [...bots.map(bot => bot.name), "Bot0", null]);
+      for (const { text } of requests.slice(-2)) {
+        assert.ok(text.includes("entry for Bot1?"), "the first question survives");
+        assert.ok(text.includes("entry for Bot2?"), "the second question survives");
+      }
+      assert.ok(requests.at(-1).text.includes("Both amounts confirmed."));
+      assert.equal(events.findLast(event => event.type === "finished").outcome, "Finished");
+    });
+  }
+
+  test("the lead sees whose question did not fit the single reply in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const bots = ["Bot0", "Bot1", "Bot2"].map(make);
+    const text = "@All check the figures.";
+    const limit = 80_000; // Each question fits the board's share alone, but not together.
+    contextLimit(limit);
+    const questions = ["first amount?", "second amount?"].map(end => "@Bot0 check ".padEnd(2_500, '"') + end);
+    const { agent, requests, events } = await setup(t, (_request, round) =>
+      answer(["Ready.", ...questions, "One amount confirmed.", "One left to check."][round - 1]));
+    await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+    assert.deepEqual(requests.map(request => request.bot), ["Bot0", "Bot1", "Bot2", "Bot0", null]);
+    assert.ok(requests.every(request => request.chars <= limit));
+    assert.ok(requests[3].text.includes("first amount?"));
+    assert.ok(!requests[3].text.includes("second amount?"));
+    assert.match(requests[4].text, /Unanswered[^\n]*@Bot2 to @Bot0/);
+    assert.ok(requests[4].text.includes("second amount?"), "the lead can address the omitted question");
+    assert.ok(events.some(event => event.type === "step-finish" && event.detail?.includes("second amount?")));
+    assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
+  });
+}
+
+test("a guest only needs one visit when both questions arrive before its first post", async t => {
+  const bots = Array.from({ length: 18 }, (_, i) => make("Bot" + i));
+  const text = "@All check the figures.";
+  const { agent, requests } = await setup(t, ({ bot }) => {
+    if (!bot) return answer("Combined.");
+    if (bot === "Bot0" || bot === "Bot1") return answer("@Bot17 check ".padEnd(1_580, '"') + "entry for " + bot + "?");
+    return answer(("Findings from " + bot).padEnd(1_100, "x"));
+  });
+  await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+  assert.deepEqual(requests.map(request => request.bot), [...bots.map(bot => bot.name), null]);
+  assert.ok(requests[17].text.includes("entry for Bot0?"));
+  assert.ok(requests[17].text.includes("entry for Bot1?"));
+});
+
+test("a failed reply leaves both senders' questions unanswered without exposing the failure", async t => {
+  const bots = ["Bot0", "Bot1", "Bot2"].map(make);
+  const text = "@All check the figures.";
+  const { agent, requests, events } = await setup(t, (_request, round) => {
+    if (round === 4) throw new Error("Private provider error");
+    return answer(["Ready.", "@Bot0 first?", "@Bot0 second?", "", "Two checks left."][round - 1]);
+  });
+  await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+  const lead = requests.at(-1).messages.map(message => message.content).join("\n");
+  for (const from of ["@Bot1", "@Bot2"]) {
+    assert.ok(lead.includes(`"from":"${from}","status":"unanswered"`));
+  }
+  assert.doesNotMatch(lead, /Private provider error/);
+  assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
+});
+
 for (const text of ["@All please check.", "@Inbox and @Calendar please check."]) {
   test("an expired board keeps completed posts and names the outstanding checks for " + text, async t => {
     const bots = [make("Inbox"), make("Calendar")];
