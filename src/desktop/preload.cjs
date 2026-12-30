@@ -456,6 +456,8 @@ const METHODS = [
   {"path":"subagents.create","channel":"subagent-create","params":[{"name":"fields"}]},
   {"path":"subagents.remove","channel":"subagent-delete","params":[{"name":"name","check":["string"]}],"invalid":"Invalid subagent."},
   {"path":"customTools","channel":"custom-tools","params":[]},
+  {"path":"labs","channel":"labs:get","params":[]},
+  {"path":"setLab","channel":"labs:set","params":[{"name":"id","check":["string",{"max":80}]},{"name":"on","check":["boolean"]}],"invalid":"Invalid Lab."},
   {"path":"libraryCounts","channel":"library-counts","params":[]},
   {"path":"trackers.list","channel":"trackers:list","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."}]},
   {"path":"trackers.read","channel":"trackers:read","params":[{"name":"botId","check":["nullOr",["string",{"pattern":"BOT_ID"}]],"message":"Invalid bot."},{"name":"fields","check":["plainObject"]}],"invalid":"Invalid tracker query."},

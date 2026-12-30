@@ -10,6 +10,8 @@ import { OPTIONAL_SKILL_NAMES } from '../../src/optional-skills/catalog.js';
 import { activeWorkflows } from '../../src/optional-skills/workflows.js';
 import { nextRunAfter, parseSchedule } from '../../src/schedule-spec.js';
 import { briefDecision } from '../../src/daily-brief.js';
+import { LABS } from '../../src/labs/list.js';
+import { labIsOn } from '../../src/labs/rules.js';
 import { CHAT_LIMIT, MAX_OPEN_CHATS } from '../../src/desktop/chat-capacity.js';
 
 const ISO_DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
@@ -580,6 +582,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     uncleanExit: { notice: value(() => null), dismiss: value(() => true) },
     // No custom tools in the demo's recorded runs.
     customTools: value(() => ({ tools: [], folder: '~/.orion/tools' })),
+    labs: value(() => ({ blocked: false, labs: LABS.map(lab => ({ ...lab, on: labIsOn(lab) })) })),
     // The demo has no data folder to export or import into.
     dataExport: refuse, dataImportPreview: refuse, dataImport: refuse,
     subagents: { view: value(() => data.subagents) },
@@ -624,7 +627,7 @@ export const DEMO_REFUSES = Object.freeze([
     'startTeaching', 'confirmTeachingStep', 'teachingAction', 'previewTeaching', 'saveTeaching', 'tryTeaching',
     'cancelDownload', 'addBookmark', 'updateBookmark', 'importBookmarks', 'removeBookmark', 'openBookmark'].map(name => `browser.${name}`),
   ...['show', 'reload', 'review', 'stage', 'saveComparison', 'refreshComparison', 'saveAs', 'open', 'reveal'].map(name => `artifacts.${name}`),
-  'saveSettings', 'saveProvider', 'deleteProvider', 'enableProvider', 'setModelWindow', 'setBalancing', 'setQuotaFallback', 'refreshProviderCatalogs',
+  'saveSettings', 'setLab', 'saveProvider', 'deleteProvider', 'enableProvider', 'setModelWindow', 'setBalancing', 'setQuotaFallback', 'refreshProviderCatalogs',
   'addPermission', 'removePermission', 'removeScopedPermission', 'movePermission', 'subagents.save', 'subagents.create', 'subagents.remove',
   'saveMemory', 'deleteMemory', 'undoMemory', 'setMemoryRecall',
   ...['read', 'choose', 'create', 'change', 'exportCsv'].map(name => `trackers.${name}`),

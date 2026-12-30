@@ -371,7 +371,7 @@ the renderer opens the owner's chat and the report identified by its ISO
 history opens instead. An on-demand mission without a history opens the bot's chat.
 
 Global (not per chat) on `window.orion`: `getSettings()`,
-`saveSettings(values)`, `providers()`, `saveProvider(fields)`, `deleteProvider(id)`,
+`saveSettings(values)`, `labs()`, `setLab(id, on)`, `providers()`, `saveProvider(fields)`, `deleteProvider(id)`,
 `enableProvider(id)`, `setBalancing(enabled)`, `refreshProviderCatalogs()`,
 `providerModels(id)`, `checkProvider(fields)`, `useModel(providerId, model, chatId)`, `usageReport(period)`,
 `openExternal(url)`, `forceQuit()`, `debug()`,
@@ -1354,6 +1354,8 @@ in main.
 | `subagents.create(fields)` | `subagent-create` | none | |
 | `subagents.remove(name)` | `subagent-delete` | `name`: text | Invalid subagent. |
 | `customTools()` | `custom-tools` | none | |
+| `labs()` | `labs:get` | none | |
+| `setLab(id, on)` | `labs:set` | `id`: text of at most 80 characters; `on`: a boolean | Invalid Lab. |
 | `libraryCounts()` | `library-counts` | none | |
 | `trackers.list(botId)` | `trackers:list` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
 | `trackers.read(botId, fields)` | `trackers:read` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `fields`: an object | Invalid tracker query. |

@@ -16,7 +16,8 @@ import { DataTransferSettings } from './DataTransferSettings.jsx';
 import { LEARNING_MODE_LABELS } from './learning-view.js';
 import { AutomaticWorkSettings } from './AutomaticWork.jsx';
 import { EarlierAgreements } from './EarlierAgreements.jsx';
-import { SETTINGS_TABS, settingsTab, tabAfterKey, findSettings } from './settings-tabs.js';
+import { LabsSettings, GraduatedSettings } from './LabsSettings.jsx';
+import { SETTINGS_TABS, settingsTab, shownTabs, tabAfterKey, findSettings } from './settings-tabs.js';
 import { byteLabel } from './text-format.js';
 import { IS_MAC } from './app-shortcuts.js';
 import { shortcutKeys } from '../shortcuts.js';
@@ -61,7 +62,7 @@ function SettingsTabs({ tab, onTab }) {
       }
     }
   };
-  const tabs = group => SETTINGS_TABS.filter(entry => entry[3] === group).map(([id, label, icon]) =>
+  const tabs = group => shownTabs(tab).filter(entry => entry[3] === group).map(([id, label, icon]) =>
     <button key={id} id={`settings-tab-${id}`} type="button" value={id} role="tab"
       aria-selected={tab === id} aria-controls={`settings-panel-${id}`} tabIndex={tab === id ? 0 : -1} onClick={() => onTab(id)}>
       <Icon name={icon} size={16} />{label}
@@ -77,7 +78,7 @@ function SettingsTabs({ tab, onTab }) {
     </div>
     <Select className="settings-compact" hidden={searching} value={tab} aria-label="Settings section" onChange={event => onTab(event.target.value)}>
       {['plain', 'advanced'].map(group => <optgroup key={group} label={group === 'plain' ? 'Settings' : 'Advanced'}>
-        {SETTINGS_TABS.filter(entry => entry[3] === group).map(([id, label, icon]) =>
+        {shownTabs(tab).filter(entry => entry[3] === group).map(([id, label, icon]) =>
           <option key={id} value={id}><Icon name={icon} size={16} />{label}</option>)}
       </optgroup>)}
     </Select>
@@ -485,6 +486,8 @@ export const SettingsPanel = memo(function SettingsPanel({ loads, target, onTab,
           {id === 'model-details' && <ContextSettings values={values} commit={commit} />}
           {id === 'web' && <WebSettings values={values} savedProvider={loads.config.data?.searchProvider} commit={commit} />}
         </>}
+        {id === 'labs' && <LabsSettings api={api} onError={onError} />}
+        <GraduatedSettings key={id} api={api} tab={id} onError={onError} />
         {id === 'general' && settingsReady && <DictationSettings onError={onError} requested={target.anchor === 'dictation'} />}
       </div>
     </div>
