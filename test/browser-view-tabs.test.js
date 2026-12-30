@@ -11,8 +11,9 @@ import { fixtureHome } from "./helpers/fixture-home.js";
 
 const { home: fixture } = fixtureHome("browser-tabs");
 
-const { createBrowserManager, contentsOf, created, removed, holdNextLoad, app, sessionEvents, settle, skip } = await standInBrowser();
+const { createBrowserManager, StandInWindow, contentsOf, created, removed, holdNextLoad, app, sessionEvents, settle, skip } = await standInBrowser();
 const tabCount = (browser) => browser.view().tabs.length;
+const panel = { x: 0, y: 0, width: 500, height: 300 };
 
 // What a page's window.open gets, for the window Electron would create.
 async function pageOpens(contents, url) {
@@ -80,7 +81,7 @@ test("unloading a tab before its first document is ready keeps its address for t
   const browser = createBrowserManager({ profilePath: join(fixture, "browser-early-unload"), maxLoadedTabs: 1 });
   try {
     browser.showChat("chat-aaaaaaaaaaaa");
-    browser.user.open("https://early.example/");
+    const first = browser.user.open("https://early.example/");
     const page = created.at(-1);
     browser.showChat("chat-bbbbbbbbbbbb");
     const other = browser.user.open("https://other.example/");
@@ -88,7 +89,9 @@ test("unloading a tab before its first document is ready keeps its address for t
     assert.equal(page.isDestroyed(), true);
     assert.equal(downloadFrom(page, "late.csv").prevented, true);
     browser.showChat("chat-aaaaaaaaaaaa");
+    browser.user.activate(first);
     await settle(2);
+    assert.equal(browser.view().tabs[0].unloaded, false);
     assert.equal(browser.view().tabs[0].url, "https://early.example/");
     browser.showChat("chat-bbbbbbbbbbbb");
     await settle(2);
@@ -475,15 +478,17 @@ test("the user's own tabs are never refused by the chat's limit and do not count
   } finally { browser.dispose(); }
 });
 
-test("past the loaded limit an idle chat's least recently used tab out of view is unloaded, and loads again when viewed (#810)", { skip }, async () => {
+test("past the loaded limit an idle chat's least recently used tab stays unloaded until selected (#810)", { skip }, async () => {
   const working = new Set();
   const browser = createBrowserManager({ profilePath: join(fixture, "browser-810-unload"), maxLoadedTabs: 3, chatWorking: (id) => working.has(id) });
   try {
     const idle = { chat: "chat-aaaaaaaaaaaa" }, busy = { chat: "chat-bbbbbbbbbbbb" }, shown = { chat: "chat-cccccccccccc" };
     working.add(busy.chat);
+    browser.attachWindow(new StandInWindow());
+    browser.user.setBounds(panel);
     browser.showChat(shown.chat);
     const old = (await browser.run("open", { url: "https://old.example/" }, idle)).tab;
-    await later(1_000, () => browser.run("open", { url: "https://newer.example/" }, idle));
+    const newer = (await later(1_000, () => browser.run("open", { url: "https://newer.example/" }, idle))).tab;
     const busyTab = (await browser.run("open", { url: "https://busy.example/" }, busy)).tab;
     const oldPage = contentsOf("https://old.example/");
     // The 4th loaded page: the idle chat's oldest tab goes, not the working chat's.
@@ -495,9 +500,16 @@ test("past the loaded limit an idle chat's least recently used tab out of view i
     const listed = (await browser.run("tabs", {}, idle)).tabs.find((tab) => tab.tab === old);
     assert.deepEqual([listed.url, listed.unloaded], ["https://old.example/", true]);
     assert.equal((await browser.run("status", {}, idle)).tabs, 2);
-    // Viewing the idle chat loads it again at its address.
+    // The panel shows the newer tab. Only selecting the old one restores it.
+    const pages = created.length;
     browser.showChat(idle.chat);
     await settle(2);
+    assert.equal(browser.view().activeTabId, newer);
+    assert.equal(browser.view().tabs.find(tab => tab.id === old).unloaded, true);
+    assert.equal(created.length, pages);
+    browser.user.activate(old);
+    await settle(2);
+    assert.equal(created.length, pages + 1);
     const reloaded = contentsOf("https://old.example/");
     assert.notEqual(reloaded, oldPage);
     assert.equal(reloaded.isDestroyed(), false);
@@ -509,6 +521,86 @@ test("past the loaded limit an idle chat's least recently used tab out of view i
     assert.ok(busyTab);
   } finally { browser.dispose(); }
 });
+
+test("switching chats behind a closed panel creates no pages and reopening restores the selected tab once (#1266)", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "hidden-panel"), maxLoadedTabs: 1 });
+  const window = new StandInWindow();
+  const placements = [];
+  window.contentView.addChildView = view => { view.setBounds = bounds => placements.push(bounds); };
+  browser.attachWindow(window);
+  try {
+    browser.showChat("first");
+    const first = browser.user.open("https://first.example/");
+    await settle(2);
+    browser.showChat("second");
+    const second = browser.user.open("https://second.example/");
+    await settle(2);
+    const pages = created.length;
+    for (const chat of ["first", "second", "first", "second", "first"]) {
+      browser.showChat(chat);
+      await settle(2);
+      assert.equal(browser.view().activeTabId, chat === "first" ? first : second);
+      assert.equal(created.length, pages);
+    }
+    assert.equal(browser.view().tabs[0].unloaded, true);
+    browser.user.setBounds(panel);
+    assert.deepEqual(placements, [panel], "one placement pass on opening");
+    browser.user.setBounds({ ...panel, width: 600 });
+    await settle(3);
+    browser.user.setBounds(panel);
+    assert.equal(created.length, pages + 1);
+    assert.equal(created.at(-1).getURL(), "https://first.example/");
+    assert.equal(browser.view().tabs[0].unloaded, false);
+    placements.length = 0;
+    browser.showChat("second");
+    await settle(3);
+    assert.deepEqual(placements, [panel], "one placement pass on switching");
+    assert.equal(created.length, pages + 2);
+    assert.equal(created.at(-1).getURL(), "https://second.example/");
+    browser.user.setBounds(null);
+    browser.showChat("first");
+    assert.equal(created.length, pages + 2, "closing the panel stops automatic restores again");
+  } finally { browser.dispose(); }
+});
+
+for (const close of ["tab", "chat", "window"]) {
+  test(`restoring a window and then closing a ${close} only loads the pages displayed (#1266)`, { skip }, async () => {
+    const browser = createBrowserManager({ profilePath: join(fixture, `restore-window-${close}`), maxLoadedTabs: 2 });
+    const window = new StandInWindow();
+    browser.attachWindow(window);
+    try {
+      browser.showChat("first");
+      const selected = browser.user.open("https://selected.example/");
+      const next = browser.user.open("https://next.example/");
+      browser.user.activate(selected);
+      await settle(2);
+      browser.showChat("other");
+      browser.user.open("");
+      browser.user.open("");
+      const pages = created.length;
+      window.isMinimized = () => true;
+      browser.user.setBounds(panel);
+      browser.showChat("first");
+      assert.deepEqual(browser.view().tabs.map(tab => tab.unloaded), [true, true]);
+      window.isMinimized = () => false;
+      window.emit("restore");
+      await settle(3);
+      assert.equal(created.length, pages + 1);
+      assert.equal(created.at(-1).getURL(), "https://selected.example/");
+      if (close === "tab") {
+        browser.user.close(selected);
+        await settle(3);
+        assert.equal(browser.view().activeTabId, next);
+        assert.equal(created.length, pages + 2);
+        assert.equal(created.at(-1).getURL(), "https://next.example/");
+      } else {
+        if (close === "chat") browser.endChat("first");
+        else browser.continueWithoutWindow();
+        assert.equal(created.length, pages + 1, "no fallback while closing all tabs");
+      }
+    } finally { browser.dispose(); }
+  });
+}
 
 test("a tab's refs cannot name different controls when its page is unloaded and restored", { skip }, async () => {
   const browser = createBrowserManager({ profilePath: join(fixture, "restore-refs"), maxLoadedTabs: 1 });
@@ -535,6 +627,7 @@ test("a tab's refs cannot name different controls when its page is unloaded and 
     browser.user.open("");
     assert.equal(old.isDestroyed(), true);
     browser.showChat(caller.chat);
+    browser.user.activate(tab);
     await settle(3);
     assert.equal(await outline(tab), "[e2] button");
   } finally { browser.dispose(); }
@@ -546,7 +639,7 @@ test("events from an unloaded page cannot change the restored tab or open a new 
   try {
     browser.showChat("restore");
     const url = "https://current.example/", late = "https://late.example/";
-    browser.user.open(url);
+    const tab = browser.user.open(url);
     await settle(3);
     const old = contentsOf(url);
     finish = old.close.bind(old);
@@ -554,6 +647,7 @@ test("events from an unloaded page cannot change the restored tab or open a new 
     browser.showChat("other");
     browser.user.open("");
     browser.showChat("restore");
+    browser.user.activate(tab);
     await settle(3);
     assert.notEqual(contentsOf(url), old);
     const history = browser.user.history({});
@@ -624,6 +718,8 @@ test("bookmarking an unloaded tab saves its address without loading it (#995)", 
     // Loading again, before its reload lands: the address it kept, not the blank page's.
     bookmarks.remove(bookmarks.list()[0].id);
     browser.showChat(a.chat);
+    browser.user.activate(tab);
+    assert.equal(browser.view().tabs[0].unloaded, false);
     const again = await browser.run("bookmark", { tab }, a);
     assert.equal(again.ok, true, JSON.stringify(again));
     assert.equal(again.bookmark.url, "https://a-995.example/page");

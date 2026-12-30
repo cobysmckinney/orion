@@ -245,6 +245,7 @@ test("Stop in the panel releases operations queued behind a stalled restore", { 
     browser.user.open("");
     const loading = holdNextLoad(url);
     browser.showChat("first");
+    browser.user.activate(tab);
     await loading;
     const showing = browser.run("show", { tab }, { chat: "first" });
     browser.user.stop(tab);
