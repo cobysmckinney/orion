@@ -64,6 +64,18 @@ const SIGN_IN_METHODS = ['browser', 'device_code'];
 const MAX_RESTORE_TEXT = 100_000;
 
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+// Staged files belong to the old process. Only the need to review them
+// travels with the draft, never file names, paths, IDs or pending reads.
+// Older records can have just a chat id and the text.
+function restartRestoreOf(value) {
+  if (!isPlainObject(value) || typeof value.chatId !== 'string' || !CHAT_ID.test(value.chatId)) return null;
+  const { chatId, text = '', mode, review } = value;
+  if (typeof text !== 'string' || text.length > MAX_RESTORE_TEXT) return null;
+  if (mode !== undefined && mode !== 'queue' && mode !== 'side') return null;
+  if (review !== undefined && review !== 'files' && review !== 'destination') return null;
+  return { chatId, text, ...(mode && { mode }), ...(review && { review }) };
+}
 // An error report's frame names: at most 25, each at most 200 characters.
 const validFrames = list => Array.isArray(list) && list.length <= 25 && list.every(frame => typeof frame === 'string' && frame.length <= 200);
 
@@ -116,9 +128,7 @@ const CHECKS = Object.freeze({
   samples: value => value instanceof Float32Array && value.length > 0 && value.length <= MAX_DICTATION_SAMPLES,
   dictationOptions: value => isPlainObject(value) && CHECKS.string(value.recordingId, { pattern: 'REPLY_ID' })
     && (value.draft === undefined || typeof value.draft === 'boolean'),
-  // What Restart hands the next window: null, or { chatId, text }.
-  restartRestore: value => value === null || (isPlainObject(value) && typeof value.chatId === 'string' && CHAT_ID.test(value.chatId)
-    && typeof value.text === 'string' && value.text.length <= MAX_RESTORE_TEXT),
+  restartRestore: value => value === null || (typeof value?.text === 'string' && restartRestoreOf(value) !== null),
 });
 
 // shape name -> (value, options) => the value sent on: a copy with only the
@@ -129,7 +139,7 @@ const SHAPES = Object.freeze({
   credential: value => (value === null ? null : { username: value.username, password: value.password }),
   errorReport: value => ({ kind: value.kind, area: value.area, name: value.name, frames: [...value.frames], components: [...value.components] }),
   dictationOptions: value => ({ recordingId: value.recordingId, draft: value.draft === true }),
-  restartRestore: value => (value === null ? null : { chatId: value.chatId, text: value.text }),
+  restartRestore: restartRestoreOf,
   // Text of at most max characters, or null for anything else.
   textOrNull: (value, { max }) => (typeof value === 'string' && value.length <= max ? value : null),
 });
@@ -439,6 +449,7 @@ const METHODS = [
   {"path":"updates.install","channel":"update-install","params":[]},
   {"path":"updates.turnOnAutomatic","channel":"update-automatic","params":[]},
   {"path":"updates.restart","channel":"update-restart","params":[{"name":"restore","check":["restartRestore"],"default":null,"shape":["restartRestore"]}],"invalid":"Invalid restart request."},
+  {"path":"updates.allowTrayRestart","channel":"update-allow-tray-restart","params":[{"name":"request","check":["integer",{"min":1}]}],"invalid":"Invalid tray restart request."},
   {"path":"updates.retry","channel":"update-retry","params":[{"name":"restore","check":["restartRestore"],"default":null,"shape":["restartRestore"]}],"invalid":"Invalid restart request."},
   {"path":"updates.dismissFallback","channel":"update-dismiss-fallback","params":[]},
   {"path":"connections.apps.status","channel":"apps-status","params":[]},

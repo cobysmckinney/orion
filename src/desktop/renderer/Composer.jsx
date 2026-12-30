@@ -241,6 +241,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   failedSends = [], onFailed, onResolve, onRestored, turn, conversation, conversationId, hasQueue, onRules,
   done = false, folder = null, workspaceMismatch = false }) {
   const [chosenMode, setChosenMode] = useState(saved?.mode ?? 'update');
+  const [review, setReview] = useState(saved?.review);
   const [staging, setStaging] = useState(saved?.staging ?? null);
   const pendingFiles = useRef(staging);
   // Show where these files will go from the start. Cancelling the picker
@@ -290,14 +291,14 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     // explicit choice before readdressing the text to a different task.
     const target = chosenMode === 'update' && value.trim() ? addressed ?? staging?.addressed ?? (turn || 'new') : null;
     if (addressed !== target) setAddressed(target);
-    onDraft({ text: value, attachments, staging, mode: chosenMode, addressed: target, choice, starter: lastStarter.current, selection: invite?.selection, scrollTop: invite?.scrollTop });
+    onDraft({ text: value, attachments, staging, mode: chosenMode, review, addressed: target, choice, starter: lastStarter.current, selection: invite?.selection, scrollTop: invite?.scrollTop });
     // Acknowledge only after this chat has saved the committed value. If
     // typing won the race, the store keeps the other message separately.
     if (restoring) {
       onRestored(restoring.nonce, Boolean(restoring.text && restoring.text !== value));
       setRestoring(null);
     }
-  }, [text, attachments, staging, chosenMode, addressed, turn, choice, restoring]);
+  }, [text, attachments, staging, chosenMode, review, addressed, turn, choice, restoring]);
   // Register synchronously: one paste can start several reads before React
   // renders, and requestSubmit() can bypass a disabled Send button.
   const addAttachments = (load, count) => {
@@ -339,13 +340,17 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   const restoreIfEmpty = value => {
     const base = dictationBase.current;
     if (base && !base.text.trim() && value.trim()) base.fallback ??= value;
+    if (!text.trim() && !attachments.length) {
+      if (draft.mode) setChosenMode(draft.mode);
+      if (draft.review) setReview(draft.review);
+    }
     setText(current => (current.trim() ? current : value));
   };
   useLayoutEffect(() => {
     if (!draft) return;
     // A new draft can already own files or a recording before the user
     // types. Never attach an unread follow-up to that separate request.
-    if (draft.ifEmpty && draft.text && (text.trim() || attachments.length || staging || pendingFiles.current ||
+    if (draft.ifEmpty && draft.text && (text.trim() || attachments.length || staging || review || pendingFiles.current ||
       (draft.kind === 'update' && dictationBase.current))) {
       onRestored(draft.nonce, true);
       return;
@@ -547,7 +552,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
       onError(error);
     });
   };
-  const occupied = Boolean(text || attachments.length || staging || dictating);
+  const occupied = Boolean(text || attachments.length || staging || dictating || review);
   const restore = item => {
     if (occupied || pendingFiles.current) return;
     onResolve(item.id, 'restore', () => {
@@ -624,7 +629,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   };
   const aside = mode === 'side' || !queueing && sideQuestion(text) !== null;
   const changedTask = !aside && !queueing && !!addressed && addressed !== (turn || 'new') && !!text.trim();
-  const sendLocked = blocked || changedTask || !!staging || dictating || Boolean(problem);
+  const sendLocked = blocked || changedTask || !!review || !!staging || dictating || Boolean(problem);
   const showModes = !waiting && (busy || mode !== 'update' || changedTask);
   const showFollowUp = canQueueAside && queueing || showModes && !answering && (busy || mode !== 'update');
   const queue = queueing && !aside;
@@ -646,6 +651,14 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
         addAttachments(() => api.chats.attachFiles(chatId, files), files.length);
       }
     }}>
+    {review && <div className="caption changed-task wrap-row">
+      <span role="status" id="restart-review">{review === 'files'
+        ? 'Files couldn’t be restored after the update. Reattach them and check where to send this draft.'
+        : 'The original task or recipient may have changed. Check where to send this draft.'}</span>
+      <Button small disabled={!!staging} onClick={() => { setReview(undefined); input.current?.focus(); }}>
+        {review === 'files' && !attachments.length ? 'Continue without files' : 'I’ve reviewed this draft'}
+      </Button>
+    </div>}
     {changedTask && !waiting && <p className="caption changed-task" role="status">The task changed while you were typing. Choose where to send this draft.</p>}
     {canQueueAside && <div className="composer-destinations">
       <button type="button" aria-pressed={queueing} disabled={!!staging} onClick={() => {
@@ -682,7 +695,7 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
         }}
         onKeyDown={keyDown} onPaste={pasteFiles}
         onClick={event => { event.currentTarget.edit(event.target); trackCursor(event.currentTarget); }}
-        onBlur={dismissBots} aria-describedby={invited.length ? 'invite-scope' : showTarget ? 'follow-up-scope' : undefined}
+        onBlur={dismissBots} aria-describedby={[review && 'restart-review', invited.length ? 'invite-scope' : showTarget && 'follow-up-scope'].filter(Boolean).join(' ') || undefined}
         onKeyUp={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) trackCursor(event.currentTarget); }}
         aria-label={inputLabel} aria-controls={suggestions.length ? 'suggestions' : undefined} aria-autocomplete="list"
         aria-activedescendant={suggestions.length ? `suggestion-${highlighted}` : undefined} aria-placeholder={placeholder} />

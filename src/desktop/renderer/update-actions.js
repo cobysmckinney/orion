@@ -20,8 +20,7 @@ export function createUpdateActions(api, { current, onStatus, onPending, onError
   }
 
   const restart = start => run(async () => {
-    let restore = null;
-    try { restore = beforeRestart(); } catch { /* restart even if storage is unavailable */ }
+    const restore = beforeRestart();
     try { await start(restore); }
     catch (error) {
       // A rejected restart must not resurrect this draft on an ordinary launch.

@@ -100,6 +100,8 @@ The microphone in the message box turns your speech into a draft on this compute
 
 If a send fails, the unsent message stays separate from the new draft in that chat. **Retry** sends the original text with its files and invited bots. **Restore** puts it back into an empty message box for editing. **Discard** removes only that unsent message and its staged files. Resolve any unsent messages before closing the chat or restarting Gizmo.
 
+**Restart** and **Try again** for an update bring back the open chat's draft, including a queue or side question choice. If the draft had files, attach them again or choose **Continue without files** before sending. Finish or clear drafts in other chats first. In the tray, an automatic restart waits for all drafts to clear.
+
 For steps that need your approval, a card appears above the message box. Select the **Review rules** shield in the message box to open **Settings → Rules** and set limits. See [how approvals work](approvals.md).
 
 ## Working in a folder

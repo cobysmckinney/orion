@@ -737,7 +737,7 @@ test("a failed send keeps newer typing and goes back to its own chat, and its er
   assert.match(chatActions, /api\.chats\.settle\(chatId, settled\)\n\s+\.then\([^]*?\.catch\(error => report\(error, chatId\)\);/, "Done names its chat");
   assert.match(chatActions, /api\.chats\.delete\(chatId\)\.catch\(error => report\(error, chatId\)\);/, "Delete names its chat");
   assert.ok(chatActions.includes("api.chats.keep(chatId, kept).catch(error => report(error, chatId))"), "Pin names its chat");
-  assert.match(chatActions, /restoreUnsent = useCallback\(\(chatId, text, attachments = \[\]\) => \{/);
+  assert.match(chatActions, /restoreUnsent = useCallback\(\(\{ chatId, text, mode, review \}\) => \{/);
   const chatView = await rendererSource("ChatView.jsx");
   assert.match(chatView, /const report = useCallback\(error => actions\.report\(error, chat\.id\), \[chat\.id\]\);/);
   assert.match(chatView, /onDraft=\{value => actions\.saveDraft\(chat\.id, value\)\}/);

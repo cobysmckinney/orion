@@ -20,7 +20,7 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 ## Startup
 
 1. Subscribe: `orion.chats.onEvent(cb)` (all events of all chats).
-2. `orion.ready()` -> `{ activeChatId }`. Restores the open-chat list saved in
+2. `orion.ready()` -> `{ activeChatId, restore }`. Restores the open-chat list saved in
    `~/.orion/desktop-chats.json` (or creates one chat) and starts the active chat
    only (first-run setup prompts appear in that chat). Every other chat shows its
    saved title with `ready: false` and starts when it is first activated, sent to
@@ -30,7 +30,8 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
    without accepting a workspace change. If the default workspace changed or
    was unknown and the chat has no working folder, the first message waits
    for a `choice` prompt. Calling `ready` again (renderer reload, setup
-   finished) is safe and re-sends `chats:status`.
+   finished) is safe and re-sends `chats:status`. Only the first call after
+   an update can return a draft in `restore` (see Updates). Otherwise it is null.
 3. Fetch `orion.chats.snapshot(chatId)` once per chat to rebuild its view
    from buffered events (see Replay). Switching chats with `activate`
    does not fetch those events again.
@@ -626,7 +627,7 @@ Settings, Subagents. Overrides live in `~/.orion/subagents/settings.json`
 
 ### Updates (`window.orion.updates`)
 
-Settings, Updates (`src/desktop/updates.js`). Every method resolves the same
+Settings, Updates (`src/desktop/updates.js`). The controls resolve the same
 `UpdateView`; the `update-status` event (see Events) carries it whenever it
 changes.
 
@@ -646,7 +647,8 @@ UpdateView = { phase: 'idle' | 'checking' | 'downloading' | 'installing' | 'upda
 | `setChannel(channel)` | `'stable'` or `'beta'`; anything else is rejected in the preload. Rejects while a check or download runs, or with `blocker`. A channel whose release is already on disk is `ready` at once. |
 | `install()` | Only while `available` and `needsAdmin` are set; rejects otherwise. Runs the install folder's `src/main.js update` as an administrator (Windows asks first; `phase: 'installing'`) and resolves when it ends: then `ready`, or `error` (also when nobody approved). |
 | `turnOnAutomatic()` | Only where installing needs an administrator (`automatic` is not null); rejects otherwise, or with `blocker`. Runs the install folder's `src/main.js update-task on` as an administrator (Windows asks once; `phase: 'installing'` with `progress: { phase: 'turning-on' }`) and resolves when it ends: `automatic` is then `'on'`, and a release already `available` is installed through the task (`phase: 'updating'`), or `error` (also when nobody approved). |
-| `restart(restore?)` | Rejects unless `ready` is set, and while a chat is working or waiting for the user. Otherwise closes this window as a user would (see Closing the window) and starts the new release. `restore`, `{ chatId, text }` or null, is what the next window gets once from `ready()`. |
+| `restart(restore?)` | Rejects unless `ready` is set, and while a chat is working or waiting for the user. Otherwise closes this window as a user would (see Closing the window) and starts the new release. The next window gets `restore` once from `ready()`, with the draft’s destination and any required review. |
+| `allowTrayRestart(request)` | Answers a `tray-restart` event when no chat has an unsent draft. Only the current request can restart a hidden, idle host. |
 | `retry(restore?)` | Rejects unless `fallback` is set, and while a chat is working or waiting for the user. Otherwise forgets that the active release did not start, closes this window as `restart()` does and starts that release again, with `restore` as `restart()` takes it. |
 | `dismissFallback()` | Closes the fallback notice (`fallback.notice` becomes false); Settings, Updates still offers `retry()`. |
 <!-- END GENERATED ipc -->
@@ -878,6 +880,8 @@ batched per chat). Events without `chatId` are global.
   debug packs; the fields are those of the per-chat `activity` event).
 - `update-status` `{ view }`: the `UpdateView` changed (a check started or
   ended, download progress, a release became ready). See Updates.
+- `tray-restart` `{ request }` asks the hidden window to call
+  `updates.allowTrayRestart(request)` only when all drafts are clear.
 - `show-chat` `{ id }`: a notification about chat `id` was clicked; main
   has activated it and brought the window forward. The renderer shows the
   chat page on it.
@@ -1265,8 +1269,9 @@ in main.
 | `updates.setChannel(channel)` | `update-channel` | `channel`: `'stable'` or `'beta'` | Invalid channel. |
 | `updates.install()` | `update-install` | none | |
 | `updates.turnOnAutomatic()` | `update-automatic` | none | |
-| `updates.restart(restore?)` | `update-restart` | `restore`: `{ chatId, text }`: a chat id (`/^chat-[0-9a-f]{12}$/`) and text of at most 100000 characters, or `null` (default `null`) | Invalid restart request. |
-| `updates.retry(restore?)` | `update-retry` | `restore`: `{ chatId, text }`: a chat id (`/^chat-[0-9a-f]{12}$/`) and text of at most 100000 characters, or `null` (default `null`) | Invalid restart request. |
+| `updates.restart(restore?)` | `update-restart` | `restore`: `{ chatId, text, mode?, review? }`: a chat id (`/^chat-[0-9a-f]{12}$/`), text of at most 100000 characters, optional mode (queue or side) and review (files or destination), or `null` (default `null`) | Invalid restart request. |
+| `updates.allowTrayRestart(request)` | `update-allow-tray-restart` | `request`: a safe integer, at least 1 | Invalid tray restart request. |
+| `updates.retry(restore?)` | `update-retry` | `restore`: `{ chatId, text, mode?, review? }`: a chat id (`/^chat-[0-9a-f]{12}$/`), text of at most 100000 characters, optional mode (queue or side) and review (files or destination), or `null` (default `null`) | Invalid restart request. |
 | `updates.dismissFallback()` | `update-dismiss-fallback` | none | |
 | `connections.apps.status()` | `apps-status` | none | |
 | `connections.apps.connect(app, token, remember, scheduled)` | `apps-connect` | `app`: text of 1 to 26 characters, not blank; `token`: text of 6 to 8192 characters, not blank; `remember`: a boolean; `scheduled`: a boolean | Invalid app connection. |

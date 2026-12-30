@@ -175,6 +175,17 @@ test("all restart buttons share one request and forget the fallback draft after 
   assert.match(markup(FallbackBar, controls.get()), /disabled=""[^>]*>Restarting…/);
 });
 
+test("a restart stopped to protect another draft never closes the window", async () => {
+  const errors = [];
+  const actions = createUpdateActions({ updates: { restart: assert.fail, retry: assert.fail } }, {
+    current: () => ({}), onPending() {}, beforeRestart() { throw new Error("Another draft"); },
+    onError: error => errors.push(error.message),
+  });
+  await actions.restart();
+  await actions.retry();
+  assert.deepEqual(errors, ["Another draft", "Another draft"]);
+});
+
 test("a slow install shares progress, rejects duplicate changes and releases the controls", async () => {
   const hold = Promise.withResolvers();
   const calls = [];

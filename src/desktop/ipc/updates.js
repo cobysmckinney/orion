@@ -25,12 +25,17 @@ export default [
   updates('turnOnAutomatic', 'update-automatic', {
     notes: 'Only where installing needs an administrator (`automatic` is not null); rejects otherwise, or with `blocker`. Runs the install folder\'s `src/main.js update-task on` as an administrator (Windows asks once; `phase: \'installing\'` with `progress: { phase: \'turning-on\' }`) and resolves when it ends: `automatic` is then `\'on\'`, and a release already `available` is installed through the task (`phase: \'updating\'`), or `error` (also when nobody approved).',
   }),
-  // restore: what the next window brings back, { chatId, text } or null.
+  // restore: what the next window brings back, the open chat and draft or null.
   updates('restart', 'update-restart', {
     params: [restore()],
     invalid: 'Invalid restart request.',
     signature: 'restart(restore?)',
-    notes: 'Rejects unless `ready` is set, and while a chat is working or waiting for the user. Otherwise closes this window as a user would (see Closing the window) and starts the new release. `restore`, `{ chatId, text }` or null, is what the next window gets once from `ready()`.',
+    notes: 'Rejects unless `ready` is set, and while a chat is working or waiting for the user. Otherwise closes this window as a user would (see Closing the window) and starts the new release. The next window gets `restore` once from `ready()`, with the draft’s destination and any required review.',
+  }),
+  updates('allowTrayRestart', 'update-allow-tray-restart', {
+    params: [arg('request', v.integer({ min: 1 }))],
+    invalid: 'Invalid tray restart request.',
+    notes: 'Answers a `tray-restart` event when no chat has an unsent draft. Only the current request can restart a hidden, idle host.',
   }),
   updates('retry', 'update-retry', {
     params: [restore()],

@@ -107,6 +107,30 @@ test("End session checks the specialist's latest draft, restored input, attachme
   assert.deepEqual(errors, []);
 });
 
+test("a hidden restart leaves every draft alone, a requested one can restore the selected draft (#1166)", { skip }, () => {
+  const { store, render } = windowWithChats();
+  const selected = store.current.selectedChatId;
+  const chat = store.current.chats[selected] = { failedSends: [], restoreInput: null };
+  const { canRestart, chatActions } = render();
+  assert.equal(canRestart(), true);
+  for (const draft of [{ text: "Note" }, { text: "Ask", mode: "side" }, { mode: "queue", attachments: [{ id: "ticket" }] },
+    { staging: true }, { review: "files" }]) {
+    chatActions.saveDraft(selected, draft);
+    assert.equal(canRestart(), false);
+    assert.equal(canRestart(selected), true);
+    assert.equal(canRestart("chat-new"), false);
+  }
+  chatActions.saveDraft(selected, { text: "" });
+  chat.restoreInput = { text: "Still pending" };
+  assert.equal(canRestart(), false);
+  chat.restoreInput = null;
+  chat.failedSends.push({ id: 1 });
+  assert.equal(canRestart(), false);
+  assert.equal(canRestart(selected), false);
+  chat.failedSends = [];
+  assert.equal(canRestart(), true);
+});
+
 test("End session releases a cancelled picker or failed copy while another chat is shown (#1097)", { skip }, async () => {
   for (const cancel of [true, false]) {
     const { store, render, toasts, errors } = windowWithChats();

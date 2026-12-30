@@ -73,6 +73,7 @@ export const IDLE_RESTART_AFTER_MS = 2 * 60_000;
 //   updateReady()     a staged release is waiting (the updater's `ready`)
 //   scheduledWork()   a scheduled task or bot will run (hasScheduledWork)
 //   residentByChoice() started hidden at sign-in: stays without work
+//   requestRestart(id) ask the renderer to allow a restart if no draft would be lost
 //   restart()         restart hidden into the staged release
 //   quit()            nothing is left to do: quit
 // Nothing happens while the window is shown, a chat works or a run is in
@@ -81,8 +82,9 @@ export const IDLE_RESTART_AFTER_MS = 2 * 60_000;
 // left quits, unless the user had it start at sign-in. A check that throws
 // does nothing. Returns "restart", "quit" or null.
 export function createHostCheck({ hidden, chatsWorking, runInFlight, updateReady, scheduledWork = () => true, residentByChoice = () => false,
-  restart, quit, now = Date.now, settleMs = IDLE_RESTART_AFTER_MS }) {
+  requestRestart, restart, quit, now = Date.now, settleMs = IDLE_RESTART_AFTER_MS }) {
   let idleSince = null, done = false;
+  let sequence = 0, pending = null;
   function decide() {
     if (!hidden() || chatsWorking() || runInFlight()) { idleSince = null; return null; }
     if (updateReady()) {
@@ -95,15 +97,30 @@ export function createHostCheck({ hidden, chatsWorking, runInFlight, updateReady
   return {
     check() {
       if (done) return null;
+      pending = null;
       let decision = null;
       try { decision = decide(); } catch { idleSince = null; return null; }
       if (!decision) return null;
+      if (decision === "restart" && requestRestart) {
+        pending = ++sequence;
+        requestRestart(pending);
+        return null;
+      }
       done = true;
       (decision === "restart" ? restart : quit)();
       return decision;
     },
+    // The window could have reopened or work could have started while
+    // checking drafts. An absent or late reply never authorizes a restart.
+    allowRestart(request) {
+      if (pending === null || request !== pending) return;
+      pending = null;
+      try { if (decide() !== "restart") return; } catch { idleSince = null; return; }
+      done = true;
+      restart();
+    },
     // The window was shown, or the host started over: decide afresh later.
-    reset() { idleSince = null; done = false; },
+    reset() { idleSince = null; done = false; pending = null; },
   };
 }
 

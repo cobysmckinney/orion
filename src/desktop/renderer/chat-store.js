@@ -643,7 +643,7 @@ function keepReturned(chat, draft, id = `restore-${chat.id}-${draft.nonce}`) {
 function offerInput(chat, draft) {
   const pending = chat.restoreInput;
   if (pending?.text && pending.kind === 'update') return { ...keepReturned(chat, pending), restoreInput: draft };
-  if (pending?.text && draft.kind === 'update') return keepReturned(chat, draft);
+  if ((pending?.text || pending?.review) && draft.kind === 'update') return keepReturned(chat, draft);
   return { ...chat, restoreInput: withStagedFiles(pending, draft) };
 }
 
@@ -657,8 +657,8 @@ function withStagedFiles(pending, draft, attachments = draft.attachments ?? []) 
 
 // Text handed back after an update, or files that finished staging after
 // switching chats. A rejected send always goes through failedSend instead.
-export function unsentInput(store, chatId, text, nonce, attachments = []) {
-  if (!store.chats[chatId] || (!text && !attachments.length)) return store;
+export function unsentInput(store, chatId, text, nonce, attachments = [], { mode, review } = {}) {
+  if (!store.chats[chatId] || (!text && !attachments.length && !review)) return store;
   // A complete message from an older caller must never be split by the
   // if-empty text check and a separate attachment merge.
   if (text && attachments.length) return failedSend(store, chatId, {
@@ -666,7 +666,8 @@ export function unsentInput(store, chatId, text, nonce, attachments = []) {
   });
   return updateChat(store, chatId, chat => {
     const pending = chat.restoreInput;
-    if (text) return offerInput(chat, { text: String(text), nonce, ifEmpty: true });
+    if (text || review) return offerInput(chat, { text: String(text || ''), nonce, ifEmpty: true,
+      ...(mode && { mode }), ...(review && { review }) });
     const draft = { ...pending, text: pending?.text ?? '', nonce, ifEmpty: true };
     return { ...chat, restoreInput: withStagedFiles(pending, draft, attachments) };
   });

@@ -640,7 +640,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 /* Chat footer: plan, status, composer */
 .chat-footer { position: relative; flex: none; padding: 0 var(--gutter) 14px; }
 .composer-destinations { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; padding: 2px; }
-.composer .changed-task { margin: 4px 10px; color: var(--ink); }
+.composer .changed-task { margin: 4px 10px; gap: 8px; color: var(--ink); }
 .composer-destinations button, .task-queue button {
   min-height: 30px; padding: 5px 10px; color: var(--muted); border-radius: 16px;
   font-size: var(--t-small); font-weight: 550; line-height: 1.35;

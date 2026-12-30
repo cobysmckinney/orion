@@ -38,7 +38,7 @@ export const BUSY_ATTACH_MESSAGE = 'Wait for this conversation to be ready befor
 export const STAGED_ATTACHMENTS_NOTE = 'Only a new task can include these files. They’ll stay here until you send one.';
 
 // An unfinished copy occupies its draft even before it has an attachment id.
-export const hasDraftFiles = draft => Boolean(draft?.staging || draft?.attachments?.length);
+export const hasDraftFiles = draft => Boolean(draft?.staging || draft?.attachments?.length || draft?.review === 'files');
 
 // Reserve the known file count immediately, even across rapid pastes. A
 // picker has no count yet. A failed read must not unlock the other files.

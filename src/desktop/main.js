@@ -507,7 +507,7 @@ const checkSessionId = id => {
 };
 
 // What the window that restarted into this release handed over (the open
-// chat and its message box's text), once per process: { chatId, text } for a
+// chat and its unsent draft), once per process for a
 // chat still open, or null (#998).
 function restoreAfterRestart() {
   if (restoreTaken) return null;
@@ -760,7 +760,7 @@ function restartIntoUpdate(scheduler) {
 // for the user) would go on in this process beside the new release, which
 // then could not open the window's storage or the browser's sign-ins this
 // one holds (#998): the restart waits for the user to let it finish or stop it.
-// restore: what the next window brings back ({ chatId, text } or null).
+// restore: what the next window brings back (the open chat and draft or null).
 function restartFromWindow(scheduler, restore, start) {
   const wait = restartWaitsMessage(chats.runningTasks().length, scheduler.runInFlight);
   if (wait) throw new Error(wait);
@@ -802,6 +802,7 @@ function installUpdateHandlers(scheduler) {
   handle('update-check', () => updates.checkNow());
   handle('update-channel', channel => updates.setChannel(channel));
   handle('update-restart', restore => restartFromWindow(scheduler, restore, () => updates.restart()));
+  handle('update-allow-tray-restart', request => hostCheck?.allowRestart(request));
   // The active release did not start (src/update/boot-guard.js): start it again, or close the notice.
   handle('update-retry', restore => restartFromWindow(scheduler, restore, () => updates.retryRelease()));
   handle('update-dismiss-fallback', () => updates.dismissFallbackNotice());
@@ -1313,6 +1314,7 @@ function installTrayHost(scheduler) {
     updateReady: () => Boolean(updates?.view().ready),
     scheduledWork: scheduledWorkExists,
     residentByChoice: () => STARTED_HIDDEN,
+    requestRestart: request => sendEvent({ type: 'tray-restart', request }),
     restart: () => {
       relaunchHidden = true;
       recordDiagnostic('desktop_tray', { outcome: 'idle_restart' });

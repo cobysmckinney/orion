@@ -1427,11 +1427,17 @@ try {
   // window loading again: the release itself is not started here.
   async function checkUpdateLineRestart(chatId) {
     const draft = 'Draft kept across the restart';
-    let restarts = 0;
+    let restarts = 0, handed;
     ipcMain.removeHandler('orion:update-restart');
-    ipcMain.handle('orion:update-restart', () => { restarts++; setTimeout(() => window.webContents.reload(), 50); });
+    ipcMain.handle('orion:update-restart', (_event, restore) => { handed = restore; restarts++; setTimeout(() => window.webContents.reload(), 50); });
     try {
       await fill('#input', draft);
+      await js(`(() => {
+        const clipboardData = new DataTransfer();
+        clipboardData.items.add(new File(['Sample'], 'restart.txt', { type: 'text/plain' }));
+        document.getElementById('input').dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+      })()`);
+      await until("document.querySelector('.attachment-chip .attachment-name')?.textContent === 'restart.txt'");
       assert.equal(await js("!!document.querySelector('#sidebar.collapsed')"), false, 'the sidebar shows before the panel opens');
       await js("document.getElementById('input').focus()");
       await js("document.getElementById('browser-toggle').click()");
@@ -1448,6 +1454,7 @@ try {
       await waitFor(() => restarts > 0);
       await until("!window.beforeRestart && !!document.getElementById('conversation')");
       assert.equal(restarts, 1, 'a second click cannot start another restart');
+      assert.deepEqual(handed, { chatId, text: draft, review: 'files' });
       await until(`document.querySelector('[data-chat-id].selected')?.dataset.chatId === ${JSON.stringify(chatId)}`);
       await until(`document.getElementById('input')?.value === ${JSON.stringify(draft)}`);
       await until("!!document.getElementById('browser-panel')");
@@ -1457,6 +1464,22 @@ try {
       // The sidebar made room for the panel before the restart: closing the
       // panel in the next window brings it back as well (#962).
       await until("!document.querySelector('#sidebar.collapsed')");
+      await until("!!document.getElementById('restart-review') && document.getElementById('send').disabled");
+      await key({ key: 'Enter' }, "document.getElementById('input')");
+      await js("document.getElementById('composer').requestSubmit()");
+      assert.equal(await js("document.getElementById('input').value"), draft, 'neither Enter nor submit can drop the missing file');
+      await fill('#input', '');
+      window.webContents.send('orion:event', { type: 'follow-up', chatId, status: 'queued', text: 'Check the dates' });
+      window.webContents.send('orion:event', { type: 'follow-up', chatId, status: 'cancelled' });
+      await until("document.querySelector('.failed-send-text')?.textContent === 'Check the dates'");
+      assert.ok(await js("!document.getElementById('input').value && !!document.getElementById('restart-review')"),
+        'a returned follow-up stays separate when the only draft content is a file awaiting review');
+      await fill('#input', draft);
+      await js("document.querySelector('#restart-review + button').click()");
+      await until("!document.getElementById('restart-review') && !document.getElementById('send').disabled");
+      await fill('#input', '');
+      await js("document.querySelector('.failed-send-text').closest('.failed-send').querySelector('.failed-send-actions button:nth-child(2)').click()");
+      await until("document.getElementById('input').value === 'Check the dates' && !document.querySelector('.failed-send-text')");
       await fill('#input', '');
     } finally {
       ipcMain.removeHandler('orion:update-restart');

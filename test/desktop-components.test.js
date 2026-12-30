@@ -310,6 +310,21 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
   assert.match(bot, /Review rules/);
 });
 
+test("a restart keeps the side or queue choice and holds both send buttons for file review (#1166)", () => {
+  const show = saved => markup(Composer, { chatId: waiting.chatId, commands: [], conversationId: "live", saved });
+  const side = show({ text: "Who?", mode: "side" });
+  assert.match(side, /aria-pressed="true">Ask a side question/);
+  assert.match(side, /id="update-task"[^>]*aria-label="Ask the side question"/);
+  for (const text of ["", "Review these notes"]) {
+    const queued = show({ text, mode: "queue", review: "files" });
+    assert.match(queued, /aria-pressed="true">Queue next task/);
+    assert.match(queued, /aria-describedby="restart-review"/);
+    assert.match(queued, /id="restart-review">Files couldn’t be restored/);
+    assert.match(queued, /type="button"[^>]*>Continue without files/);
+    for (const id of ["send", "update-task"]) assert.match(queued, new RegExp(`id="${id}"[^>]*disabled=""`));
+  }
+});
+
 test("All previews every recipient before sending and keeps the finished board compact", () => {
   const { profiles } = botRoster({ bots: Array.from({ length: 7 }, (_, index) => ({
     id: String(index).padStart(8, "0"), name: "Bot" + index,

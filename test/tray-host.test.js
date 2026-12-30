@@ -55,6 +55,7 @@ function hostFixture(overrides = {}) {
   const state = { hidden: true, chatsWorking: false, runInFlight: false, updateReady: true, scheduledWork: true, residentByChoice: false, ...overrides };
   const calls = [];
   const check = tray.createHostCheck({
+    requestRestart: overrides.requestRestart,
     hidden: () => state.hidden, chatsWorking: () => state.chatsWorking, runInFlight: () => state.runInFlight,
     updateReady: () => state.updateReady, scheduledWork: () => state.scheduledWork, residentByChoice: () => state.residentByChoice,
     restart: () => calls.push("restart"), quit: () => calls.push("quit"), now: () => time, settleMs: 120_000,
@@ -80,6 +81,32 @@ test("idle restart: never while the window is shown, a chat works or a run is in
   assert.equal(advance(60_000), null);
   assert.equal(advance(60_000), "restart");
   assert.equal(advance(60_000), null, "only once");
+  assert.deepEqual(calls, ["restart"]);
+});
+
+test("tray restart waits for a draft check and rechecks idleness for the current reply only", () => {
+  const requests = [];
+  const { state, calls, check, advance } = hostFixture({ requestRestart: id => requests.push(id) });
+  const ask = () => { advance(0); advance(120_000); return requests.at(-1); };
+  const first = ask();
+  assert.equal(requests.length, 1);
+  advance(60_000);
+  check.allowRestart(first);
+  check.reset();
+  check.allowRestart(requests.at(-1));
+  for (const [key, blocked] of [["hidden", false], ["updateReady", false], ["runInFlight", true], ["chatsWorking", true]]) {
+    const request = ask();
+    state[key] = blocked;
+    check.allowRestart(request);
+    state[key] = !blocked;
+    check.allowRestart(request);
+    assert.deepEqual(calls, [], key);
+  }
+  const current = ask();
+  assert.deepEqual(calls, [], "no reply from the renderer cannot discard a draft");
+  check.allowRestart(current);
+  check.allowRestart(current);
+  advance(120_000);
   assert.deepEqual(calls, ["restart"]);
 });
 

@@ -47,9 +47,14 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     }
   }, [store.list]);
 
-  // Deliver a draft after restart to the right chat.
-  const restoreUnsent = useCallback((chatId, text, attachments = []) => {
-    dispatch({ type: 'restore-unsent', chatId, text, attachments, nonce: Date.now() });
+  // Restart can bring back one composer's draft. A hidden update must
+  // leave every draft alone, including drafts in other chats.
+  const canRestart = useCallback(restoreId => storeRef.current.list.every(({ id }) => {
+    const draft = savedDraft(id);
+    return id === restoreId ? !draft?.failedCount : !hasUnsent(draft);
+  }), []);
+  const restoreUnsent = useCallback(({ chatId, text, mode, review }) => {
+    dispatch({ type: 'restore-unsent', chatId, text, mode, review, nonce: Date.now() });
   }, []);
   const rename = useCallback((chatId, title) => { api.chats.rename(chatId, title).catch(error => report(error, chatId)); }, []);
   // "<title>" is Done, with Undo (board M2): { chatId, title,
@@ -403,7 +408,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   }), []);
 
   return {
-    chatActions, restoreUnsent, doneNotice, undoDone, dismissDone, showDoneByOrion,
+    chatActions, canRestart, restoreUnsent, doneNotice, undoDone, dismissDone, showDoneByOrion,
     // The roster's preview can include text awaiting restoration. Only the
     // user's actual draft occupies the message box when a chat reopens.
     savedDraft, composerDraft: chatId => drafts.current.get(chatId), savedScroll: chatId => scrolls.current.get(chatId),

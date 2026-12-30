@@ -241,20 +241,26 @@ export function App() {
     const view = await api.chats.list();
     dispatch({ type: 'events', events: [{ type: 'chats:status', ...view }], now: Date.now() });
     dispatch({ type: 'select', chatId: activeChatId });
-    // A restart into an update (#736): the chat that was open, with the
-    // text that was in its message box, as main handed it over (#998).
+    // Restore the open chat and its unsent message after an update.
     const restore = restoreToApply(handed);
     if (restore && view.chats?.some(item => item?.id === restore.chatId)) {
       if (restore.chatId !== activeChatId) layout.select(restore.chatId);
-      if (restore.text) handlers.restoreUnsent(restore.chatId, restore.text);
+      if (restore.text || restore.review) handlers.restoreUnsent(restore);
     }
   }, []);
   // Keep only the committed draft, without an invitation or dictation preview.
   const prepareRestart = useCallback(() => {
     const chatId = storeRef.current.selectedChatId;
-    const text = handlers.savedDraft(chatId)?.text ?? '';
-    return saveRestartRestore({ chatId, text });
+    if (!handlers.canRestart(chatId)) throw new Error('Resolve unsent messages and drafts in other chats before restarting.');
+    return saveRestartRestore({ ...handlers.savedDraft(chatId), chatId });
   }, []);
+  useEffect(() => {
+    if (!launched) return;
+    return api.chats.onEvent(event => {
+      if (event?.type !== 'tray-restart' || !handlers.canRestart()) return;
+      api.updates.allowTrayRestart(event.request).catch(() => { /* the host checks again */ });
+    });
+  }, [launched, handlers.canRestart]);
   const [pendingUpdate, setPendingUpdate] = useState(null);
   const [updateActions] = useState(() => createUpdateActions(api, {
     current: () => storeRef.current.updateStatus, beforeRestart: prepareRestart, onPending: setPendingUpdate, onError: report,
