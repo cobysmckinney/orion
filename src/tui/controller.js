@@ -9,7 +9,6 @@
 // part below them (the line being streamed, running steps, the plan, a
 // prompt, the composer and the status bar) is redrawn in place.
 import { stripVTControlCharacters } from "node:util";
-import { recordDiagnostic } from "../diagnostics.js";
 import { terminalText, formatToolApproval, createColorizer } from "../ui-helpers.js";
 import { createMarkdownRenderer } from "../terminal-markdown.js";
 import { commandSuggestions, compactLine, describeTool } from "../repl-style.js";
@@ -19,7 +18,7 @@ import { isReplyRole } from "../ui-roles.js";
 import { appendTail } from "../desktop/step-progress.js";
 import {
   APPROVAL_ARM_DELAY_MS, TOO_SOON_TEXT, isWarningActivity, busyCommand, runViewCommand, runDetails, statusText,
-  toolFinishedOutput, showToolOutput, approvalText, optionAnswer, learnedText, continuationText, terminalLines, terminalPrompts, problemText,
+  toolFinishedOutput, showToolOutput, approvalText, optionAnswer, learnedText, continuationText, terminalLines, terminalPrompts, addMessageEntry,
 } from "../terminal-ui-shared.js";
 import * as editor from "./editor.js";
 
@@ -28,7 +27,6 @@ export { APPROVAL_ARM_DELAY_MS };
 // Committed items are handed to <Static> in batches: once a batch is this
 // long the next item starts a new one, so the array the view holds stays small.
 const BATCH_LIMIT = 300;
-const MAX_ENTRIES = 300;
 const MAX_STEPS = 60;
 const PICKER_ROWS = 6;
 const PICK_ROWS = 10;
@@ -641,10 +639,7 @@ export function createTuiController({ now = Date.now } = {}) {
     },
 
     message(role, text, options) {
-      const entry = { role: String(role), text: problemText(String(text), options) };
-      if (/ERROR/i.test(entry.role)) recordDiagnostic("ui_error", { error: entry.text });
-      entries.push(entry);
-      if (entries.length > MAX_ENTRIES) entries.shift();
+      const entry = addMessageEntry(entries, role, text, options);
       const name = roleName(entry.role);
       if (name === "YOU") {
         // Already echoed when it was submitted.
