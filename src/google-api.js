@@ -72,6 +72,24 @@ const googleField = (holder, field) => {
 };
 const signatureOf = (holder) => googleField(holder, "thought_signature");
 
+// The provider withheld a bad call. Give the model a fresh instruction, never
+// the rejected reply or finishMessage (which can contain arguments). Keep it
+// with the existing instructions, or on user-only routes, put it with the
+// last user message before any signed calls and their responses.
+export function googleToolCallCorrection(messages, mode) {
+  const format = mode === "native"
+    ? "send just one declared function call matching its schema."
+    : "write one gizmo: NAME({JSON}) line for a listed operation. Use plain text only. Do not call native functions.";
+  const content = "The provider rejected a malformed tool call. Nothing from that reply ran. " +
+    "For your next reply, use the results already in this conversation. Do not repeat completed steps. " +
+    "If a tool is still needed and allowed, " +
+    format + " Escape backslashes, quotes and newlines in JSON strings.";
+  const instruction = messages.find(message => message.role === "system" || message.role === "developer");
+  if (instruction) return [...messages, { role: instruction.role, content }];
+  const at = messages.findLastIndex(message => message.role === "user") + 1;
+  return messages.toSpliced(at, 0, { role: "user", content: "\n\n" + content });
+}
+
 // Some Foundry routes accept native declarations and return calls, then
 // reject the exchange on replay. For that retry only, label the completed
 // work as history. Keep the host IDs so parallel results stay attributable.
@@ -84,19 +102,6 @@ export function googleToolHistoryAsText(messages) {
     const records = message.tool_calls.map(call => `${call.id}: ${call.function.name}(${call.function.arguments})`);
     return { role: "assistant", content: [contentText(message.content), "Recorded prior tool requests:", ...records].filter(Boolean).join("\n") };
   });
-}
-
-// A rejected candidate supplies no usable call or result. Give only the
-// replacement request a correction, in the same role as Gizmo's instructions.
-// On user-only routes keep it before the trailing native tool exchanges.
-export function googleToolCallCorrection(messages) {
-  const note = "Gizmo received an invalid function call. Nothing in that reply ran. " +
-    "Continue from the recorded results without repeating completed actions. " +
-    "Send at most one call using a declared function and a JSON object matching its schema. If no call is needed, answer directly.";
-  const instruction = messages.find(message => message.role === "system" || message.role === "developer");
-  if (instruction) return [...messages, { role: instruction.role, content: note }];
-  const at = messages.findLastIndex(message => message.role === "user") + 1;
-  return messages.toSpliced(at, 0, { role: "user", content: "\n\n" + note });
 }
 
 // A function call's arguments as the object Gemini takes.
@@ -278,17 +283,19 @@ function responseChunk(response, state) {
   }
   const chunk = { choices: [] };
   const usage = googleUsage(response.usageMetadata);
-  if (usage) chunk.usage = usage;
+  if (usage) {
+    chunk.usage = usage;
+    state.usage = usage;
+  }
   const candidates = Array.isArray(response.candidates) ? response.candidates : [];
   const candidate = candidates.find((entry) => isRecord(entry) && (entry.index ?? 0) === 0);
   if (!candidate) return chunk;
-  // Even the parts themselves may be malformed. Never use them or echo
-  // finishMessage (which can contain arguments) from a rejected candidate.
+  // A rejection applies to the whole candidate, even if it includes a
+  // partial functionCall that would fail the part checks below.
   const reason = candidate.finishReason;
   if (BAD_CALL.has(reason)) {
-    const message = `The model sent a tool call the provider could not accept (${reason}). ` +
-      "No calls from that reply ran. Try again. If this repeats with native tools, switch to Text bridge (/tools bridge).";
-    throw Object.assign(new Error(message), { failureKind: reason.toLowerCase() });
+    throw Object.assign(new Error(`The model sent a tool call the provider could not accept (${reason}). No calls from that reply ran.`),
+      { failureKind: "tool_call_rejected", finishReason: reason, usage: state.usage });
   }
   const delta = {};
   const parts = Array.isArray(candidate.content?.parts) ? candidate.content.parts : [];
