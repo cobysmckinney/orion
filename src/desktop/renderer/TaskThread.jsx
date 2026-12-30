@@ -68,7 +68,7 @@ export function TaskThread({ bot, thread, onBack, onClose, onTask }) {
     <div className="bot-panel-actions spread" ref={head}>
       {thread.started
         ? <span className="source-title hstack"><Icon name={task?.event ? 'bell' : 'clock'} size={18} />{task?.event ? 'Event trigger' : 'Scheduled task'}</span>
-        : <button type="button" className="thread-back hstack" onClick={onBack}><Icon name="back" size={17} />Scheduled tasks</button>}
+        : <button type="button" className="thread-back hstack" onClick={onBack}><Icon name="back" size={17} />{task?.missionStarts ? 'Activity' : 'Scheduled tasks'}</button>}
       <div className="hstack">
         {!thread.started && task?.schedule && <IconButton icon="settings" label="Manage scheduled task" size={18}
           onClick={() => onTask(bot.id, 'tasks', task.id)} />}

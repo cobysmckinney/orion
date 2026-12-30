@@ -30,7 +30,8 @@ import { applyComputerChoice, checkComputerSettings, computerLocations } from ".
 import { processAlive } from "./process-owner.js";
 import { BOTS_DIR } from "./constants.js";
 import { readJobs, updateJobs, updateJobsAsync, addJob, addJobAsync, findJob, queueJobRun, queueJobRunAsync, parseSchedule, isOnDemand, isBotJob, isRunNow, nextRunAfter, resumeSlot, sameSchedule, convertJobToBot, convertJobToBotAsync, checkJobName, checkJobPrompt, checkJobApprovalMode } from "./schedule.js";
-import { isRunStart, listRunStems, readRun as readRunRecord, runStartedOf, runStem, summarizeRun } from "./run-records.js";
+import { automaticStamp, isRunStart, listRunStems, readRun as readRunRecord, runStartedOf, runStem, summarizeRun } from "./run-records.js";
+import { missionDeliveries } from "./automatic-work.js";
 import { removeScheduledJob, removeScheduledJobAsync } from "./scheduler.js";
 import { containsSecret, redactText } from "./learning/redact.js";
 import { forgetTeamBot } from "./learning/teamwork.js";
@@ -39,7 +40,7 @@ import { recordDiagnostic } from "./diagnostics.js";
 import { defineStore, writeWholeFile } from "./core/store.js";
 import { withStoreLock, withStoreLockAsync } from "./store-file.js";
 import { clipLine } from "./plain-text.js";
-import { reportExcerpt, REPORT_NOTICE, UNSAVED_REPORT_NOTICE, REPORT_PAGE_CHARS } from "./run-report-text.js";
+import { NOT_SHARED, reportExcerpt, REPORT_NOTICE, UNSAVED_REPORT_NOTICE, REPORT_PAGE_CHARS } from "./run-report-text.js";
 import { executionLine } from "./run-outcome.js";
 import { skippedApproval, skippedExplanation } from "./run-review-facts.js";
 import { isBotId } from "./bot-tasks.js";
@@ -692,7 +693,9 @@ function runFor(id, { stem, taskId, taskName }, written, { forReport, reportLimi
   return result;
 }
 
-export function recentRuns(id, limit = 10, jobs, reportLimit, history) {
+// delivery: the decision for each permission stamp (missionDeliveries). A
+// mission report the chat may not have is marked notInChat.
+export function recentRuns(id, limit = 10, jobs, reportLimit, history, delivery) {
   let owner;
   try {
     jobs ??= readJobs();
@@ -701,11 +704,24 @@ export function recentRuns(id, limit = 10, jobs, reportLimit, history) {
   } catch { /* runs without it */ }
   const names = runNames(id, jobs ?? [], history).slice(0, limit);
   const written = names.length && owner ? notebookVersionsByRun(owner) : {};
-  return names.map(name => runFor(id, name, written, { reportLimit, history })).filter(Boolean);
+  const kept = ({ stem, taskId }) => Boolean(delivery) && !taskId &&
+    delivery(history ? history.get(id)?.automatic?.get(stem) : automaticStamp(id, stem)) !== "owed";
+  return names.map(name => {
+    const run = runFor(id, name, written, { reportLimit, history });
+    return run && kept(name) ? { ...run, notInChat: true } : run;
+  }).filter(Boolean);
 }
 
-function recentRunLines(id) {
-  const runs = recentRuns(id, RECENT_RUNS_IN_PROMPT);
+// Recent runs for the model, in chat or in a run that reports there. It
+// must not repeat a report that its chat may not have, but it can say where
+// the user finds it.
+export function chatRuns(bot, limit, reportLimit, jobs) {
+  return recentRuns(bot.id, limit, jobs, reportLimit, undefined, missionDeliveries(bot))
+    .map(({ notInChat, ...run }) => notInChat ? { ...run, report: NOT_SHARED, truncated: false } : run);
+}
+
+function recentRunLines(task) {
+  const runs = chatRuns(task, RECENT_RUNS_IN_PROMPT);
   if (!runs.length) return "(none yet)";
   return runs.map((run) => {
     const when = run.started ? new Date(run.started).toLocaleString() : "unknown time";
@@ -739,33 +755,45 @@ function reportedThrough(id) {
 // The newest mission report for an older bot opening for the first time,
 // plus the reports of its new tasks. One scheduler runs one job at a time,
 // so the existing reported-through time covers the merged timeline.
-// mayPost: whether the chat may be given a run with this permission stamp.
+// delivery: the decision for each permission stamp (missionDeliveries).
 // Decide it here, before counting or limiting, so that the unread count is
 // always the number of reports the chat would be given.
-function unreportedNames(id, { jobs = readJobs(), history, options, mayPost = () => true } = {}) {
-  const through = reportedThrough(id);
+// through: the newest run already in the chat, from the marker or the chat.
+function unreportedNames(id, { jobs = readJobs(), history, options, delivery = () => "owed", through = reportedThrough(id) } = {}) {
   const names = runNames(checkId(id), jobs, history, options).filter(({ stem }) => runStartedOf(stem) !== null);
-  const allowed = ({ stem, taskId }) => Boolean(taskId) || mayPost(history ? history.get(id)?.automatic?.get(stem)
+  const stateOf = ({ stem, taskId }) => taskId ? "owed" : delivery(history ? history.get(id)?.automatic?.get(stem)
     : readRunSummary(id, stem, 0, options)?.automatic);
-  if (through) return names.filter(name => name.stem > runStem(through) && allowed(name));
-  const newestMission = names.find(name => !name.taskId && allowed(name));
-  return names.filter(name => name.taskId || name === newestMission);
+  if (through) {
+    const unread = names.filter(name => name.stem > runStem(through)).map(name => ({ name, state: stateOf(name) }));
+    // The marker covers every earlier run. Give nothing newer than a
+    // blocked report, or the chat could never be given that one.
+    const blocked = unread.findLastIndex(({ state }) => state === "blocked");
+    return unread.slice(blocked + 1).filter(({ state }) => state === "owed").map(({ name }) => name);
+  }
+  const newestMission = names.find(name => !name.taskId && stateOf(name) !== "withheld");
+  return names.filter(name => name.taskId || (name === newestMission && stateOf(name) === "owed"));
 }
 
-export function unreportedRunCount(id, jobs, history, mayPost) {
-  return unreportedNames(id, { jobs, history, options: DELIVERY_READ, mayPost }).length;
+export function unreportedRunCount(id, jobs, history, delivery) {
+  return unreportedNames(id, { jobs, history, options: DELIVERY_READ, delivery }).length;
 }
 
 // The reports the chat is owed: { runs, earlier }. runs: the newest ones,
 // oldest first, at most MAX_REPORTS_AT_ONCE; earlier: how many older ones are
 // left out (they stay in the bot's run history).
-export function unreportedRuns(id, jobs, mayPost) {
-  const names = unreportedNames(id, { jobs, options: DELIVERY_READ, mayPost });
-  if (!names.length) return { runs: [], earlier: 0 };
+// posted: the run the chat's saved conversation has last. It can be newer
+// than the marker. Start after it whatever the decision for it is now.
+// confirm: that run, while the marker has yet to reach it.
+export function unreportedRuns(id, jobs, { delivery, posted } = {}) {
+  const marker = reportedThrough(id);
+  const confirm = isRunStart(posted) && (!marker || posted > marker) ? posted : undefined;
+  const names = unreportedNames(id, { jobs, options: DELIVERY_READ, delivery, through: confirm ?? marker });
+  const saved = confirm && { confirm };
+  if (!names.length) return { runs: [], earlier: 0, ...saved };
   const written = notebookVersionsByRun(id);
   const runs = names.slice(0, MAX_REPORTS_AT_ONCE).reverse()
     .map(name => runFor(id, name, written, { forReport: true }));
-  return { runs, earlier: Math.max(0, names.length - MAX_REPORTS_AT_ONCE) };
+  return { runs, earlier: Math.max(0, names.length - MAX_REPORTS_AT_ONCE), ...saved };
 }
 
 // The chat was given the report of the run that started at `started`, and
@@ -970,7 +998,7 @@ export function botRunPrompt(bot, now = new Date(), task = bot, exchanges = pend
     // A task with its own checkpoints gets bounded context from the
     // scheduler. Replaying older reports here would defeat its reset.
     ...(scheduledTask && (task.continuity || task.history_generation) ? [] :
-      ["RECENT RUNS (newest first)", recentRunLines(task.id), ""]),
+      ["RECENT RUNS (newest first)", recentRunLines(task), ""]),
     ...pendingChatSection(exchanges, readOnly),
     "HOW TO WORK",
     "1. Use the notebook to skip rediscovery: where things are, steps that worked, what to skip, and where the last run left off.",
@@ -1012,8 +1040,8 @@ function botStateLine(bot, hasTasks) {
 }
 
 // The first page of the newest report, earlier ones as one line each.
-function chatRunLines(id) {
-  const runs = recentRuns(id, RECENT_RUNS_IN_PROMPT, undefined, REPORT_PAGE_CHARS);
+function chatRunLines(bot) {
+  const runs = chatRuns(bot, RECENT_RUNS_IN_PROMPT, REPORT_PAGE_CHARS);
   if (!runs.length) return "(no unattended runs yet)";
   return runs.map((run, index) => {
     const head = `- ${run.started ? localTime(run.started) : "unknown time"}${run.taskName ? ` · ${run.taskName}` : ""} · ${run.outcome}`;
@@ -1045,7 +1073,7 @@ export function botChatBrief(bot) {
     readNotebook(bot.id) || "(empty: nothing learned yet)",
     "",
     "RECENT UNATTENDED RUNS (newest first, with their reports)",
-    chatRunLines(bot.id),
+    chatRunLines(bot),
     "",
     "IN THIS CHAT",
     "- Scheduled reports stay with each task in Activity. When asked about a scheduled result, use read_scheduled_result to check and link the run. For a scheduled mission use your bot id.",

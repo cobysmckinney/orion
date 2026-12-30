@@ -7,8 +7,7 @@ import {
   readNotebook, notebookInfo, recentRuns, botTeachPrompt, unreportedRuns, unreportedRunCount, markRunsReportedAsync, runReportPost,
   MAX_NOTEBOOK_CHARS, MAX_MISSION_CHARS, isBotId,
 } from '../bots.js';
-import { mayDeliverMission } from '../automatic-work.js';
-import { machinePolicy } from '../machine-policy.js';
+import { missionDelivery, missionDeliveries } from '../automatic-work.js';
 import { intactJobs, jobWorkspaceMissing, readJobs } from '../schedule.js';
 import { taskSourceLimits } from './task-source-limits.js';
 import { grantOwner } from '../grant-owner.js';
@@ -148,18 +147,6 @@ function continuingBots(text, sender, previous) {
   return { ...boardFor(text, lead, roster, bots, members), previous };
 }
 
-// A report read after a restart has the same consent boundary as a live
-// post. Explicit background runs never carry an automatic stamp. Reports
-// for the chat and the unread count both decide here.
-function mayPostFor(bot) {
-  const policy = machinePolicy();
-  const decided = new Map([[undefined, true]]);
-  return key => {
-    if (!decided.has(key)) decided.set(key, mayDeliverMission(bot, key, policy));
-    return decided.get(key);
-  };
-}
-
 // What the chat manager (chats.js) needs for a bot's chat: the bot's name,
 // the conversation its chat last had, and the run reports the chat is owed.
 export const botChatDirectory = Object.freeze({
@@ -192,16 +179,18 @@ export const botChatDirectory = Object.freeze({
     catch { throw new Error('This bot’s folder is unavailable. Right-click the bot and choose Folder and browser profile.'); }
   },
   session: botChatSession,
-  canDeliverAutomatic(id, key) {
-    return validBotId(id) && mayDeliverMission(findBot(id), key, machinePolicy());
+  automaticDelivery(id, key) {
+    const bot = validBotId(id) && findBot(id);
+    return bot && !hasTaskThread(bot) ? missionDelivery(bot, key) : 'withheld';
   },
   // Only an on-demand mission can post in the conversation.
   // Never include named tasks, even when catching up after a restart.
-  reports(id) {
+  // posted: the newest run in the chat's saved conversation, if any.
+  reports(id, posted) {
     const bot = validBotId(id) && findBot(id);
     if (!bot || hasTaskThread(bot)) return { runs: [], earlier: 0 };
-    const { runs, earlier } = unreportedRuns(id, [bot], mayPostFor(bot));
-    return { earlier, runs: runs.map(run => ({ ...run, botName: bot.name })) };
+    const { runs, ...rest } = unreportedRuns(id, [bot], { posted, delivery: missionDeliveries(bot) });
+    return { ...rest, runs: runs.map(run => ({ ...run, botName: bot.name })) };
   },
   post: runReportPost,
   // The chat remembers delivery in memory and with its saved conversation.
@@ -230,16 +219,17 @@ function missionResults(bot, history) {
   // A report withheld from the chat has no unread mark. Its history in
   // Activity lists every retained run either way.
   const missionStarts = retainedStarts(history.get(bot.id).names);
-  try { return { missionStarts, newResults: unreportedRunCount(bot.id, [bot], history, mayPostFor(bot)) }; }
+  try { return { missionStarts, newResults: unreportedRunCount(bot.id, [bot], history, missionDeliveries(bot)) }; }
   catch { return { missionStarts, newResults: 0 }; }
 }
 
 // The same merged mission and task timeline for any view of one specialist.
 // A directory refresh supplies the already checked histories for all bots.
 export function recentBotReports(id, jobs = readJobs(), history) {
-  if (!validBotId(id) || !listBots(jobs).some(bot => bot.id === id)) return [];
+  const bot = validBotId(id) && listBots(jobs).find(item => item.id === id);
+  if (!bot) return [];
   history ??= reportHistory(jobs.filter(job => ownerOf(job) === id));
-  return recentRuns(id, RECENT_REPORTS, jobs, undefined, history);
+  return recentRuns(id, RECENT_REPORTS, jobs, undefined, history, missionDeliveries(bot));
 }
 
 function botView(bot, jobs, history, folders) {

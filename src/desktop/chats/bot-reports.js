@@ -18,6 +18,8 @@ import { needsReview } from "../../run-outcome.js";
 const RUN_REPORT_ROLE = "RUN REPORT";
 const MAX_UNRECORDED_RUNS = 3;
 const postId = (chat, run) => run.started ? `${chat.botId}:${run.started}` : null;
+// The run of this bot that the chat's saved conversation was given last.
+const postedStart = ({ botId, agent }) => agent.lastPostId?.startsWith(`${botId}:`) ? agent.lastPostId.slice(botId.length + 1) : undefined;
 
 export function createBotReports({ chats, bots, botChat, isWorking, isQuitting, activeChatId, now, persistList, emitStatus }) {
   // postMessage saved the conversation, but the open chat list may still
@@ -42,6 +44,12 @@ export function createBotReports({ chats, bots, botChat, isWorking, isQuitting, 
     catch { return false; }
   }
 
+  function unrecordedState(chat, run) {
+    if (run.automatic === undefined) return "owed";
+    try { return bots.automaticDelivery?.(chat.botId, run.automatic) ?? "withheld"; }
+    catch { return "blocked"; }
+  }
+
   function rememberReport(chat, started) {
     if (chat.reportedRuns.has(started)) return;
     chat.reportedRuns.add(started);
@@ -56,24 +64,20 @@ export function createBotReports({ chats, bots, botChat, isWorking, isQuitting, 
   function deliverRunReports(chat) {
     if (!idleBotChat(chat) || typeof bots?.post !== "function") return 0;
     let owed = null;
-    try { owed = bots.reports?.(chat.botId) ?? null; } catch { /* the next call tries again */ }
     // The list and the reported-through marker can both lag the saved
-    // conversation. The runs are oldest first. A matching post in this
-    // conversation covers that run and all earlier ones, even across a
-    // close or background handoff. Retry confirmation without posting again.
-    const waiting = owed?.runs ?? [];
-    const saved = chat.agent.lastPostId;
-    const through = saved ? waiting.findLastIndex(run => postId(chat, run) === saved) : -1;
-    for (let i = 0; i <= through; i++) rememberReport(chat, waiting[i].started);
-    const recorded = waiting.filter((run) => !chat.reportedRuns.has(run.started));
+    // conversation. Runs are posted oldest first, so its last post covers
+    // that run and all earlier ones, even across a close or background
+    // handoff. Find the place before anything is withheld: permission for
+    // that post may be gone by now. Confirm it without posting again.
+    try { owed = bots.reports?.(chat.botId, postedStart(chat)) ?? null; } catch { /* the next call tries again */ }
+    if (owed?.confirm) rememberReport(chat, owed.confirm);
+    const recorded = (owed?.runs ?? []).filter((run) => !chat.reportedRuns.has(run.started));
     // A save failure can leave an automatic result in memory until a
-    // busy chat goes idle. Apply the same check as for a stored report.
-    chat.unrecordedRuns = chat.unrecordedRuns.filter(run => {
-      if (run.automatic === undefined) return true;
-      try { return bots.canDeliverAutomatic?.(chat.botId, run.automatic); }
-      catch { return false; }
-    });
-    const runs = [...recorded, ...chat.unrecordedRuns];
+    // busy chat goes idle. Apply the same decision as for a stored report,
+    // and keep one that cannot be checked yet: it has no other copy.
+    const unrecorded = chat.unrecordedRuns.map(run => ({ run, state: unrecordedState(chat, run) }));
+    chat.unrecordedRuns = unrecorded.filter(({ state }) => state !== "withheld").map(({ run }) => run);
+    const runs = [...recorded, ...unrecorded.filter(({ state }) => state === "owed").map(({ run }) => run)];
     if (!runs.length) {
       if (pending.has(chat) && persistList(chat)) confirmReports(chat);
       return 0;
@@ -88,7 +92,7 @@ export function createBotReports({ chats, bots, botChat, isWorking, isQuitting, 
       if (!postRunReport(chat, run)) break;
       placed++;
       attention ||= needsReview(run);
-      if (!run.started) { chat.unrecordedRuns.shift(); continue; }
+      if (!run.started) { chat.unrecordedRuns = chat.unrecordedRuns.filter(item => item !== run); continue; }
       // Remembered here as well: a failed write must not repeat the report.
       rememberReport(chat, run.started);
     }

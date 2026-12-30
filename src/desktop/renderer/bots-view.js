@@ -337,10 +337,11 @@ export function botChatStarters(bot) {
 }
 
 // The chat intro can show an explicit on-demand mission. Scheduled
-// reports live only in the corresponding task's history.
+// reports live only in the corresponding task's history. A report the
+// chat may not have (notInChat) stays out of its intro as well.
 export function latestReport(bot) {
   if (bot?.schedule || bot?.runStarts) return null;
-  return (Array.isArray(bot?.recentRuns) ? bot.recentRuns : []).find(run => run && !run.taskId && typeof run.report === 'string' && run.report.trim()) ?? null;
+  return (Array.isArray(bot?.recentRuns) ? bot.recentRuns : []).find(run => run && !run.taskId && !run.notInChat && typeof run.report === 'string' && run.report.trim()) ?? null;
 }
 
 // Total unread across this bot's tasks and any pending on-demand mission.
