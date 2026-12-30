@@ -67,11 +67,26 @@ export function readSources(tool, result, downloads = null) {
   return [...new Set([...forms, ...urls])];
 }
 
-function cited(ref, observed) {
-  if (typeof ref !== "string" || !ref || ref.length > 4096) return false;
-  if (observed.has(ref)) return true;
-  if (/^https?:\/\//i.test(ref)) return false;
-  try { return observed.has(resolveAbsPath(ref)); } catch { return false; }
+// The page an address names: "https://a.example" is "https://a.example/",
+// and "#fees" is a place on a page. "#/fees" can be a page of its own.
+function pageOf(ref) {
+  try {
+    const url = new URL(ref);
+    if (!/^#[/!]/.test(url.hash)) url.hash = "";
+    return url.href;
+  } catch { return null; }
+}
+
+// The source this subagent read that ref names, or null. Another spelling of
+// a page's address counts as the address that was read, never as a second source.
+function sourceRead(ref, observed) {
+  if (typeof ref !== "string" || !ref || ref.length > 4096) return null;
+  if (observed.has(ref)) return ref;
+  if (/^https?:\/\//i.test(ref)) {
+    const page = pageOf(ref);
+    return page && ([...observed].find(source => /^https?:\/\//i.test(source) && pageOf(source) === page) ?? null);
+  }
+  try { return observed.has(resolveAbsPath(ref)) ? ref : null; } catch { return null; }
 }
 
 const clean = value => String(value ?? "").trim();
@@ -88,8 +103,9 @@ function checkFindings(findings, { observed, requireSources, gaps, field, entrie
     if (!fullKey || !value) { gaps.push("A finding without a key or value was omitted."); continue; }
     const key = field(fullKey, 120);
     const claimed = entries(item.refs, MAX_REFS);
-    const refs = claimed.filter((ref) => cited(ref, observed));
-    if (refs.length < claimed.length) gaps.push(`Finding "${key}": a cited source was not read by this subagent and was removed.`);
+    const read = claimed.map((ref) => sourceRead(ref, observed)).filter(Boolean);
+    const refs = [...new Set(read)];
+    if (read.length < claimed.length) gaps.push(`Finding "${key}": a cited source was not read by this subagent and was removed.`);
     if (!refs.length && requireSources) {
       gaps.push(`Finding "${key}" omitted: no source this subagent read supports it.`);
       continue;
