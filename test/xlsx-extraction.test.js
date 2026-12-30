@@ -42,6 +42,62 @@ test('XLSX preserves sheet identities, rows, columns and cell values across page
   assert.match(TOOL_REGISTRY.read_document_excerpt({ handle: first.handle }).error, /Source changed/);
 });
 
+test('XLSX infers missing coordinates like preview, counting empty cells and restarting each row and sheet', () => {
+  const inferred = xlsxZip([
+    '<row r="3"><c r="C3"/><c><v>7</v></c></row><row><c><v>8</v></c></row>',
+    '<row><c/><c t="inlineStr"><is><t>Label</t></is></c></row><row/>' +
+    '<row><c r="Z3"/><c t="b"><v>0</v></c></row>',
+  ]);
+  const explicit = xlsxZip([
+    '<row r="3"><c r="C3"/><c r="D3"><v>7</v></c></row><row r="4"><c r="A4"><v>8</v></c></row>',
+    '<row r="1"><c r="A1"/><c r="B1" t="inlineStr"><is><t>Label</t></is></c></row><row r="2"/>' +
+    '<row r="3"><c r="Z3"/><c r="AA3" t="b"><v>0</v></c></row>',
+  ]);
+  assert.deepEqual(parseWorkbook(inferred), parseWorkbook(explicit));
+  const expected = TOOL_REGISTRY.extract_document({ path: source('explicit.xlsx', explicit) });
+  const result = TOOL_REGISTRY.extract_document({ path: source('implicit.xlsx', inferred) });
+  assert.equal(result.complete, true, result.error);
+  assert.deepEqual(result.items, expected.items);
+  assert.deepEqual(result.warnings, expected.warnings);
+  assert.deepEqual(result.items, [
+    { sheet: 'First', row: 3, cells: { D: '7' } }, { sheet: 'First', row: 4, cells: { A: '8' } },
+    { sheet: 'Second', row: 1, cells: { B: 'Label' } }, { sheet: 'Second', row: 3, cells: { AA: false } },
+  ]);
+});
+
+test('inferred XLSX addresses identify shared formulas and reach the last valid cell', () => {
+  const bytes = xlsxZip([
+    '<row><c/><c><f t="shared" ref="B1:B2" si="0">A1*2</f></c></row>' +
+    '<row><c/><c><f t="shared" si="0"/><v>6</v></c></row>' +
+    '<row r="1048575"/><row><c r="XFC1048576"/><c><v>9</v></c></row>',
+  ]);
+  const result = TOOL_REGISTRY.extract_document({ path: source('inferred-formulas.xlsx', bytes) });
+  assert.equal(result.complete, true, result.error);
+  assert.deepEqual(result.items, [
+    { sheet: 'First', row: 1, cells: { B: { formula: 'A1*2', cached_value: null } } },
+    { sheet: 'First', row: 2, cells: { B: { formula: '(shared formula of B1: A1*2)', cached_value: '6' } } },
+    { sheet: 'First', row: 1048576, cells: { XFD: '9' } },
+  ]);
+});
+
+test('XLSX refuses malformed explicit coordinates, duplicates and overflow after inference', () => {
+  const cases = [
+    '<row r=""><c><v>1</v></c></row>', '<row r="bad"><c><v>1</v></c></row>',
+    '<row><c r=""><v>1</v></c></row>', '<row><c r="A"><v>1</v></c></row>',
+    '<row><c r="B2"><v>1</v></c></row>', '<row/><row r="1"><c><v>1</v></c></row>',
+    '<row r="3"><c r="C3"/><c><v>7</v></c><c r="D3"><v>8</v></c></row>',
+    '<row><c/><c r="A1"><v>1</v></c></row>',
+    '<row r="1"><c r="A1"><v>4</v></c></row><ext:row xmlns:ext="urn:test"><c><v>7</v></c></ext:row>',
+    '<row r="1048576"/><row><c><v>1</v></c></row>',
+    '<row><c r="XFD1"/><c><v>1</v></c></row>',
+  ];
+  for (const [index, body] of cases.entries()) {
+    const result = TOOL_REGISTRY.extract_document({ path: source(`bad-address-${index}.xlsx`, xlsxZip([body])) });
+    assert.equal(result.error, 'Malformed or unsafe XLSX package.', body);
+    assert.equal(result.handle, undefined);
+  }
+});
+
 test('XLSX empty sheets and shared strings have explicit provenance', () => {
   const bytes = xlsxZip(['', '<row r="2"><c r="C2" t="s"><v>0</v></c></row>'], {
     'xl/sharedStrings.xml': `<sst xmlns="${XML}"><si><r><t>A</t></r><r><t>B</t></r></si></sst>`,

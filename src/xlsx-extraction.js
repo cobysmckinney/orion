@@ -2,7 +2,7 @@
 // package (ZIP, XML, relationships, content types) is read by src/ooxml-package.js.
 import { zipParts, parseXml, readRelationships, relationshipId, readContentTypes, unreadParts, createWarnings, ExtractionLimit, grouped, firstFive,
   PACKAGE_RELATIONSHIPS_NS, RELATIONSHIPS_NS as R, MAX_ITEMS, MAX_ITEM_CHARS } from './ooxml-package.js';
-import { columnNumber, MAX_COLUMNS } from './cell-reference.js';
+import { columnLetters, columnNumber, MAX_COLUMNS } from './cell-reference.js';
 import { decodeCellText } from './spreadsheet-text.js';
 const S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const M = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml';
@@ -46,7 +46,9 @@ class CellLimit { constructor(range) { this.range = range; } }
 function xmlRead(xml, open, text, close, check) {
   const stack = [];
   parseXml(xml, {
-    open(tag) { const parent = stack.at(-1) ?? ''; stack.push(tag.local); open?.(tag, parent, stack.length); },
+    // A different namespace's <row> must not let a cell inherit the last
+    // worksheet row's position. Match parents and closing tags as on open.
+    open(tag) { const parent = stack.at(-1) ?? ''; stack.push(local(tag, S)); open?.(tag, parent, stack.length); },
     text(value) { text?.(value, stack.at(-1), stack.length); },
     close(tag) { close?.(tag, stack.at(-1), stack.length); stack.pop(); },
   }, check, 'XLSX');
@@ -81,7 +83,7 @@ function sharedStrings(xml, check) {
 function parseSheet(xml, sheet, index, shared, items, warnings, check) {
   const { name } = sheet;
   let root = false, inData = false, row = 0, cell = null, capture = '', captureText = false, count = 0, range = null;
-  let rowHidden = false;
+  let rowHidden = false, nextColumn = 1;
   const hiddenColumns = new Uint8Array(MAX_COLUMNS + 1);
   // Addresses of the current row. A cell's row must be the current row and
   // rows only increase, so a duplicate can only be in the same row.
@@ -100,17 +102,23 @@ function parseSheet(xml, sheet, index, shared, items, warnings, check) {
       if (Number.isInteger(first) && Number.isInteger(last) && first <= last) hiddenColumns.fill(1, first, last + 1);
     }
     if (n === 'sheetData') { if (inData || parent !== 'worksheet') fail(); inData = true; }
-    if (n === 'row') { if (!inData || parent !== 'sheetData') fail();
-      const r = Number(attr(tag, 'r'));
-      if (!Number.isInteger(r) || r <= row || r > 1_048_576) fail(); row = r; seen.clear();
+    if (n === 'row') {
+      if (!inData || parent !== 'sheetData') fail();
+      const r = Number(attr(tag, 'r') ?? row + 1);
+      if (!Number.isInteger(r) || r <= row || r > 1_048_576) fail();
+      row = r; nextColumn = 1; seen.clear();
       rowHidden = hidden(tag);
     }
     if (n === 'c') {
       if (!inData || parent !== 'row' || cell) fail();
-      const address = attr(tag, 'r'), match = /^([A-Z]{1,3})([1-9][0-9]*)$/.exec(address ?? '');
+      const address = attr(tag, 'r') ?? `${columnLetters(nextColumn)}${row}`;
+      const match = /^([A-Z]{1,3})([1-9][0-9]*)$/.exec(address);
       if (!match || Number(match[2]) !== row || seen.has(address)) fail();
       const column = columnNumber(match[1]);
-      if (column > MAX_COLUMNS) fail(); seen.add(address);
+      if (column > MAX_COLUMNS) fail();
+      // As in preview, even an empty cell advances the next position.
+      seen.add(address);
+      nextColumn = column + 1;
       cell = { sheet: name, sheet_index: index, address, row, column: match[1], type: attr(tag, 't') ?? 'n', value: null, formula: null, hasValue: false };
       if (hiddenColumns[column]) cell.column_hidden = true;
     }
