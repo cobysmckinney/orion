@@ -75,6 +75,7 @@ export function installSettings(ctx) {
       .map(tool => tool.readOnlyView ? tool.readOnlyView(tool) : tool) : definitions;
     ctx.combinedToolRegistry = { ...TOOL_REGISTRY, ...bindFeatureHandlers(ctx.featureStates, ctx.agentId, { ui, ...featureAccess(),
       callModel: (prompt, signal, options) => sideRequest(prompt, signal, options, ctx),
+      model: () => ({ model: currentModel(), providerId: ctx.selection?.providerId ?? null }),
       taskId: () => ctx.activeTaskEvidence?.taskId ?? null, prompt: (show, options) => ctx.promptSerially(show, options),
       // A call waiting on the user outside a prompt (a browser hand-off)
       // drops a Done signal given before it, as a prompt does.

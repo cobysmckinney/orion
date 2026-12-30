@@ -122,6 +122,19 @@ export function findSettings(query) {
   return results.sort((a, b) => rank(a) - rank(b)).map(result => result.item);
 }
 
+// The words of a question that name something to find.
+export const settingWords = query => wordsOf(query).filter(word => !filler.test(word));
+
+// Where a row is: [tab, anchor, label, aliases] for its anchor above, or null.
+export const settingsDestination = anchor => destinations.find(([, id]) => anchor && id === anchor) ?? null;
+
+// The id of the tab a registry entry's changedIn names ("Settings, Behavior
+// (Concurrent tasks)"), or null for a place that is not a tab.
+export function changedInTab(changedIn) {
+  const label = /^Settings, ([^(;]+?)\s*(?:\(|;|$)/.exec(changedIn ?? '')?.[1];
+  return SETTINGS_TABS.find(entry => entry[1] === label)?.[0] ?? null;
+}
+
 // The tab arrow keys, Home and End move to from `tab` along the rail (both
 // groups, in order, wrapping), or null for a key the rail does not use.
 export function tabAfterKey(tab, key) {

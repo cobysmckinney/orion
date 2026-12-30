@@ -31,4 +31,8 @@
 // who use it. A Lab is not an approval rule either: its tools still ask.
 //
 // Plain data with no imports. The renderer reads it too.
-export const LABS = Object.freeze([]);
+export const LABS = Object.freeze([
+  { id: "self-knowledge", name: "Ask Gizmo about itself",
+    description: "Lets Gizmo read its own settings, status and manual, and open the right Settings page for you.",
+    issue: 1540, since: "27.3", review: "2027-03-31" },
+]);

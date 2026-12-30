@@ -1,5 +1,5 @@
 // Labs (#1537): the list's own rules, the saved choices, and that a feature
-// whose Lab is off leaves nothing behind. The real list may be empty, so the
+// whose Lab is off leaves nothing behind. The real list changes, so the
 // integration tests load the app with a fixture list and a fixture feature in
 // the place of the feedback feature.
 import test, { after } from "node:test";
@@ -76,9 +76,13 @@ const replacements = [
   // One bundled skill belongs to the Lab.
   ["/src/built-in-skills.js", (source) => source.replace("Show me what’s missing.\"]", "Show me what’s missing.\", \"trial\"]")],
 ];
+// The features of real Labs are not in the fixture list, so they stay out.
+const REAL_LAB_FEATURE = /\/src\/features\/([a-z0-9-]+)\.js$/;
+const ofRealLab = (url) => /^  lab: "/m.test(readFileSync(new URL(url), "utf8")) &&
+  [url, () => `export default { name: "${REAL_LAB_FEATURE.exec(url)[1]}", definitions: [], handlers: {} };`];
 const hooks = registerHooks({ load(url, context, next) {
   // The query keeps the real modules above apart from the fixture's.
-  const found = replacements.find(([path]) => url.split("?")[0].endsWith(path));
+  const found = replacements.find(([path]) => url.split("?")[0].endsWith(path)) ?? (REAL_LAB_FEATURE.test(url) && ofRealLab(url));
   if (!found) return next(url, context);
   return { format: "module", shortCircuit: true, source: found[1](readFileSync(new URL(url.split("?")[0]), "utf8")) };
 }, resolve(specifier, context, next) {
