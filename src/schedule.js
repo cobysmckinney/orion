@@ -22,7 +22,7 @@ export { isBotJob } from "./bot-tasks.js";
 import { oneLine } from "./plain-text.js";
 import { JOB_APPROVAL_MODES, UNATTENDED_MODE_NOTES, modeName } from "./approval-wording.js";
 import { toolDefinition, param } from "./features/tool-definition.js";
-import { MAX_PROMPT_CHARS, MAX_NAME_CHARS, parseSchedule, nextRunAfter, sameSchedule, scheduleSlot,
+import { MAX_PROMPT_CHARS, MAX_NAME_CHARS, ONE_TIME, parseSchedule, nextRunAfter, sameSchedule, scheduleSlot,
   cronWallTime, localScheduleSlot } from "./schedule-spec.js";
 export { parseSchedule, nextRunAfter, sameSchedule };
 
@@ -187,6 +187,39 @@ const identifiedJob = (job) => job && typeof job.id === "string";
 // Importing it over an intact schedule would silently lose the rest.
 export function checkScheduleImport(text) {
   if (!parseScheduleFile(text).jobs.every(identifiedJob)) throw new Error("Incomplete scheduled tasks file.");
+}
+
+// Only process registrations belong to the source computer. Keep a running
+// claim (including a watch's check marker) so ordinary scheduler recovery
+// can find an already saved report or record an interruption, never replay it.
+// Work on the transfer's raw JSON to preserve fields from other versions.
+export function detachScheduleProcesses(data) {
+  let changed = false;
+  function detach(job) {
+    if (!job || typeof job !== "object") return;
+    for (const field of ["child_pid", "child_started", "child_identity"]) {
+      if (!Object.hasOwn(job, field)) continue;
+      delete job[field];
+      changed = true;
+    }
+    // A stale one-off slot must not become due again after recovery.
+    // Run now can leave a separate, later appointment intact.
+    if (job.last_status === "running" && typeof job.next_run_at === "string" && typeof job.schedule === "string" &&
+        ONE_TIME.test(job.schedule.trim().replace(/\s+/g, " ")) &&
+        !(typeof job.last_run_at === "string" && Date.parse(job.next_run_at) > Date.parse(job.last_run_at))) {
+      job.next_run_at = null;
+      if (!isBotJob(job)) Object.assign(job, { enabled: false, disabled_reason: "completed" });
+      changed = true;
+    }
+  }
+  if (Array.isArray(data?.jobs)) for (const job of data.jobs) {
+    detach(job);
+    if (isBotJob(job) && Array.isArray(job.bot_tasks)) job.bot_tasks.forEach(detach);
+  }
+  for (const list of ["briefFollowUps", ...WATCH_LISTS.map(kind => kind + "Watches")]) {
+    if (Array.isArray(data?.[list])) data[list].forEach(detach);
+  }
+  return changed;
 }
 
 const scheduleStores = new Map();
