@@ -557,6 +557,14 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     return removed;
   }
 
+  // Keep the page's title separate from a requested rename. Use its full
+  // address, including while the tab is unloaded or still restoring (#995).
+  function bookmarkPage(tab) {
+    const kept = tab.unloaded ?? tab.reloading;
+    return kept ? { url: kept.url, pageTitle: kept.title }
+      : { url: tab.view.webContents.getURL(), pageTitle: tab.view.webContents.getTitle() };
+  }
+
   // The browser tool's bookmark operations. They are the user's list, the
   // same for a chat and a run; a tab is still only the caller's own.
   async function bookmarkOperation(operation, args, scope) {
@@ -573,14 +581,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       if (!removed) throw new PageRefusal(`There is no bookmark ${args.bookmark_id}. Use operation bookmarks to list them.`);
       return { ok: true, removed: agentBookmark(removed) };
     }
-    // The page's whole address: a result's is shortened for the model. An
-    // unloaded tab is not loaded for it, and one loading again has a blank
-    // page until its reload lands: both bookmark the address they kept (#995).
-    const tab = args.tab === undefined ? null : agentTab(args.tab, scope, { wake: false });
-    const kept = tab?.unloaded ?? tab?.reloading;
-    const page = kept ? { url: kept.url, title: kept.title }
-      : tab ? { url: tab.view.webContents.getURL(), title: tab.view.webContents.getTitle() } : { url: args.url };
-    const saved = await unchanged(() => saveBookmark({ url: page.url, title: args.title ?? page.title, note: args.note }, "agent"));
+    const page = args.tab === undefined ? { url: args.url } : bookmarkPage(agentTab(args.tab, scope, { wake: false }));
+    const saved = await unchanged(() => saveBookmark({ ...page, title: args.title, note: args.note }, "agent"));
     if (!saved) throw new PageRefusal(args.tab === undefined ? "That address cannot be bookmarked." : "This tab has no web page to bookmark.");
     return { ok: true, bookmark: agentBookmark(saved.bookmark), ...(saved.updated ? { already_saved: true } : {}),
       note: "The user sees it under Bookmarks in the Browser panel." };
@@ -1185,8 +1187,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     bookmarks: () => bookmarks.list().map(bookmarkView),
     // Saves the page a tab shows. Resolves the bookmark.
     async addBookmark(id) {
-      const contents = userTab(id).view.webContents;
-      const saved = await saveBookmark({ url: contents.getURL(), title: contents.getTitle() }, "user");
+      const saved = await saveBookmark(bookmarkPage(userTab(id, { wake: false })), "user");
       if (!saved) throw new Error("This page cannot be bookmarked.");
       return bookmarkView(saved.bookmark);
     },
