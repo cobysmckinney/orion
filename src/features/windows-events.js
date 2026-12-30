@@ -7,7 +7,7 @@ import { toolDefinition, param } from "./tool-definition.js";
 
 const definitions = [
   toolDefinition("event_log_query",
-    "Query a Windows event log with server-side filtering and get a grouped summary: per group count, level, first/last time, provider, id and a representative message with variable parts collapsed, plus totals. The full matching events are saved as JSON lines at full_output_path (read with read_file/search_files). Groups include memory_scope and known_fixes from memory. The Security log needs Gizmo running as administrator.",
+    "Query a Windows event log with server-side filtering and get a grouped summary: per group count, level, first/last time, provider, id and a representative message with variable parts collapsed, plus totals. Matching events are saved as JSON Lines at full_output_path. truncated means the fetch hit max_events. full_output_truncated means the file omits matches. Groups include memory_scope and known_fixes from memory. The Security log needs Gizmo running as administrator.",
     {
       log: param.string("Log name: System, Application, Security, Setup, or e.g. Microsoft-Windows-TaskScheduler/Operational (see event_log_list)."),
       levels: { type: "array", items: { type: "string", enum: ["critical", "error", "warning", "information"] }, description: "Levels to include. Default: all." },

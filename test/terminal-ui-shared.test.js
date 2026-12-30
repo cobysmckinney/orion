@@ -104,7 +104,9 @@ test("a finished tool reports its failure, a subagent's report and its warnings"
   assert.equal(failed.failed, true);
   assert.match(failed.error, /boom$/);
   for (const [receipt, reason] of [[{ ok: false }, /failed/], [{ outcome_unknown: true }, /outcome unknown/],
-    [{ not_executed: true }, /not executed/], [{ action: "agent_report", status: "stopped" }, /stopped/]]) {
+    [{ not_executed: true }, /not executed/], [{ action: "agent_report", status: "stopped" }, /stopped/],
+    [{ exit_code: 0, outcome_unknown: true }, /Exit 0 · outcome unknown/],
+    [{ action: "agent_report", status: "stopped", full_output_path: "/fixture/report.txt" }, /stopped/]]) {
     const display = toolFinishedOutput({ name: "fixture", args: {} }, receipt);
     assert.equal(display.failed, true);
     assert.match(display.error, reason);

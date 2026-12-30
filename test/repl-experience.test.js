@@ -10,6 +10,7 @@ import { buildSkillsPromptContext } from "../src/extensions.js";
 import { MAX_SKILLS_CHARS } from "../src/constants.js";
 import { createMarkdownRenderer } from "../src/terminal-markdown.js";
 import { createColorizer } from "../src/ui-helpers.js";
+import { commandFailures } from "./helpers/command-failures.js";
 
 // The simulated interactive terminal supports cursor keys and line editing.
 process.env.TERM = "xterm-256color";
@@ -25,6 +26,22 @@ function terminal(tty = false, columns = 80, rows) {
   const ui = createReplUI({ stdin, stdout });
   return { ui, stdin, stdout, raw: () => output, text: () => stripVTControlCharacters(output) };
 }
+
+test("the plain Gizmo splash keeps the resumed folder across partial updates", () => {
+  const t = terminal(false, Math.max(80, process.cwd().length * 2 + 8));
+  try {
+    t.ui.setMeta({ directory: "/fixture/resumed  folder", toolMode: "native" });
+    t.ui.setMeta({ skillCount: 7 });
+    t.ui.showSplash();
+    const splash = t.text();
+    assert.match(splash, /^  G I Z M O$/m);
+    assert.match(splash, /native tools\n  \/fixture\/resumed  folder\n/);
+    assert.match(splash, /\/skills 7 workflows/);
+    t.ui.setMeta({ directory: null });
+    t.ui.reset();
+    assert.ok(t.text().slice(splash.length).includes("  " + process.cwd() + "\n"));
+  } finally { t.ui.close(); }
+});
 
 test("quiet mode retains diagnostic detail without routine tool or reasoning headers", () => {
   const t = terminal();
@@ -62,6 +79,85 @@ test("tool errors and driver warnings are visible with quiet activity", () => {
     t.ui.toolFinished({ name: "computer", args: { action: "observe" } }, { ok: true, warnings: ["Desktop fallback"] });
     assert.match(t.text(), /Control not found/);
     assert.match(t.text(), /Desktop fallback/);
+  } finally { t.ui.close(); }
+});
+
+for (const { name, tool, result, expected } of commandFailures) {
+  test(`the plain terminal keeps one explanation for ${name}`, () => {
+    const t = terminal();
+    try {
+      t.ui.beginRun();
+      t.ui.toolStarted(tool);
+      t.ui.toolFinished(tool, result);
+      t.ui.endRun();
+      for (const text of expected) assert.ok(t.text().includes(text), text);
+      assert.match(t.text(), /1 action · 1 tool error\b/);
+      assert.equal(t.text().match(/ERROR/g)?.length, 1);
+      assert.ok(t.text().length < 4_300);
+    } finally { t.ui.close(); }
+  });
+}
+
+for (const tty of [false, true]) {
+  test(`a resumed task's first answer belongs only to its question (${tty ? "keyboard" : "pipe"})`, async () => {
+    const t = terminal(tty);
+    try {
+      const received = [];
+      const idle = t.ui.readLine().then(line => received.push(line));
+      t.ui.setState("Working", true);
+      const answer = t.ui.askUser({ question: "Which file?", options: ["one", "two"] });
+      t.stdin.write("2\n");
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(received, []);
+      assert.equal(await answer, "two");
+      t.ui.setState("Continuing", true);
+      t.stdin.write("next task\nlater task\n");
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(received, []);
+      assert.equal(t.ui.pendingInput(), 2);
+      t.ui.setState("Ready");
+      await idle;
+      assert.deepEqual(received, ["next task"]);
+      assert.equal(await t.ui.readLine(), "later task");
+      assert.equal(t.ui.pendingInput(), 0);
+    } finally { t.ui.close(); }
+  });
+}
+
+test("a draft at automatic resume stays queued through the question and cancellation", async () => {
+  const t = terminal(true);
+  try {
+    const idle = t.ui.readLine();
+    t.stdin.write("finish");
+    t.ui.setState("Working", true);
+    const answer = t.ui.askUser({ question: "Which file?" });
+    t.stdin.write(" this later\r");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(t.ui.pendingInput(), 1);
+    t.stdin.write("notes.txt\r");
+    assert.equal(await answer, "notes.txt");
+    const next = t.ui.askUser({ question: "Which folder?" });
+    t.ui.cancelModal();
+    assert.equal(await next, null);
+    assert.equal(t.ui.pendingInput(), 1);
+    t.ui.setState("Ready");
+    assert.equal(await idle, "finish this later");
+    assert.equal(t.ui.pendingInput(), 0);
+  } finally { t.ui.close(); }
+});
+
+test("a resumed task returns the keyboard to the idle reader even with no queued line", async () => {
+  const t = terminal(true);
+  try {
+    const idle = t.ui.readLine();
+    t.ui.setState("Working", true);
+    const answer = t.ui.askUser({ question: "Which file?" });
+    t.stdin.write("notes.txt\r");
+    assert.equal(await Promise.race([answer, idle.then(() => "idle")]), "notes.txt");
+    t.ui.setState("Ready");
+    t.stdin.write("another task\r");
+    assert.equal(await idle, "another task");
+    assert.equal(t.ui.pendingInput(), 0);
   } finally { t.ui.close(); }
 });
 

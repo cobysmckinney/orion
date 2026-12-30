@@ -418,6 +418,75 @@ test("custom expectations: exit code, regex and JSON path operators", () => {
   assert.throws(() => health.normalizeExpect({ json_path: "a", op: "gt" }), /value is required/);
 });
 
+const writesError = "Write-Error 'missing'; Write-Output 'ready'";
+const errorChecks = [
+  { name: "error-default", command: writesError },
+  { name: "error-match", command: writesError, expect: { match: "ready" } },
+  { name: "clean", command: "Write-Output 'ready'", expect: { match: "ready" } },
+  { name: "expected-throw", command: "throw 'expected'", expect: { exit_code: 1 } },
+  { name: "handled", command: "Write-Error 'expected' -ErrorAction Ignore; Write-Output 'ready'" },
+];
+
+function assertErrorChecks(byName) {
+  for (const name of ["error-default", "error-match"]) {
+    const result = byName[name];
+    assert.equal(result.status, "fail", result.message);
+    assert.match(result.message, /PowerShell reported an error/);
+    assert.equal(result.metrics.exit_code, 0);
+    assert.equal(result.metrics.had_errors, true);
+    assert.match(result.metrics.output, /ready/);
+    assert.match(result.metrics.output, /missing/);
+  }
+  for (const name of ["clean", "handled"]) {
+    assert.equal(byName[name].status, "ok", byName[name].message);
+    assert.equal(byName[name].message, "passed: ready");
+  }
+  assert.equal(byName["expected-throw"].status, "ok", byName["expected-throw"].message);
+  assert.equal(byName["expected-throw"].metrics.exit_code, 1);
+  assert.equal(byName["expected-throw"].metrics.had_errors, true);
+}
+
+test("custom checks carry PowerShell errors through a fake batch even when the native exit code or output matches", async () => {
+  const customChecks = [...errorChecks,
+    { name: "native", command: "where.exe no-such-program", expect: { exit_code: 1 } },
+    { name: "mixed", command: "Write-Error 'missing'; where.exe no-such-program", expect: { exit_code: 1 } },
+    { name: "incomplete", command: "Write-Output 'ready'", expect: { match: "ready" } },
+  ];
+  const clean = { exit_code: 0, output: "ready", had_errors: false, threw: false };
+  const nonterminating = { ...clean, output: "ready\r\nmissing", had_errors: true };
+  const checks = {
+    "error-default": nonterminating, "error-match": nonterminating, clean, handled: clean,
+    "expected-throw": { exit_code: 1, output: "expected", had_errors: true, threw: true },
+    native: { ...clean, exit_code: 1, output: "no match" },
+    mixed: { ...nonterminating, exit_code: 1 },
+    incomplete: { exit_code: 0, output: "ready" },
+  };
+  let calls = 0;
+  const run = async loader => {
+    calls++;
+    const path = Buffer.from(/FromBase64String\('([^']+)'\)/.exec(loader)[1], "base64").toString("utf8");
+    writeFileSync(join(path, "..", "result.json"), JSON.stringify({ checks }));
+    return { stdout: "edith-done" };
+  };
+  const parse = async () => ({ available: true, ok: true, commands: [], dynamic: [] });
+  const result = await health.runHealthChecks({ checks: customChecks.map(check => check.name), customChecks, run, parse });
+  assert.equal(calls, 1);
+  const byName = Object.fromEntries(result.results.map(entry => [entry.name, entry]));
+  assertErrorChecks(byName);
+  assert.equal(byName.native.status, "ok");
+  assert.equal(byName.mixed.status, "fail");
+  assert.equal(byName.incomplete.status, "error");
+});
+
+test("matching JSON or text does not override a PowerShell error or the chosen severity", () => {
+  const reported = { exit_code: 0, output: '{"state":"ready"}', had_errors: true };
+  const expect = health.normalizeExpect({ json_path: "state", value: "ready", severity: "warn" });
+  assert.equal(health.evaluateExpectation(expect, reported).status, "warn");
+  const clean = { exit_code: 0, output: "No matching service was found", had_errors: false };
+  assert.equal(health.evaluateExpectation(health.normalizeExpect(), clean).status, "ok", "text is not an error signal");
+  assert.equal(health.evaluateExpectation({ match: "expected" }, { exit_code: 1, output: "expected", had_errors: true, threw: true }).status, "fail");
+});
+
 test("a custom check runs through PowerShell and is evaluated", { skip: !windows, timeout: 60_000 }, async () => {
   const customChecks = [
     { name: "echo-json", command: "@{ answer = 42 } | ConvertTo-Json", expect: { json_path: "answer", op: "eq", value: "42" } },
@@ -436,6 +505,7 @@ test("a custom check runs through PowerShell and is evaluated", { skip: !windows
 
 test("custom checks share one PowerShell run, and one check's exit does not end the others", { skip: !windows, timeout: 90_000 }, async () => {
   const customChecks = [
+    ...errorChecks,
     { name: "quits", command: "Write-Output 'early'; exit 3", expect: { exit_code: 0 } },
     { name: "after-exit", command: "Write-Output 'still here'", expect: { match: "still here" } },
     { name: "native-code", command: "where.exe edith-no-such-program", expect: { exit_code: 1 } },
@@ -446,6 +516,7 @@ test("custom checks share one PowerShell run, and one check's exit does not end 
   const result = await health.runHealthChecks({ checks: customChecks.map((check) => check.name), customChecks, run });
   const byName = Object.fromEntries(result.results.map((entry) => [entry.name, entry]));
   assert.equal(launches.length, 1, "one process for all custom checks");
+  assertErrorChecks(byName);
   assert.equal(byName.quits.status, "error");
   assert.match(byName.quits.message, /ended with exit/);
   assert.equal(byName["after-exit"].status, "ok", byName["after-exit"].message);

@@ -182,8 +182,13 @@ for (const [mode, permission] of [["a named backup", { backup: "b" }], ["load ba
       assert.deepEqual(error.resumeAt, minutes(10));
       const pause = installQuotaPause({ isHeadless: () => false, activeTaskEvidence: { taskId: "task-1" },
         ui: { message() {} }, submit: (text, options) => resumed.push({ text, options }) });
-      assert.deepEqual(pause.pauseForQuota(error, { taskTurn: true }), minutes(11));
-      t.mock.timers.tick(10 * 60_000);
+      const paused = pause.pauseForQuota(error, { taskTurn: true });
+      assert.deepEqual(paused.at, minutes(11));
+      // The request saves the task for a minute before it releases the chat.
+      // The continuation still counts from the reset, not from the release.
+      t.mock.timers.tick(60_000);
+      paused.schedule(new AbortController().signal);
+      t.mock.timers.tick(9 * 60_000);
       const next = requestPlan(process.env, read);
       assert.equal(next.blocked, null);
       assert.equal(next.routes[0]?.id ?? next.provider.id, first);

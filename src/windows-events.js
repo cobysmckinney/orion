@@ -3,6 +3,7 @@
 // normalization in Node. Read-only. Used by the event_log_query tool and the
 // event_errors health check.
 import { runPowerShellJson } from "./powershell-json.js";
+import { saveOutputRecords } from "./output-files.js";
 import { isLocalHostName } from "./hosts.js";
 import { listMemories } from "./memory.js";
 import { redactText } from "./learning/redact.js";
@@ -284,9 +285,10 @@ export async function fetchEvents(query, { signal, run, remote } = {}) {
   return { events, truncated: events.length >= query.maxEvents, status: value.status };
 }
 
-function eventFileText(events) {
-  return events.map(({ time, level, provider, id, record_id, log, message }) =>
-    JSON.stringify({ time, level: levelName(level), provider, id, record_id, log, message })).join("\n") + (events.length ? "\n" : "");
+function* eventRecords(events) {
+  for (const { time, level, provider, id, record_id, log, message } of events) {
+    yield JSON.stringify({ time, level: levelName(level), provider, id, record_id, log, message }) + "\n";
+  }
 }
 
 // The full event_log_query result. writeOutput is writeOutputFile (injected for tests).
@@ -317,8 +319,7 @@ export async function queryEventLog(args = {}, { signal, run, writeOutput, memor
     } catch { /* memory is optional here */ }
   }
   if (writeOutput && events.length) {
-    try { result.full_output_path = writeOutput({ kind: "event-log", text: eventFileText(events), extension: "jsonl" }).path; }
-    catch (error) { result.full_output_error = error.message; }
+    saveOutputRecords(result, writeOutput, { kind: "event-log", records: eventRecords(events), extension: "jsonl" });
   }
   return result;
 }

@@ -203,6 +203,7 @@ export function installRequests(ctx) {
     let outcome = "Finished";
     let receipt;
     let failure;
+    let quotaPause;
     telemetry.requestStarted(current.id, ctx.toolMode, request.kind);
     usage.startTurn();
     ui.activity(`Request ${current.id} started · ${ctx.currentModel()} (${ctx.toolMode} tools)`);
@@ -227,10 +228,10 @@ export function installRequests(ctx) {
         ui.message("SYSTEM", err.message);
         return;
       }
-      const pausedUntil = current.planPause == null && !controller.signal.aborted && isCurrent(current) ? ctx.pauseForQuota(err, request) ?? null : null;
-      outcome = controller.signal.aborted && !endedByDeadline(controller.signal) ? "Stopped" : pausedUntil ? "Paused" : "Needs attention";
+      if (current.planPause == null && !controller.signal.aborted && isCurrent(current)) quotaPause = ctx.pauseForQuota(err, request);
+      outcome = controller.signal.aborted && !endedByDeadline(controller.signal) ? "Stopped" : quotaPause ? "Paused" : "Needs attention";
       failure = err;
-      if (isCurrent(current)) await reportFailure(current, err, request, pausedUntil);
+      if (isCurrent(current)) await reportFailure(current, err, request, quotaPause?.at);
     } finally {
       current.deadline?.clear();
       telemetry.requestFinished(outcome, failure);
@@ -264,6 +265,7 @@ export function installRequests(ctx) {
         });
         for (const notice of current.turn?.afterReplyNotices ?? []) ui.message("SYSTEM", notice);
         ui.focusInput();
+        quotaPause?.schedule(controller.signal);
       }
       // Background work after the request (the learning loop); never awaited.
       if (!ctx.closed && current.generation === ctx.generation) {

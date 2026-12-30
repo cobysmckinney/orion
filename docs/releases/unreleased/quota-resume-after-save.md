@@ -1,0 +1,1 @@
+If a model’s usage limit resets while Gizmo is saving a paused task, Gizmo now continues that task as soon as the save finishes. You can still cancel automatic continuation with `/stop` during the save.

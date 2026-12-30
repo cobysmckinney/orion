@@ -266,21 +266,9 @@ export async function readChatStream(chunks, onText = () => {}, onReasoning = ()
   let finishReason = null;
   let totalSize = 0;
   let usage = null;
+  let rejection = null;
 
-  // The SDK decodes SSE; Gizmo validates/assembles its agent message format.
-  for await (const chunk of chunks) {
-    if (chunk?.error || chunk?.type === "error") {
-      throw new Error(`API stream error: ${getApiErrorMessage(chunk, "Unknown error")}`);
-    }
-    if (isRecord(chunk?.usage)) {
-      usage = mergeMetadata(usage ?? {}, chunk.usage);
-      onUsage(usage);
-    }
-    if (!Array.isArray(chunk?.choices)) {
-      throw new Error("Unexpected API stream event: expected a choices array.");
-    }
-    const choice = chunk.choices.find((item) => item && (item.index ?? 0) === 0);
-    if (!choice) continue;
+  function acceptChoice(choice) {
     const delta = choice.delta ?? {};
     if (!isRecord(delta)) throw new Error("Invalid assistant delta.");
     if (delta.function_call) throw new Error("Legacy function_call streaming is not supported.");
@@ -335,13 +323,41 @@ export async function readChatStream(chunks, onText = () => {}, onReasoning = ()
       }
     }
     if (choice.finish_reason != null) {
-      checkFinishReason(choice.finish_reason);
+      try { checkFinishReason(choice.finish_reason); }
+      catch (error) {
+        rejection = Object.assign(error, { finishReason: choice.finish_reason });
+        return;
+      }
       if (finishReason !== null && finishReason !== choice.finish_reason) {
         throw new Error("Conflicting completion reasons in the API stream.");
       }
       finishReason = choice.finish_reason;
     }
   }
+
+  // The SDK decodes SSE. Usage can arrive after a rejected finish, in a
+  // chunk with no choices. Ignore any more output and keep the rejection
+  // even if the connection drops while reading the final counts.
+  try {
+    for await (const chunk of chunks) {
+      if (isRecord(chunk?.usage)) {
+        usage = mergeMetadata(usage ?? {}, chunk.usage);
+        onUsage(usage);
+      }
+      if (rejection) continue;
+      if (chunk?.error || chunk?.type === "error") {
+        throw new Error(`API stream error: ${getApiErrorMessage(chunk, "Unknown error")}`);
+      }
+      if (!Array.isArray(chunk?.choices)) {
+        throw new Error("Unexpected API stream event: expected a choices array.");
+      }
+      const choice = chunk.choices.find((item) => item && (item.index ?? 0) === 0);
+      if (choice) acceptChoice(choice);
+    }
+  } catch (error) {
+    throw rejection ?? error;
+  }
+  if (rejection) throw rejection;
   if (!["stop", "tool_calls"].includes(finishReason)) {
     throw new Error("API stream ended before the reply was complete.");
   }
@@ -473,10 +489,10 @@ function apiError(error, mode, target = {}, { usageLimit = false } = {}) {
 }
 
 function readJsonReply(data, onText, onReasoning, onUsage) {
+  if (isRecord(data?.usage)) onUsage(data.usage);
   if (data?.error) throw new Error(`API Error: ${getApiErrorMessage(data, "Unknown error")}`);
   const choice = data?.choices?.find(entry => entry && (entry.index ?? 0) === 0);
   const reply = finishReply(choice?.message, choice?.finish_reason);
-  if (isRecord(data?.usage)) onUsage(data.usage);
   const reasoning = reply.message.reasoning_content ?? choice?.message?.reasoning;
   if (typeof reasoning === "string" && reasoning) onReasoning(reasoning);
   if (reply.text) onText(reply.text);
@@ -793,6 +809,10 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
   let attempt = 0;
   for (;;) {
     tried.add(target);
+    // Stream updates are cumulative. Only the last snapshot belongs in
+    // the ledger, whether this attempt succeeds, fails or is retried.
+    let reportedUsage = null;
+    const reportUsage = usage => { reportedUsage = usage; onUsage(usage); };
     let handle;
     try {
       handle = await openHedged(target, tried);
@@ -809,10 +829,10 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
       // pass the same checks.
       const reply = handle.reply ?? (format === "json"
         ? google
-          ? await readChatStream(googleChunks(googleReplyResponses(await response.json())), textSink, reasoningSink, onUsage)
-          : readJsonReply(await response.json(), textSink, reasoningSink, onUsage)
+          ? await readChatStream(googleChunks(googleReplyResponses(await response.json())), textSink, reasoningSink, reportUsage)
+          : readJsonReply(await response.json(), textSink, reasoningSink, reportUsage)
         : format === "sse"
-          ? await readChatStream(touchEach(google ? googleChunks(stream) : stream, deadline.touch), textSink, reasoningSink, onUsage)
+          ? await readChatStream(touchEach(google ? googleChunks(stream) : stream, deadline.touch), textSink, reasoningSink, reportUsage)
           : null);
       deadline.signal.throwIfAborted();
       if (handle.reply) textSink(reply.text);
@@ -821,14 +841,15 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
       balancer?.succeeded(handle.target, options.affinity);
       return { ...reply, provider: handle.target.name };
     } catch (error) {
-      // A discarded generation can still cost tokens. Count its final usage
-      // separately from the reply that might follow on a retry.
-      if (google && error.failureKind === "tool_call_rejected" && error.usage) options.onRejectedUsage?.(error.usage);
+      if (reportedUsage) options.onRejectedUsage?.(reportedUsage);
       if (signal?.aborted) throw signal.reason;
       if (handle?.deadline.signal.aborted) {
         // open() already accounts for timeouts before headers. A silent body
         // rests the answering provider too, without replaying the request.
         if (handle.deadline.stalled) balancer?.failed(handle.target, { kind: "network", stalled: true });
+        // Only the usage trailer timed out if the provider already stopped
+        // the reply. Keep its reason, unless the user cancelled above.
+        if (error.finishReason != null) throw apiError(error, mode, handle.target);
         throw handle.deadline.signal.reason;
       }
       if (error.name === "TimeoutError") throw error;

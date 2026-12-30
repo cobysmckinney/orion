@@ -5,6 +5,7 @@ import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { agentFixture, baseConfig } from "./helpers/fixture-home.js";
 import { approvingUi } from "./helpers/agent-ui.js";
 
@@ -16,6 +17,8 @@ const { finishReply } = await import("../src/api.js");
 const { final } = await import("./helpers/model-replies.js");
 const { RESUME_TEXT } = await import("../src/agent/quota-pause.js");
 const { shortenEarlierResults } = await import("../src/context.js");
+const { createReplUI } = await import("../src/repl.js");
+const { createTuiController } = await import("../src/tui/controller.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
 beforeEach(() => writeFileSync(CONFIG_PATH, baseConfig));
 
@@ -53,6 +56,137 @@ test("a task that runs out of quota pauses, then continues by itself as the same
   assert.equal(agent.sessionSnapshot().taskEvidence.taskId, taskId, "the continuation is the same task");
   agent.quit();
 });
+
+for (const mode of ["plain", "Ink"]) {
+  test(`automatic quota continuation owns the question while the next task waits (${mode})`, async t => {
+    const controller = mode === "Ink" ? createTuiController() : null;
+    const stdin = Object.assign(new PassThrough(), { isTTY: true });
+    const stdout = new PassThrough();
+    let output = "";
+    stdout.on("data", chunk => { output += chunk; });
+    const ui = controller?.ui ?? createReplUI({ stdin, stdout });
+    function enter(line) {
+      if (!controller) return stdin.write(line + "\n");
+      controller.handlePaste(line);
+      controller.handleKey("", { return: true });
+    }
+    const sent = [];
+    const agent = createAgent(ui, {
+      loadCustomTools: async () => [],
+      executeLlmCall: async messages => {
+        sent.push(messages);
+        if (sent.length === 1) throw exhausted();
+        if (sent.length === 2) {
+          enter("check tomorrow's list");
+          return calls("ask_user", { question: "Which folder?" });
+        }
+        return final("Finished the review.");
+      },
+    });
+    try {
+      await agent.start();
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      await agent.submit("Review the checklists");
+      const idle = ui.readLine();
+      t.mock.timers.tick(1_500);
+      t.mock.timers.reset();
+      await until(() => controller ? ui.prompting : output.includes("Which folder?"));
+      assert.equal(ui.pendingInput(), 1);
+      enter("notes-folder");
+      await until(() => !agent.busy);
+      assert.match(JSON.stringify(sent[2]), /notes-folder/);
+      assert.doesNotMatch(JSON.stringify(sent[2]), /check tomorrow's list/);
+      assert.equal(await idle, "check tomorrow's list");
+      assert.equal(ui.pendingInput(), 0);
+    } finally { await agent.quit(); }
+  });
+}
+
+// Hold just the paused turn's final checkpoint. Concurrent saves (such as
+// /new releasing the old chat) and the continuation still write normally.
+async function savingQuotaPause(t) {
+  const saving = Promise.withResolvers(), release = Promise.withResolvers();
+  const sent = [], ui = mockUi();
+  let pausedWrites = 0;
+  const agent = createAgent(ui, {
+    loadCustomTools: async () => [],
+    executeLlmCall: async messages => {
+      sent.push(messages);
+      if (sent.length === 1) throw exhausted();
+      return final("Finished the review.");
+    },
+    saveRecovery(state, id, ...args) {
+      if (state.openTask?.outcome !== "Paused" || ++pausedWrites > 1) return saveRecovery(state, id, ...args);
+      saving.resolve(state.openTask.taskId);
+      return release.promise.then(() => pausedWrites > 1 ? { superseded: true } : saveRecovery(state, id, ...args));
+    },
+  });
+  t.after(() => { release.resolve(); return agent.quit(); });
+  await agent.start();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const run = agent.submit("Review the checklists");
+  const taskId = await saving.promise;
+  assert.equal(agent.busy, true);
+  assert.deepEqual(outcomes(ui), []);
+  return { agent, ui, taskId, sent, finishSave: () => { release.resolve(); return run; } };
+}
+
+for (const elapsed of [400, 1_500]) {
+  test(`a ${elapsed} ms final save respects the original quota reset and resumes the same task once`, async t => {
+    const { agent, ui, taskId, sent, finishSave } = await savingQuotaPause(t);
+    t.mock.timers.tick(elapsed);
+    assert.equal(sent.length, 1);
+    assert.doesNotMatch(messages(ui, "SYSTEM").join("\n"), /Continuing the paused task/);
+    await finishSave();
+    assert.deepEqual(outcomes(ui), ["Paused"]);
+    // exhausted() gives a one-second delay including grace. Only the
+    // remaining time is owed, even if the deadline passed while saving.
+    if (elapsed < 1_000) t.mock.timers.tick(1_000 - elapsed - 1);
+    assert.doesNotMatch(messages(ui, "SYSTEM").join("\n"), /Continuing the paused task/);
+    t.mock.timers.tick(1);
+    assert.match(messages(ui, "SYSTEM").join("\n"), /Continuing the paused task/);
+    t.mock.timers.tick(1_500);
+    t.mock.timers.reset();
+    await until(() => outcomes(ui).length >= 2);
+    assert.deepEqual(outcomes(ui), ["Paused", "Finished"]);
+    assert.equal(sent.length, 2);
+    assert.ok(JSON.stringify(sent[1]).includes(RESUME_TEXT));
+    assert.equal(agent.sessionSnapshot().taskEvidence.taskId, taskId);
+  });
+}
+
+// The same rule as after the save (#1282): a query or a rejected command
+// leaves the retry alone.
+for (const command of ["/task", "/status", "/staus", "/task new"]) {
+  test(`${command} during the final save leaves one automatic continuation`, async t => {
+    const { agent, ui, taskId, sent, finishSave } = await savingQuotaPause(t);
+    t.mock.timers.tick(1_500);
+    await agent.submit(command);
+    assert.equal(sent.length, 1);
+    await finishSave();
+    t.mock.timers.tick(1_500);
+    t.mock.timers.reset();
+    await until(() => outcomes(ui).length >= 2);
+    assert.deepEqual(outcomes(ui), ["Paused", "Finished"]);
+    assert.equal(sent.length, 2);
+    assert.equal(agent.sessionSnapshot().taskEvidence.taskId, taskId);
+  });
+}
+
+for (const [action, elapsed] of [["/stop", 400], ["/stop", 1_500], ["/attach next.txt", 1_500], ["/new", 1_500], ["quit", 1_500]]) {
+  test(`${action} during a ${elapsed} ms final save cancels automatic continuation`, async t => {
+    const { agent, ui, sent, finishSave } = await savingQuotaPause(t);
+    if (action.startsWith("/attach")) writeFileSync(join(workspace, "next.txt"), "For the next message only");
+    t.mock.timers.tick(elapsed);
+    if (action === "quit") await agent.quit();
+    else await agent.submit(action);
+    await finishSave();
+    t.mock.timers.tick(1_500);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sent.length, 1);
+    assert.doesNotMatch(messages(ui, "SYSTEM").join("\n"), /Continuing the paused task/);
+  });
+}
 
 async function pausedAgent(t) {
   const sent = [];

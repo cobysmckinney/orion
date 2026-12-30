@@ -89,7 +89,7 @@ export default {
       "for an isolated one-off process and shell_session {action: \"status\"|\"reset\"} to inspect or restart the session. " +
       "If a result has session_reset, earlier state is gone. "
     : "Shell: ") +
-    "For long run_shell output, page full_output_path with read_file or search_files instead of re-running. If full_output_truncated is true, that file is incomplete.",
+    "Read full_output_path with read_file or search_files up to 32 MB. For larger files, use run_shell for a small range. full_output_truncated means data is missing.",
   createState: () => ({ session: null }),
   resetState: closeSession,
   // A successful /resume can keep the same folder. Detach the old shell

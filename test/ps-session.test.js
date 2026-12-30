@@ -8,8 +8,11 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
+import { createConnection } from "node:net";
+import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { fixtureHome } from "./helpers/fixture-home.js";
+import { spawnPowerShellSync } from "./powershells.js";
 
 const windows = process.platform === "win32";
 // Long path form, as PowerShell reports locations.
@@ -18,12 +21,13 @@ const windows = process.platform === "win32";
 const { root: fixture, home, workspace } = fixtureHome("ps-session", { workspace: true });
 
 const { CONFIG_DIR, MAX_TOOL_RESULT_CHARS } = await import("../src/constants.js");
-const { PowerShellSession, createMarkerReader, buildSessionScript, launchLocalHost, livePowerShellHosts, SESSION_HOST_SCRIPT } = await import("../src/ps-session.js");
+const { PowerShellSession, createMarkerReader, buildSessionScript, launchLocalHost, livePowerShellHosts, SESSION_HOST_SCRIPT, PIPE_PREFIX } = await import("../src/ps-session.js");
 const { powerShellPath } = await import("../src/windows-system.js");
 const { POWERSHELL_HOST } = await import("../src/constants.js");
 const { createOutputSpool, OUTPUT_DIR } = await import("../src/output-files.js");
 const { createShellCapture, createOutputBuffer } = await import("../src/shell.js");
 const { boundToolResult } = await import("../src/tool-results.js");
+const { toolStepDetail } = await import("../src/tool-presentation.js");
 const features = await import("../src/features/index.js");
 const { TOOL_DEFINITIONS } = await import("../src/tool-definitions.js");
 const { validateToolArguments } = await import("../src/protocol.js");
@@ -54,6 +58,24 @@ afterEach(async () => {
 
 // ---- portable cases ------------------------------------------------------
 
+test("the marker reader streams short progress while a split reply is still pending", () => {
+  const stream = new PassThrough();
+  const reader = createMarkerReader(stream);
+  const id = "a".repeat(24);
+  const chunks = [], payloads = [];
+  reader.expect({ id, onText: text => chunks.push(text), onMarker: value => payloads.push(value) });
+  stream.write("working\n");
+  assert.deepEqual(chunks, ["working"], "only the newline could start a marker");
+  stream.write("\n");
+  assert.deepEqual(chunks, ["working", "\n"], "the marker's newline releases the line ending");
+  for (const char of "\u0001EDITH-END:" + id + ":PAYLOAD") stream.write(char);
+  assert.deepEqual(payloads, [], "the reply still needs its final newline");
+  stream.write("\n");
+  reader.release();
+  assert.deepEqual(chunks, ["working", "\n"]);
+  assert.deepEqual(payloads, ["PAYLOAD"]);
+});
+
 test("marker reader routes text per request and finds markers split across chunks", () => {
   const stream = new PassThrough();
   const reader = createMarkerReader(stream);
@@ -66,9 +88,12 @@ test("marker reader routes text per request and finds markers split across chunk
   // A forged marker with another id is ordinary output.
   let second = "";
   reader.expect({ id: "xyz", onText: (chunk) => { second += chunk; }, onMarker: () => {} });
-  stream.write("fake \n\u0001EDITH-END:abc:NOPE\nreal");
-  reader.release();
+  stream.write("fake \n\u0001EDITH-END:");
+  assert.equal(second, "fake ");
+  stream.write("abc:NOPE\nreal\n");
   assert.equal(second, "fake \n\u0001EDITH-END:abc:NOPE\nreal");
+  reader.release();
+  assert.equal(second, "fake \n\u0001EDITH-END:abc:NOPE\nreal\n");
 });
 
 test("the marker suffix preserves whole UTF-8 characters in memory, across the spill and on disk", () => {
@@ -81,11 +106,11 @@ test("the marker suffix preserves whole UTF-8 characters in memory, across the s
     reader.expect({ id: "a".repeat(24), onText(text) { chunks.push(text); capture.append("stdout", text); }, onMarker() {} });
     const prefix = "x".repeat(length);
     stream.write(Buffer.from(prefix));
-    const held = prefix.length - chunks.join("").length;
-    const bytes = Buffer.from(symbol + ".".repeat(held - 1));
+    assert.equal(chunks.join(""), prefix);
+    const bytes = Buffer.from(symbol + ".".repeat(35));
     stream.write(bytes.subarray(0, 2));
     stream.write(bytes.subarray(2));
-    const suffix = "-".repeat(held + 10);
+    const suffix = "-".repeat(46);
     stream.write(Buffer.from(suffix));
     reader.release();
     stream.end();
@@ -116,6 +141,23 @@ test("a capped shell output file is described as incomplete", () => {
   assert.doesNotMatch(readFileSync(result.full_output_path, "utf8"), /END-MARKER/);
   assert.match(result.note, /full_output_path.*incomplete.*narrow.*redirect/);
   assert.doesNotMatch(result.note, /complete stdout and stderr/);
+});
+
+test("shell guidance uses the actual saved byte count to choose a reader", async () => {
+  const { MAX_TEXT_FILE_BYTES } = await import("../src/binary.js");
+  for (const bytes of [MAX_TEXT_FILE_BYTES, MAX_TEXT_FILE_BYTES + 1]) {
+    const capture = createShellCapture({ spool: () => ({
+      append() {}, finish: () => ({ path: "saved.txt", bytes, truncated: false }),
+    }) });
+    capture.append("stdout", "🚀".repeat(13_000));
+    const result = capture.applyTo({});
+    assert.equal(result.full_output_path, "saved.txt");
+    assert.match(result.note, /complete stdout and stderr/);
+    if (bytes > MAX_TEXT_FILE_BYTES) {
+      assert.match(result.note, /run_shell/);
+      assert.doesNotMatch(result.note, /read_file|search_files/);
+    } else assert.match(result.note, /read_file.*search_files/);
+  }
 });
 
 test("session script keeps the one-off exit-code rules and quotes cwd literally", () => {
@@ -404,6 +446,277 @@ function silentHost() {
   child.kill = () => { setImmediate(() => child.emit("exit", null)); return true; };
   return child;
 }
+
+// Exercise the session's real control pipe and both marker readers. Only
+// these stand-ins can receive a command or a tree termination request.
+function simulatedHost({ stopGraceMs = 1_000, onTreeStop = child => child.emit("exit", 1) } = {}) {
+  const child = silentHost();
+  child.pid = 12345;
+  const run = Promise.withResolvers();
+  const stop = Promise.withResolvers();
+  const operations = [];
+  const encode = value => Buffer.from(JSON.stringify(value)).toString("base64");
+  const marker = id => `\n\u0001EDITH-END:${id}:`;
+  let id;
+  function spawn(_file, args, options) {
+    if (args[0] === "/PID") {
+      operations.push("taskkill");
+      const killer = silentHost();
+      setImmediate(() => { killer.emit("close", 1); onTreeStop(child); });
+      return killer;
+    }
+    const config = JSON.parse(Buffer.from(options.env.ORION_PS_CONFIG, "base64"));
+    const pipe = createConnection(PIPE_PREFIX + config.pipe, () => {
+      pipe.write(config.token + "\n");
+      child.stdout.write(marker(config.token) + encode({ ready: true, cwd: workspace }) + "\n");
+    });
+    pipe.on("close", () => child.emit("exit", 0));
+    child.once("exit", () => pipe.destroy());
+    createInterface({ input: pipe }).on("line", line => {
+      const message = JSON.parse(Buffer.from(line, "base64"));
+      operations.push(message.op);
+      if (message.op === "run") { id = message.id; run.resolve(); }
+      if (message.op === "stop" && message.id === id) stop.resolve();
+    });
+    return child;
+  }
+  const session = newSession({ spawn, stopGraceMs, onStartFailure: error => { throw error; } });
+  const controller = new AbortController();
+  return {
+    session, operations, started: run.promise, stop: stop.promise,
+    run: timeout_ms => session.run({ command: "fixture", timeout_ms }, { signal: controller.signal }),
+    abort: () => controller.abort(),
+    reply: payload => child.stdout.write("output" + marker(id) + encode(payload) + "\n"),
+    drain: () => child.stderr.write("diagnostic" + marker(id) + "\n"),
+  };
+}
+
+for (const reason of ["cancel", "timeout"]) {
+  test(`a late ${reason} preserves completion before the shell acknowledges Stop`, async () => {
+    const host = simulatedHost();
+    const running = host.run(reason === "timeout" ? 20 : undefined);
+    await host.started;
+    if (reason === "cancel") host.abort();
+    await host.stop;
+    host.reply({ stopped: false, exit_code: 0 });
+    host.drain();
+    const result = await running;
+    assert.equal(result.exit_code, 0);
+    assert.equal(result.stop_requested, reason);
+    assert.equal(result.stop_acknowledged, false);
+    assert.equal(result.cancelled, undefined);
+    assert.equal(result.timed_out, undefined);
+    assert.equal(result.error, undefined);
+    assert.equal(result.stdout, "output");
+    assert.equal(result.stderr, "diagnostic");
+    assert.match(toolStepDetail({ name: "run_shell" }, result), /did not acknowledge Stop[\s\S]*exit 0/i);
+    assert.match(result.warnings.join(" "), /completed.*exit code 0/i);
+    assert.doesNotMatch(JSON.stringify(result), /was stopped|terminated|was cancelled/i);
+    assert.deepEqual(host.operations, ["run", "stop"]);
+  });
+}
+
+test("Stop after the stdout marker leaves completion alone while stderr drains", async () => {
+  const host = simulatedHost();
+  const running = host.run();
+  await host.started;
+  host.reply({ stopped: false, exit_code: 7 });
+  host.abort();
+  await new Promise(resolve => setImmediate(resolve));
+  host.drain();
+  const result = await running;
+  assert.equal(result.exit_code, 7);
+  assert.equal(result.stop_requested, undefined);
+  assert.equal(result.error, undefined);
+  assert.equal(result.stderr, "diagnostic");
+  assert.deepEqual(host.operations, ["run"]);
+});
+
+test("a stop reply disarms the session kill even if stderr outlasts the grace period", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const host = simulatedHost({ stopGraceMs: 10 });
+  const running = host.run();
+  await host.started;
+  host.abort();
+  await host.stop;
+  host.reply({ stopped: true, pipeline_stopped: false, exit_code: 9, child_cleanup: "none_found" });
+  t.mock.timers.tick(40);
+  host.drain();
+  const result = await running;
+  t.mock.timers.reset();
+  assert.deepEqual(host.operations, ["run", "stop"]);
+  assert.equal(result.exit_code, 9);
+  assert.equal(result.stop_acknowledged, true);
+  assert.equal(result.pipeline_stopped, false);
+  assert.match(toolStepDetail({ name: "run_shell" }, result), /acknowledged Stop.*completed with exit code 9/i);
+  assert.equal(result.session_reset, undefined);
+  assert.equal(result.stderr, "diagnostic");
+  assert.equal(host.session.running, true);
+});
+
+test("Stop acknowledgement alone proves neither pipeline stop nor child cleanup", async () => {
+  const host = simulatedHost();
+  const running = host.run();
+  await host.started;
+  host.abort();
+  await host.stop;
+  host.drain();
+  host.reply({ stopped: true, exit_code: null });
+  const result = await running;
+  assert.equal(result.stop_acknowledged, true);
+  assert.equal(result.pipeline_stopped, undefined);
+  assert.equal(result.child_cleanup, "unconfirmed");
+  assert.equal(result.outcome_unknown, true);
+  assert.match(result.error, /acknowledged Stop/);
+  assert.doesNotMatch(result.error, /was stopped|terminated|was cancelled/);
+});
+
+test("a confirmed pipeline stop reports unsuccessful child cleanup separately", async () => {
+  const host = simulatedHost();
+  const running = host.run(20);
+  await host.stop;
+  host.drain();
+  host.reply({ stopped: true, pipeline_stopped: true, child_cleanup: "unconfirmed", exit_code: null });
+  const result = await running;
+  assert.equal(result.timed_out, true);
+  assert.equal(result.pipeline_stopped, true);
+  assert.equal(result.child_cleanup, "unconfirmed");
+  assert.match(result.error, /timeout.*pipeline.*stopped.*child.*unconfirmed/is);
+  assert.doesNotMatch(result.error, /terminated/i);
+});
+
+test("a native exit during child cleanup preserves both the timeout and the code", async () => {
+  const host = simulatedHost();
+  const running = host.run(20);
+  await host.stop;
+  host.drain();
+  host.reply({ stopped: true, pipeline_stopped: false, child_cleanup: "reported_success", exit_code: 1 });
+  const result = await running;
+  assert.equal(result.timed_out, true);
+  assert.equal(result.exit_code, 1);
+  assert.equal(result.pipeline_stopped, false);
+  assert.equal(result.child_cleanup, "reported_success");
+  assert.match(result.error, /reported exit code 1.*taskkill reported success/i);
+  assert.doesNotMatch(result.error, /terminated|completed|pipeline stopped/i);
+});
+
+test("an unresponsive session can exit without proof that its children were cleaned up", async () => {
+  const host = simulatedHost({ stopGraceMs: 15 });
+  const running = host.run();
+  await host.started;
+  host.abort();
+  const result = await running;
+  assert.deepEqual(host.operations, ["run", "stop", "taskkill"]);
+  assert.equal(result.stop_acknowledged, false);
+  assert.equal(result.session_reset, true);
+  assert.equal(result.session_exit_confirmed, true);
+  assert.equal(result.outcome_unknown, true);
+  assert.equal(result.child_cleanup, "unconfirmed");
+  assert.doesNotMatch(result.error, /was stopped|terminated|was cancelled/i);
+});
+
+test("a late completion during forced cleanup still reports that the session was reset", async () => {
+  const host = simulatedHost({
+    stopGraceMs: 15,
+    onTreeStop(child) {
+      host.reply({ stopped: false, exit_code: 0 });
+      host.drain();
+      child.emit("exit", 0);
+    },
+  });
+  const running = host.run();
+  await host.started;
+  host.abort();
+  const result = await running;
+  assert.equal(result.exit_code, 0);
+  assert.equal(result.session_reset, true);
+  assert.equal(result.session_exit_confirmed, true);
+  assert.equal(result.child_cleanup, "unconfirmed");
+});
+
+test("a failed host kill and an expired exit wait do not confirm a session exit", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const host = simulatedHost({
+    stopGraceMs: 15,
+    onTreeStop(child) {
+      t.after(() => child.emit("exit", 0));
+      child.kill = () => { child.emit("error", new Error("denied")); return false; };
+    },
+  });
+  const running = host.run();
+  await host.started;
+  host.abort();
+  await host.stop;
+  t.mock.timers.tick(15);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(5_000);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(5_000);
+  const result = await running;
+  t.mock.timers.reset();
+  assert.equal(result.session_reset, true);
+  assert.equal(result.session_exit_confirmed, false);
+  assert.equal(result.child_cleanup, "unconfirmed");
+  assert.match(result.note, /may still be running/);
+});
+
+// Parse the whole host, but run only its selection and wait logic. Neither
+// the real CIM query nor the function that launches taskkill is available
+// to this fixture.
+const helperHost = windows ? POWERSHELL_HOST : { path: "/usr/bin/pwsh", edition: "core" };
+test("the host stop helper excludes earlier children and checks every cleanup result", {
+  skip: !existsSync(helperHost.path) && "no PowerShell for the isolated helper fixture",
+}, () => {
+  const helper = SESSION_HOST_SCRIPT.match(/^function Stop-EdithChildren\b[\s\S]*?^}/m)[0];
+  assert.doesNotMatch(helper, /::Start\(|taskkill\.exe/i);
+  assert.match(SESSION_HOST_SCRIPT, /\$since = \[DateTime\]::Now\r?\n  \$async = \$ps\.BeginInvoke\(\)/);
+  const script = `
+$ErrorActionPreference = 'Stop'
+[void][scriptblock]::Create([Console]::In.ReadToEnd())
+${helper}
+$start = [DateTime]::Now
+function Get-CimInstance {
+  if ($scenario -eq 'query_error') { throw 'query failed' }
+  [pscustomobject]@{ ProcessId = 1; Name = 'previous.exe'; CreationDate = $start.AddMilliseconds(-10) }
+  [pscustomobject]@{ ProcessId = 2; Name = 'conhost.exe'; CreationDate = $start.AddMilliseconds(5) }
+  if ($scenario -eq 'previous') { return }
+  $created = if ($scenario -eq 'unknown') { $null } elseif ($scenario -eq 'same_time') { $start } else { $start.AddMilliseconds(10) }
+  [pscustomobject]@{ ProcessId = 3; Name = 'current.exe'; CreationDate = $created }
+  if ($scenario -eq 'denied') {
+    [pscustomobject]@{ ProcessId = 4; Name = 'also.exe'; CreationDate = $start.AddMilliseconds(20) }
+  }
+}
+function Start-ChildTreeStop($ProcessId) {
+  $script:targets += $ProcessId
+  if ($scenario -eq 'start_error') { throw 'could not start' }
+  $code = if ($scenario -eq 'denied' -and $ProcessId -eq 3) { 1 } else { 0 }
+  $process = [pscustomobject]@{ ExitCode = $code }
+  $process | Add-Member ScriptMethod WaitForExit { param($ms) $ms -gt 0 -and $script:scenario -ne 'timeout' }
+  $process | Add-Member ScriptMethod Kill { $script:endedWait = $true }
+  $process | Add-Member ScriptMethod Dispose { }
+  return $process
+}
+$results = @{}
+foreach ($scenario in 'previous','unknown','same_time','query_error','start_error','denied','timeout','success') {
+  $targets = @()
+  $endedWait = $false
+  $outcome = Stop-EdithChildren $start
+  $results[$scenario] = @($outcome, ($targets -join ','), $endedWait)
+}
+ConvertTo-Json -InputObject $results -Compress
+`;
+  const run = spawnPowerShellSync(helperHost, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
+    input: SESSION_HOST_SCRIPT, encoding: "utf8", cwd: workspace,
+    env: { ...process.env, POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off" },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), {
+    previous: ["none_found", "", false], unknown: ["unconfirmed", "", false],
+    same_time: ["unconfirmed", "", false], query_error: ["unconfirmed", "", false],
+    start_error: ["unconfirmed", "3", false], denied: ["unconfirmed", "3,4", false],
+    timeout: ["unconfirmed", "3", true], success: ["reported_success", "3", false],
+  });
+});
 
 test("Stop answers at once while a session is starting, and nothing runs", { skip: !windows }, async () => {
   const starts = [];

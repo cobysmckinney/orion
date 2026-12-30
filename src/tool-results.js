@@ -1,5 +1,6 @@
 import { MAX_TOOL_RESULT_CHARS } from "./constants.js";
 import { isRecord } from "./is-record.js";
+import { appendTail } from "./desktop/step-progress.js";
 import { nextLineBreak } from "./core/text-lines.js";
 
 // What a failed call did, in the words dispatch, recovery, the context
@@ -52,6 +53,15 @@ export function failedToolState(state) {
 
 export function isToolFailure(result, tool) {
   return failedToolState(toolResultState(result, tool));
+}
+
+// What to say about a failure that carries no error text. Empty when its
+// exit code already says it.
+export function failureStateText(result) {
+  const state = toolResultState(result);
+  if (state === "not_executed") return "not executed";
+  if (state === "outcome_unknown") return "outcome unknown";
+  return result?.exit_code ? "" : "failed";
 }
 
 // Never slice serialized JSON or alter revisions, paths, exit status or errors.
@@ -300,6 +310,55 @@ export function awaitWithSignal(promise, signal) {
 // part a person would look at first, capped so a large result cannot flood
 // the window. Never HTML: the renderer inserts it as text.
 export const MAX_TOOL_DETAIL_CHARS = 4_000;
+
+// Keep a failed command's last lines, where compilers and other programs
+// commonly explain the failure. Neither cut should split a surrogate pair.
+function fitDetail(text, limit, tail = false) {
+  if (limit <= 0) return "";
+  if (text.length <= limit) return text;
+  if (limit === 1) return "…";
+  return tail ? "…" + text.slice(1 - limit).replace(/^[\udc00-\udfff]/, "")
+    : text.slice(0, limit - 1).replace(/[\ud800-\udbff]$/, "") + "…";
+}
+
+function failedHostLine(row) {
+  const status = row.not_executed ? "not executed" : row.outcome_unknown ? "outcome unknown" : row.timed_out ? "timed out" : row.cancelled ? "cancelled"
+    : row.exit_code ? `exit ${row.exit_code}` : "failed";
+  const message = fitDetail(String(row.error ?? "").trim().replace(/\s+/g, " "), 300);
+  const output = row.stderr_tail || row.output_tail || row.output_head || "";
+  const tail = fitDetail(String(output).trim().replace(/\s+/g, " "), 180, true);
+  return [row.host, status, message, tail !== message && tail].filter(Boolean).join(" · ");
+}
+
+// Shared by expanded steps and the error that stays in terminal scrollback.
+// Reserve the receipt and failed hosts before sharing space between streams.
+// Other kinds of failure keep their own detail and terminal wording. So does
+// a subagent's report, even when a long one was saved to a file.
+export function commandFailureDetail(result, limit = MAX_TOOL_DETAIL_CHARS) {
+  if (result.action === "agent_report") return null;
+  const hosts = Array.isArray(result.results)
+    ? result.results.filter(row => row?.host && isToolFailure(row)) : [];
+  const streams = ["stdout", "stderr"].filter(name => typeof result[name] === "string" && result[name].trim());
+  const exit = typeof result.exit_code === "number" ? `Exit ${result.exit_code}` : "";
+  const saved = result.full_output_path
+    ? `Saved output${result.full_output_truncated ? " (incomplete)" : ""} — ${result.full_output_path}`
+    : result.full_output_error ? `Could not save output — ${result.full_output_error}` : "";
+  if (!hosts.length && !streams.length && !exit && !saved) return null;
+  const title = [exit, result.error || result.error_summary || failureStateText(result)].filter(Boolean).join(" · ");
+  const lines = [fitDetail(title, Math.floor(limit / 3)), fitDetail(saved, Math.floor(limit / 2), true)];
+  for (const row of hosts) lines.push(failedHostLine(row));
+  let text = lines.filter(Boolean).join("\n");
+  if (streams.length) {
+    const share = Math.floor((limit - text.length) / streams.length);
+    for (const name of streams) {
+      const label = `\n\n${name}\n`;
+      if (share <= label.length) continue;
+      const tail = appendTail("", result[name].trimEnd(), { maxLines: 20, maxChars: Infinity });
+      text += label + fitDetail(tail, share - label.length, true);
+    }
+  }
+  return fitDetail(text, limit);
+}
 
 function resultDetailText(result) {
   if (!result || typeof result !== "object") return String(result ?? "");

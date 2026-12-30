@@ -6,6 +6,7 @@ import { stripVTControlCharacters } from "node:util";
 import { createTuiController, APPROVAL_ARM_DELAY_MS } from "../src/tui/controller.js";
 import { createTuiUI, tuiSupported } from "../src/tui/index.js";
 import * as editor from "../src/tui/editor.js";
+import { commandFailures } from "./helpers/command-failures.js";
 
 const NO_KEY = {};
 const key = (name) => ({ [name]: true });
@@ -21,6 +22,24 @@ function harness() {
 }
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test("Ink snapshots and new banners follow the conversation's latest working folder", () => {
+  const t = harness();
+  assert.equal(t.snapshot().meta.workspace, process.cwd());
+  t.ui.setMeta({ directory: "/fixture/first" });
+  t.ui.setMeta({ directory: "/fixture/resumed" });
+  t.ui.setMeta({ skillCount: 7 });
+  t.ui.reset();
+  const resumed = t.snapshot();
+  assert.equal(resumed.meta.workspace, "/fixture/resumed");
+  assert.equal(t.items().at(-1).workspace, resumed.meta.workspace);
+  t.ui.setMeta({ directory: null });
+  assert.equal(t.snapshot().meta.workspace, process.cwd());
+  assert.equal(resumed.meta.workspace, "/fixture/resumed", "earlier snapshots stay unchanged");
+  t.ui.setMeta({ directory: "/fixture/\x1b[2Jtwo\nlines" });
+  t.ui.showSplash();
+  assert.equal(t.items().at(-1).workspace, "/fixture/two lines", "a folder cannot control the terminal");
+});
 
 test("the line editor moves, deletes and keeps multi-line drafts", () => {
   let draft = editor.insertText(editor.emptyDraft(), "hello world");
@@ -85,11 +104,18 @@ test("lines sent while busy are queued; steering commands act at once", async ()
   const t = harness();
   const submitted = [];
   const cancels = [];
+  const received = [];
   t.ui.onSubmit = (line) => submitted.push(line);
   t.ui.onCancel = (...args) => cancels.push(args);
+  const idle = t.ui.readLine().then(line => received.push(line));
   t.ui.setState("Working", true);
   t.type("later please");
   t.press("return");
+  const question = t.ui.askUser({ question: "Which file?" });
+  t.type("notes.txt");
+  t.press("return");
+  assert.equal(await question, "notes.txt");
+  assert.deepEqual(received, []);
   t.type("/update use the other file");
   t.press("return");
   t.type("/stop");
@@ -101,7 +127,31 @@ test("lines sent while busy are queued; steering commands act at once", async ()
   t.press("escape");
   assert.deepEqual(cancels.at(-1), [false, "Esc"]);
   t.ui.setState("Ready", false);
-  assert.equal(await t.ui.readLine(), "later please");
+  await idle;
+  assert.deepEqual(received, ["later please"]);
+  assert.equal(t.ui.pendingInput(), 0);
+  assert.equal(t.items().filter(item => item.kind === "user" && item.text === "later please").length, 1);
+});
+
+test("a suspended idle reader can be cancelled or closed without taking a prompt's answer", async () => {
+  const t = harness();
+  const abort = new AbortController();
+  const first = t.ui.readLine(undefined, { signal: abort.signal });
+  t.ui.setState("Working", true);
+  const question = t.ui.askUser({ question: "Which file?" });
+  abort.abort();
+  assert.equal(await first, null);
+  assert.equal(t.snapshot().card.kind, "question");
+  t.type("notes.txt");
+  t.press("return");
+  assert.equal(await question, "notes.txt");
+  t.type("later");
+  t.press("return");
+  const idle = t.ui.readLine();
+  await flush();
+  assert.equal(t.ui.pendingInput(), 1);
+  t.ui.close();
+  assert.equal(await idle, null);
 });
 
 test("approvals ignore keys that come too soon and leave the draft alone", async () => {
@@ -243,6 +293,7 @@ test("a question arriving in the middle of a draft never takes it as the answer"
   t.type("2");
   t.press("return");
   assert.equal(await answer, "blue");
+  t.ui.setState("Ready");
   assert.equal(await t.ui.readLine(), "1");
 });
 
@@ -368,6 +419,7 @@ test("an unnamed hidden answer is never a queued task or a steering command", as
   t.press("return");
   assert.equal(await secret, "/update secret-fixture");
   assert.doesNotMatch(JSON.stringify(t.snapshot()), /secret-fixture/);
+  t.ui.setState("Ready");
   assert.equal(await t.ui.readLine(), "queued task");
 });
 
@@ -571,6 +623,23 @@ test("steps show live, fold into the outcome, and errors stay visible", () => {
   assert.equal(t.snapshot().run, null);
 });
 
+for (const { name, tool, result, expected } of commandFailures) {
+  test(`the TUI keeps one explanation for ${name} after the live step folds away`, () => {
+    const t = harness();
+    t.ui.beginRun();
+    t.ui.toolStarted(tool);
+    t.ui.toolProgress(tool, "working…");
+    t.ui.toolFinished(tool, result);
+    assert.equal(t.snapshot().steps[0].status, "failed");
+    t.ui.endRun();
+    const errors = t.items().filter(item => item.role === "ERROR");
+    assert.equal(errors.length, 1);
+    for (const text of expected) assert.ok(errors[0].text.includes(text), text);
+    assert.ok(errors[0].text.length < 4_200);
+    assert.match(t.items().find(item => item.kind === "outcome").details, /1 action · 1 tool error\b/);
+  });
+}
+
 test("reasoning shown while it is still collapsed and streaming keeps the rest of it", async () => {
   const t = harness();
   const thinking = t.ui.message("THINKING", "");
@@ -685,6 +754,8 @@ test("the Ink view draws the transcript, a prompt and the status bar", async () 
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const ui = createTuiUI({ stdin, stdout });
   try {
+    ui.setMeta({ directory: "/fixture/resumed  folder", toolMode: "native" });
+    ui.setMeta({ skillCount: 7 });
     ui.showSplash();
     ui.beginRun();
     ui.setState("Reading", true);
@@ -700,7 +771,10 @@ test("the Ink view draws the transcript, a prompt and the status bar", async () 
     ui.setState("Ready", false);
     await wait(60);
     const text = stripVTControlCharacters(output);
-    for (const expected of ["O R I O N", "◆ Gizmo", "Done", "• one item", "Which file?", "2. b.txt", "✓ Finished", "Ready"]) {
+    assert.match(text, /^│ +◆ G I Z M O +│$/m, "the heading inside the banner");
+    assert.match(text, /^│ +\/fixture\/resumed  folder +│$/m);
+    assert.match(text, /^│ +\/skills 7 workflows/m);
+    for (const expected of ["◆ Gizmo", "Done", "• one item", "Which file?", "2. b.txt", "✓ Finished", "Ready"]) {
       assert(text.includes(expected), `missing ${expected}`);
     }
   } finally {

@@ -575,6 +575,7 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
     signals.checking(job.id);
     const timing = automatic ? { automatic: true } : startDelay(job, started);
     recordDiagnostic("scheduled_job_started", { job: job.id, duration_ms: timing.delayMs });
+    if (!isEventTask(job)) run.name = job.name;
     announce({ type: "started", job, ...timing });
     let result;
     try {
@@ -747,7 +748,7 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
 
   // One bad job must not stop the others or leave itself marked running.
   async function runIsolated(job, automatic) {
-    const run = { token: Symbol(), child: null, ended: false };
+    const run = { token: Symbol(), name: "", child: null, ended: false };
     active.add(run);
     if (active.size === 1) runStateChanged();
     try { return await runDue(job, automatic, run); }
@@ -800,6 +801,8 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
     get running() { return running(); },
     get runInFlight() { return active.size > 0; },
     get runCount() { return active.size; },
+    // The first announced run still going. Empty for a quiet event check.
+    get activeTaskName() { return Array.from(active, run => run.name).find(Boolean) ?? ""; },
     // A quit prompt applies to individual runs. A queue can start another
     // run of even the same job while the question is open. Give the desktop
     // a snapshot without exposing the children or the mutable run records.

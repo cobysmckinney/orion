@@ -17,11 +17,9 @@
 //   writes "\n\x01EDITH-END:<id>:\n" to stderr and
 //   "\n\x01EDITH-END:<id>:<base64 JSON reply>\n" to stdout. The id is random
 //   per request, so command output cannot forge the end of a request.
-// - Timeout and cancellation send {op: "stop"}: the host terminates processes
-//   the command started (taskkill /T on its new children) and stops the
-//   pipeline. If no reply arrives within the grace period, Node kills the
-//   whole process tree; the next call starts a new session and the result
-//   says that session state was lost.
+// - Timeout and cancellation send {op: "stop"}. The host reports receipt,
+//   pipeline state and child cleanup separately. Without a timely reply
+//   Node asks to end the session tree and the next call starts fresh.
 // - One command at a time: calls are queued per session.
 import { spawn } from "node:child_process";
 import { killProcessTree as killTree } from "./process-tree.js";
@@ -38,7 +36,7 @@ import { readSavedConfig } from "./config.js";
 import { DEFAULT_SHELL_IDLE_MINUTES, readSetting } from "./settings-registry.js";
 import {
   POWERSHELL_EXECUTABLE, POWERSHELL_PREAMBLE, STOPPED_EARLY_MESSAGE, createShellCapture, fullOutputHeader, normalizeShellTimeout,
-  liveShellOutput, resolveShellCwd, runShellTool, validateShellCommand,
+  liveShellOutput, markerTail, resolveShellCwd, runShellTool, validateShellCommand,
 } from "./shell.js";
 
 export const SESSION_STOP_GRACE_MS = 5_000;
@@ -185,25 +183,42 @@ function Read-EdithExitRequest {
   } catch { return $null }
 }
 
-# Terminates the process trees of children this host started since $Since
-# (the cancelled command's native programs), leaving conhost and processes
-# started by earlier commands alone.
+function Start-ChildTreeStop([int]$ProcessId) {
+  $info = New-Object System.Diagnostics.ProcessStartInfo ([IO.Path]::Combine([Environment]::SystemDirectory, 'taskkill.exe')), ('/PID ' + $ProcessId + ' /T /F')
+  $info.UseShellExecute = $false
+  $info.CreateNoWindow = $true
+  $info.RedirectStandardOutput = $true
+  $info.RedirectStandardError = $true
+  return [System.Diagnostics.Process]::Start($info)
+}
+
+# A previous command may have just started a background program. Target
+# only children known to be newer than the start of this command. Even a
+# successful taskkill does not establish that every descendant is gone.
 function Stop-EdithChildren([datetime]$Since) {
-  $ErrorActionPreference = 'Continue'
-  try { $children = @(Get-CimInstance -ClassName Win32_Process -Filter ('ParentProcessId = ' + $PID)) } catch { return }
+  $timer = [System.Diagnostics.Stopwatch]::StartNew()
+  $cleanup = 'none_found'
+  try { $children = @(Get-CimInstance -ClassName Win32_Process -Filter ('ParentProcessId = ' + $PID) -ErrorAction Stop) }
+  catch { return 'unconfirmed' }
   foreach ($child in $children) {
     if ($child.Name -eq 'conhost.exe') { continue }
-    if ($null -ne $child.CreationDate -and $child.CreationDate -lt $Since) { continue }
+    if ($child.CreationDate -isnot [datetime] -or $child.CreationDate -eq $Since) { $cleanup = 'unconfirmed'; continue }
+    if ($child.CreationDate -lt $Since) { continue }
+    # Leave time for the pipeline to stop within the host's grace period.
+    $remaining = 3000 - [int]$timer.ElapsedMilliseconds
+    if ($remaining -le 0) { return 'unconfirmed' }
+    $killer = $null
     try {
-      $info = New-Object System.Diagnostics.ProcessStartInfo ([IO.Path]::Combine([Environment]::SystemDirectory, 'taskkill.exe')), ('/PID ' + $child.ProcessId + ' /T /F')
-      $info.UseShellExecute = $false
-      $info.CreateNoWindow = $true
-      $info.RedirectStandardOutput = $true
-      $info.RedirectStandardError = $true
-      $killer = [System.Diagnostics.Process]::Start($info)
-      [void]$killer.WaitForExit(5000)
-    } catch { }
+      $killer = Start-ChildTreeStop $child.ProcessId
+      if (-not $killer.WaitForExit($remaining)) {
+        $cleanup = 'unconfirmed'
+        $killer.Kill()
+      } elseif ($killer.ExitCode -ne 0) { $cleanup = 'unconfirmed' }
+      elseif ($cleanup -ne 'unconfirmed') { $cleanup = 'reported_success' }
+    } catch { $cleanup = 'unconfirmed' }
+    finally { if ($null -ne $killer) { $killer.Dispose() } }
   }
+  return $cleanup
 }
 
 function Invoke-EdithRun($Request) {
@@ -219,19 +234,22 @@ function Invoke-EdithRun($Request) {
   # inherited stdout/stderr.
   $ps.Commands.Commands[0].MergeMyResults([System.Management.Automation.Runspaces.PipelineResultTypes]::Error, [System.Management.Automation.Runspaces.PipelineResultTypes]::Output)
   [void]$ps.AddCommand('Out-Default')
-  $since = [DateTime]::Now.AddMilliseconds(-250)
+  $since = [DateTime]::Now
   $async = $ps.BeginInvoke()
   $stopped = $false
+  $cleanup = 'not_requested'
   while (-not $async.IsCompleted) {
     $handles = [System.Threading.WaitHandle[]]@($async.AsyncWaitHandle, ([IAsyncResult]$global:edithPending).AsyncWaitHandle)
     if ([System.Threading.WaitHandle]::WaitAny($handles) -ne 1) { continue }
     $line = Receive-EdithLine
-    if ($null -eq $line) { Stop-EdithChildren $since; [System.Diagnostics.Process]::GetCurrentProcess().Kill() }
+    if ($null -eq $line) { [void](Stop-EdithChildren $since); [System.Diagnostics.Process]::GetCurrentProcess().Kill() }
     $control = ConvertFrom-EdithLine $line
     if ($null -ne $control -and $control.op -eq 'stop' -and $control.id -eq $Request.id -and -not $stopped) {
       $stopped = $true
-      Stop-EdithChildren $since
-      [void]$ps.BeginStop($null, $null)
+      if (-not $async.IsCompleted) { $cleanup = Stop-EdithChildren $since }
+      if (-not $async.IsCompleted) {
+        try { [void]$ps.BeginStop($null, $null) } catch { }
+      }
     }
   }
   $failure = $null
@@ -242,8 +260,12 @@ function Invoke-EdithRun($Request) {
     $wrapperCode = $edithRunspace.SessionStateProxy.GetVariable('__edith_exit')
     $edithRunspace.SessionStateProxy.PSVariable.Remove('__edith_exit')
   } catch { }
+  $pipelineStopped = $ps.InvocationStateInfo.State -eq [System.Management.Automation.PSInvocationState]::Stopped
   $exitCode = 1
-  if ($stopped) { $exitCode = $null }
+  if ($stopped -and $pipelineStopped) {
+    $exitCode = $requested
+    if ($null -eq $exitCode -and $null -ne $wrapperCode) { $exitCode = [int]$wrapperCode }
+  }
   elseif ($null -ne $failure) {
     while ($failure -is [System.Management.Automation.MethodInvocationException] -and $null -ne $failure.InnerException) { $failure = $failure.InnerException }
     [Console]::Error.WriteLine($failure.Message)
@@ -254,7 +276,7 @@ function Invoke-EdithRun($Request) {
   # break to a label that no loop has gets past the wrapper's own loop.
   else { [Console]::Error.WriteLine('The command ended before it finished (for example a break to a label that no enclosing loop has); the statements after that point did not run.') }
   $ps.Dispose()
-  return @{ exit_code = $exitCode; stopped = $stopped; cwd = (Get-EdithLocation); filesystem = (Test-EdithFileSystemLocation) }
+  return @{ exit_code = $exitCode; stopped = $stopped; pipeline_stopped = $pipelineStopped; child_cleanup = $cleanup; cwd = (Get-EdithLocation); filesystem = (Test-EdithFileSystemLocation) }
 }
 
 function Get-EdithStatus {
@@ -366,21 +388,23 @@ function decodePayload(text) {
 }
 
 // A marker ends the stream, but only a command exit code confirms completion.
-// A stopped pipeline reports null, and the host itself can report an error
-// after the command has already made changes.
-function decodeCommandReply(payload) {
+// The host itself can report an error after the command has already made
+// changes. An acknowledged Stop can come with or without an exit code, but
+// contradicts itself when Gizmo never asked for one.
+function decodeCommandReply(payload, stopRequested) {
   const reply = decodePayload(payload);
   if (reply?.error) return typeof reply.error === "string" ? { error: reply.error } : null;
-  if (reply?.stopped === true) return reply.exit_code === null ? reply : null;
-  if (reply?.stopped !== undefined && reply.stopped !== false) return null;
+  if (reply?.stopped !== undefined && typeof reply.stopped !== "boolean") return null;
+  if (reply?.stopped && !stopRequested) return null;
+  if (reply?.stopped && reply.exit_code === null) return reply;
   return Number.isSafeInteger(reply?.exit_code) ? reply : null;
 }
 
 // Splits one output stream of the host into per-request text. Text that
 // arrives while no request is waiting (late output from background
 // processes) is dropped and counted: the next result says that it arrived.
-// The last marker-length characters are held back so a marker split across
-// chunks is still recognised.
+// Only hold back a possible marker, so even short progress updates arrive
+// while the command is still running.
 export function createMarkerReader(stream) {
   const decoder = new StringDecoder("utf8");
   let carry = "";
@@ -394,12 +418,10 @@ export function createMarkerReader(stream) {
       const marker = `${END_MARKER}${target.id}:`;
       const at = rest.indexOf(marker);
       if (at < 0) {
-        let cut = Math.max(0, rest.length - (marker.length - 1));
-        // The spool encodes each chunk separately. A supplementary character
-        // straddling the retained suffix must reach it in one piece.
-        if (cut && rest.codePointAt(cut - 1) > 0xffff) cut--;
+        // A partial marker starts at a newline, never inside a surrogate pair.
+        carry = markerTail(rest, marker);
+        const cut = rest.length - carry.length;
         if (cut) target.onText(rest.slice(0, cut));
-        carry = rest.slice(cut);
         return;
       }
       if (at > 0) target.onText(rest.slice(0, at));
@@ -492,7 +514,12 @@ export async function launchLocalHost({ config, cwd, spawn: spawnProcess = spawn
         ORION_PS_CONFIG: Buffer.from(JSON.stringify(config), "utf8").toString("base64"),
       }),
     });
-  const exited = new Promise((resolve) => { child.once("exit", resolve); child.once("error", resolve); });
+  const exited = new Promise((resolve) => {
+    child.once("exit", resolve);
+    // A spawn failure has no PID. Once started, an error can instead mean
+    // that the attempt to end the process failed.
+    child.on("error", () => { if (!child.pid) resolve(); });
+  });
   return {
     pid: child.pid,
     stdout: child.stdout,
@@ -544,6 +571,43 @@ const CANCELLED_BEFORE = "Cancelled before execution; the command was not run.";
 const CLOSED_BEFORE = "The PowerShell session was closed; the command was not run.";
 
 const SESSION_LOST_NOTE = "Session state (variables, functions, imported modules, PSSessions, location) was lost; the next run_shell call starts a new session in the workspace.";
+
+// The host's "stopped" bit acknowledges the request. It can race with a
+// perfectly normal exit, and says nothing about the pipeline or its children.
+function reportStop(result, reply, reason, timeoutMs, endingSession) {
+  result.stop_requested = reason === "timed_out" ? "timeout" : "cancel";
+  result.stop_acknowledged = reply?.stopped === true;
+  if (typeof reply?.pipeline_stopped === "boolean") result.pipeline_stopped = reply.pipeline_stopped;
+  result.child_cleanup = "unconfirmed";
+  if (!endingSession) {
+    if (reply?.stopped === false) result.child_cleanup = "not_requested";
+    else if (["not_requested", "none_found", "reported_success"].includes(reply?.child_cleanup)) result.child_cleanup = reply.child_cleanup;
+  }
+
+  // Ending a native child can itself produce a numeric exit code before
+  // BeginStop runs. Keep that code without presenting this as a normal exit.
+  const childStop = result.stop_acknowledged && !["not_requested", "none_found"].includes(result.child_cleanup);
+  const completed = result.exit_code !== null && !result.pipeline_stopped && !childStop && !reply?.error;
+  const details = [];
+  if (reason === "timed_out") details.push(`The ${timeoutMs}ms timeout elapsed.`);
+  details.push(result.stop_acknowledged ? "The shell acknowledged Stop." : "The shell did not acknowledge Stop.");
+  if (result.pipeline_stopped) details.push("The PowerShell pipeline stopped.");
+  if (result.exit_code !== null) {
+    details.push(completed ? `The command completed with exit code ${result.exit_code}.` : `The command reported exit code ${result.exit_code}.`);
+  } else if (!result.pipeline_stopped) details.push("The command's outcome is unknown.");
+  if (result.child_cleanup === "unconfirmed") details.push("Child process cleanup is unconfirmed. Check for running processes before retrying.");
+  if (result.child_cleanup === "none_found") details.push("The shell found no new child processes.");
+  if (result.child_cleanup === "reported_success") details.push("Taskkill reported success for the child processes it found.");
+  if (reply?.error) details.push(String(reply.error));
+
+  if (completed) {
+    result.warnings = [details.join(" ")];
+    return;
+  }
+  result[reason] = true;
+  result.outcome_unknown = true;
+  result.error = details.join(" ");
+}
 
 // Never leave the model without a shell: run this call one-off.
 async function runOneOffAfterStartFailure(err, args, signal, onOutput) {
@@ -777,13 +841,15 @@ export class PowerShellSession {
     try { host.socket.write(encodeMessage(message)); return true; } catch { return false; }
   }
 
-  // Kills the host process tree and waits (bounded) for it to exit.
+  // Request tree cleanup. Only an observed exit confirms the host is gone.
   async #kill(host, reason) {
     if (this.#host === host) this.#host = null;
-    if (!host.alive) return;
-    await host.launched.kill();
-    await settlesWithin(host.exited, EXIT_WAIT_MS);
-    recordDiagnostic(`${this.#options.diagnosticName}_killed`, { kind: reason, duration_ms: Date.now() - host.startedAt });
+    if (!host.alive) return true;
+    try { await host.launched.kill(); } catch { /* still check for exit */ }
+    const ended = await settlesWithin(host.exited, EXIT_WAIT_MS);
+    if (!ended) host.socket?.destroy();
+    recordDiagnostic(`${this.#options.diagnosticName}_${ended ? "killed" : "kill_failed"}`, { kind: reason, duration_ms: Date.now() - host.startedAt });
+    return ended;
   }
 
   async #shutdown(reason) {
@@ -798,7 +864,7 @@ export class PowerShellSession {
       // Closing the pipe makes the host stop the running command's
       // processes and exit; kill the tree if it does not.
       try { host.socket?.destroy(); } catch { /* already closed */ }
-      if (!await settlesWithin(host.exited, EXIT_WAIT_MS)) await this.#kill(host, reason);
+      if (!await settlesWithin(host.exited, EXIT_WAIT_MS) && !await this.#kill(host, reason)) return { ended: false, pid: host.pid };
     }
     recordDiagnostic(`${this.#options.diagnosticName}_closed`, { kind: reason, duration_ms: Date.now() - host.startedAt });
     return { ended: true, pid: host.pid };
@@ -857,6 +923,7 @@ export class PowerShellSession {
       let stdoutDone = false;
       let stderrDone = false;
       let stopReason = null;
+      let endingSession = false;
       let settled = false;
       let timer = null;
       let graceTimer = null;
@@ -889,7 +956,7 @@ export class PowerShellSession {
           shell: this.#options.label,
           session: "persistent",
           cwd: reply?.cwd ?? this.#cwd,
-          exit_code: lost || stopReason ? null : reply?.exit_code ?? null,
+          exit_code: reply?.exit_code ?? null,
           stdout: "",
           stderr: "",
           duration_ms: Date.now() - startedAt,
@@ -899,18 +966,10 @@ export class PowerShellSession {
         if (!sent) {
           result.not_executed = true;
           result.error = "The PowerShell session ended before the command could be sent. Nothing ran.";
-        } else if (stopReason === "cancelled") {
-          result.cancelled = true;
-          result.error = lost
-            ? "Command was cancelled; it did not stop in time, so the session process tree was terminated. Any partial output above is incomplete."
-            : "Command was cancelled; the pipeline was stopped and processes it started were terminated. Session state was kept. Any partial output above is incomplete.";
-        } else if (stopReason === "timed_out") {
-          result.timed_out = true;
-          result.error = lost
-            ? `Command exceeded the ${timeoutMs}ms timeout and did not stop in time, so the session process tree was terminated. Increase timeout_ms or run a faster command.`
-            : `Command exceeded the ${timeoutMs}ms timeout; the pipeline was stopped and processes it started were terminated. Session state was kept. Increase timeout_ms or run a faster command.`;
+        } else if (stopReason) {
+          reportStop(result, reply, stopReason, timeoutMs, endingSession);
         } else if (lost) {
-          result.error = "The PowerShell session process ended during this command; its outcome is unknown.";
+          result.error = "The PowerShell session was lost during this command. Its outcome is unknown.";
         } else if (result.exit_code === null) {
           result.error = reply?.error ?? "The PowerShell session did not report a valid exit code. The command's outcome is unknown.";
         }
@@ -919,7 +978,7 @@ export class PowerShellSession {
           result.background_output = true;
           notes.push(backgroundOutputNote(idleChars));
         }
-        if (reply && !stopReason && STARTS_IN_SESSION_CONSOLE.test(command)) notes.push(SHARED_OUTPUT_NOTE);
+        if (reply && !result.pipeline_stopped && STARTS_IN_SESSION_CONSOLE.test(command)) notes.push(SHARED_OUTPUT_NOTE);
         if (replaced) {
           result.session_reset = true;
           notes.push(this.#options.replacedNote);
@@ -931,16 +990,22 @@ export class PowerShellSession {
           // Said here, so the next result need not repeat it.
           this.#lostUnreported = false;
           result.session_reset = true;
+          result.session_exit_confirmed = !host.alive;
+          if (host.alive) notes.push("The previous session process may still be running.");
           notes.push(this.#options.lostNote);
         }
         if (notes.length) result.note = [result.note, ...notes].filter(Boolean).join(" ");
         resolve(result);
       };
 
-      const abandon = () => this.#kill(host, stopReason ?? "lost").then(() => finish(true));
+      const abandon = () => {
+        if (settled || stdoutDone || endingSession) return;
+        endingSession = true;
+        this.#kill(host, stopReason ?? "lost").then(() => finish(true));
+      };
       const requestStop = (reason) => {
         // Once its reply arrived the command is over, though stderr may still drain.
-        if (stopReason || settled || stdoutDone) return;
+        if (stopReason || settled || stdoutDone || endingSession) return;
         stopReason = reason;
         clearTimeout(timer);
         if (!this.#send(host, { op: "stop", id })) { abandon(); return; }
@@ -948,7 +1013,8 @@ export class PowerShellSession {
       };
       const onAbort = () => requestStop("cancelled");
       const checkDone = () => {
-        if (!stdoutDone) return;
+        if (!stdoutDone || endingSession) return;
+        clearTimeout(graceTimer);
         if (stderrDone) { finish(false); return; }
         stderrTimer ??= setTimeout(() => finish(false), STDERR_MARKER_WAIT_MS);
       };
@@ -956,14 +1022,14 @@ export class PowerShellSession {
       host.stdout.expect({
         id,
         onText: (text) => { capture.append("stdout", text); live("stdout", text); },
-        onMarker: (payload) => { reply = decodeCommandReply(payload); stdoutDone = true; checkDone(); },
+        onMarker: (payload) => { reply = decodeCommandReply(payload, stopReason !== null); stdoutDone = true; checkDone(); },
       });
       host.stderr.expect({
         id,
         onText: (text) => { capture.append("stderr", text); live("stderr", text); },
         onMarker: () => { stderrDone = true; checkDone(); },
       });
-      host.onExit = () => { if (this.#host === host) this.#host = null; finish(!reply); };
+      host.onExit = () => { if (this.#host === host) this.#host = null; finish(endingSession || !reply); };
       signal?.addEventListener("abort", onAbort, { once: true });
       timer = setTimeout(() => requestStop("timed_out"), timeoutMs);
       sent = this.#send(host, { op: "run", id, script: buildSessionScript(command, cwd) });
