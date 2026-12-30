@@ -61,11 +61,12 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     return app;
   }
 
-  function checkCurrent(id, ref, unattended) {
+  function checkCurrent(id, ref, { unattended, guard }) {
     const current = accounts.current(id);
     if (!current || current.removing) throw disconnected();
     if (ref && ref !== current.ref) throw new AppProblem("The app account changed. Try again.", "changed");
     if (unattended && !current.scheduled) throw new AppProblem("Allow scheduled reads for this app in Settings, Accounts.", "disabled");
+    guard?.(current);
     return current;
   }
 
@@ -110,13 +111,13 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
 
   // Concurrent calendar and mail checks may need the same renewal. Read
   // the published credential again after a preceding check has finished.
-  async function renewGoogle(record, signal, guard) {
-    guard?.();
-    const current = checkCurrent(record.app, record.ref);
+  async function renewGoogle(record, connection) {
+    const { signal, guard } = connection;
+    const current = checkCurrent(record.app, record.ref, connection);
     const previous = await accounts.load(current);
     // A watch can lose scheduled access in the renewal queue or while
     // the keyring is opening. Recheck before sending a refresh request.
-    guard?.();
+    if (guard) checkCurrent(record.app, record.ref, connection);
     let next;
     try { next = await googleAccess(previous, { signal, fetchImpl }); }
     catch (error) {
@@ -132,13 +133,13 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     return next;
   }
 
-  async function withConnection(app, { signal, unattended, scope, guard, gmailInbox }, run) {
-    const record = checkCurrent(app.id, null, unattended);
-    guard?.();
+  async function withConnection(app, connection, run) {
+    const { signal, scope, gmailInbox } = connection;
+    const record = checkCurrent(app.id, null, connection);
     signal?.throwIfAborted();
     let credential;
     if (app.id === "google") {
-      const access = () => renewGoogle(record, signal, guard);
+      const access = () => renewGoogle(record, connection);
       refreshing = refreshing ? refreshing.then(access, access) : access();
       const pending = refreshing;
       try { credential = await pending; }
@@ -149,20 +150,17 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     }
     const request = appRequest(app, credential, { signal, fetchImpl, gmailInbox });
     const result = await run(async options => {
-      checkCurrent(app.id, record.ref, unattended);
-      guard?.();
+      checkCurrent(app.id, record.ref, connection);
       return request(options);
     }, record);
     signal?.throwIfAborted();
-    checkCurrent(app.id, record.ref, unattended);
-    guard?.();
+    checkCurrent(app.id, record.ref, connection);
     return result;
   }
 
   // Private to the watch adapter. A refresh may change keyRef, never ref.
   // Reconnecting even the same email address requires a new selection.
-  function gmailAccount(expected) {
-    const record = checkCurrent("google", expected?.ref, true);
+  function gmailBinding(record, expected) {
     if (record.session || record.scheduled !== true || !record.ref || !record.account ||
         (expected && (expected.ref !== record.ref || expected.address !== record.account))) {
       throw new AppProblem("Check the saved Google account.", "changed");
@@ -171,12 +169,16 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     return { ref: record.ref, address: record.account };
   }
 
+  function gmailAccount(expected) {
+    return gmailBinding(checkCurrent("google", expected?.ref, { unattended: true }), expected);
+  }
+
   // No generic request interface or additional action for app_read. Recheck
   // the binding and scheduled grant after renewal, on every GET and on return.
   async function gmailHeaders(account, selection, { signal, check } = {}) {
     if (!account?.ref) throw invalid();
     const app = find("google");
-    const guard = () => { gmailAccount(account); check?.(); };
+    const guard = record => { gmailBinding(record, account); check?.(); };
     const gmailInbox = selection.threadId === undefined && selection.inboxSince !== undefined;
     return withConnection(app, { signal, unattended: true, scope: "gmail", guard, gmailInbox },
       request => app.gmailHeaders(request, selection));
@@ -198,7 +200,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
       if (typeof args.action !== "string" || !Object.hasOwn(app.actions, args.action)) throw invalid();
       const action = app.actions[args.action];
       const input = inputsFor(action, args);
-      const record = checkCurrent(app.id, null, unattended);
+      const record = checkCurrent(app.id, null, { unattended });
       if (action.scope && !grantsFor(app, record).includes(action.scope)) {
         throw new AppProblem("This app does not have the requested access. Review its permissions in Settings, Accounts.", "permissions");
       }

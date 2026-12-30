@@ -116,9 +116,12 @@ async function readThread(service, account, threadId, check, now) {
 // Reuse the reply watch's permission, sign-in and sender checks. The
 // account reference stays in the host, including during trigger setup.
 export function gmailInbox(expected, { service = appService, policy = machinePolicy(), guard } = {}) {
-  function check(account) {
+  function checkAccess() {
     checkRules(policy);
     guard?.();
+  }
+  function check(account) {
+    checkAccess();
     try {
       const current = service.gmailAccount(account);
       if (!address(current.address)) throw new AppProblem(changed, 'changed');
@@ -128,7 +131,8 @@ export function gmailInbox(expected, { service = appService, policy = machinePol
   const account = check(expected);
   const self = mailbox(address(account.address));
   async function read(since) {
-    const messages = await readHeaders(service, account, { inboxSince: since }, () => check(account));
+    // gmailHeaders already verifies the saved account and address at each check.
+    const messages = await readHeaders(service, account, { inboxSince: since }, checkAccess);
     return messages.flatMap(message => {
       const row = metadata(message, message.threadId);
       if (!row || row.sent || !message.labelIds.includes('INBOX') ||

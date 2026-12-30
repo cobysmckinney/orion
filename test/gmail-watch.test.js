@@ -65,9 +65,10 @@ async function mailbox({ remember = true, scheduled = true, granted = ['gmail'] 
     if (path.at(-2) !== 'threads' || path.at(-1) !== threadId) throw new Error('wrong endpoint');
     return Response.json({ id: threadId, messages: box.messages, ...box.extra });
   }
-  const service = () => createAppService({ accounts: createAppAccounts({ vault }), catalog: [GOOGLE_APP],
+  const service = (reader = createAppAccounts({ vault })) => createAppService({ accounts: reader, catalog: [GOOGLE_APP],
     fetchImpl, googleAccess: box.rotate ? async previous => ({ ...previous, ...box.rotate }) : googleAccess });
-  box.service = service();
+  box.reader = createAppAccounts({ vault });
+  box.service = service(box.reader);
   const now = () => box.now;
   const picker = gmailPicker({ service: box.service, now });
   async function create({ mode = 'reply', botId = null, until = 62 } = {}) {
@@ -81,6 +82,67 @@ async function mailbox({ remember = true, scheduled = true, granted = ['gmail'] 
   };
   return Object.assign(box, { picker, create, run });
 }
+
+function conversations(box, count) {
+  box.messages = Array.from({ length: count }, (_, i) => ({
+    ...message('m' + (i + 1), box.start), threadId: 't' + (i + 1),
+  }));
+}
+
+for (const source of ['picker', 'Inbox']) {
+  test('the Gmail ' + source + ' checks the saved account once per GET and again before returning', async t => {
+    const box = await mailbox();
+    conversations(box, 20);
+    const current = t.mock.method(box.reader, 'current').mock;
+    const load = t.mock.method(box.reader, 'load').mock;
+    const guard = t.mock.fn();
+    const checks = [];
+    box.beforeResponse = () => checks.push(current.callCount());
+    const rows = source === 'picker' ? (await box.picker.threads()).rows
+      : await gmailInbox(null, { service: box.service, guard }).read(0);
+    assert.equal(rows.length, 20);
+    assert.equal(load.callCount(), 1);
+    assert.deepEqual(box.calls.map(call => call.options.method), Array(21).fill('GET'));
+    // Bind the mailbox, open the connection and check on each side of the credential load.
+    assert.equal(current.callCount(), 4 + box.calls.length + 1);
+    assert.deepEqual(checks, box.calls.map((_, index) => 5 + index));
+    if (source === 'Inbox') assert.equal(guard.mock.callCount(), current.callCount());
+  });
+}
+
+for (const last of [4, 5]) {
+  test('a reconnect during Gmail metadata response ' + last + ' stops the picker even at the end of a list', async () => {
+    const box = await mailbox();
+    conversations(box, 5);
+    box.beforeResponse = async () => {
+      if (!box.calls.at(-1).url.pathname.endsWith('/m' + last)) return;
+      await box.accounts.disconnect('google');
+      await box.connect();
+    };
+    await assert.rejects(box.picker.threads(), /sign-in changed/);
+    assert.equal(box.calls.length, 1 + last, 'no further batch starts after reconnecting');
+  });
+}
+
+test('Gmail keeps the same mailbox through key rotation but rechecks the grant between batches', async () => {
+  const box = await mailbox();
+  conversations(box, 5);
+  const inbox = gmailInbox(null, { service: box.service });
+  const before = box.accounts.current('google');
+  const credential = await box.accounts.load(before);
+  box.beforeResponse = async () => {
+    if (box.calls.at(-1).url.pathname.endsWith('/m4')) await box.accounts.rotate(before, credential);
+  };
+  assert.equal((await box.picker.threads()).rows.length, 5);
+  const rotated = box.accounts.current('google');
+  assert.equal(rotated.ref, before.ref);
+  assert.notEqual(rotated.keyRef, before.keyRef);
+  box.beforeResponse = async () => {
+    if (box.calls.at(-1).url.pathname.endsWith('/m4')) await box.accounts.rotate(rotated, { ...credential, granted: ['drive'] });
+  };
+  await assert.rejects(inbox.read(0), { reason: 'permissions' });
+  assert.match(box.calls.at(-1).url.pathname, /\/m4$/);
+});
 
 test('the picker issues expiring opaque choices and uses a brief link only to highlight a fresh result', async () => {
   const box = await mailbox();
