@@ -72,6 +72,24 @@ const googleField = (holder, field) => {
 };
 const signatureOf = (holder) => googleField(holder, "thought_signature");
 
+// The provider withheld a bad call. Give the model a fresh instruction, never
+// the rejected reply or finishMessage (which can contain arguments). Keep it
+// with the existing instructions, or on user-only routes, put it with the
+// last user message before any signed calls and their responses.
+export function googleToolCallCorrection(messages, mode) {
+  const format = mode === "native"
+    ? "send just one declared function call matching its schema."
+    : "write one gizmo: NAME({JSON}) line for a listed operation. Use plain text only. Do not call native functions.";
+  const content = "The provider rejected a malformed tool call. Nothing from that reply ran. " +
+    "For your next reply, use the results already in this conversation. Do not repeat completed steps. " +
+    "If a tool is still needed and allowed, " +
+    format + " Escape backslashes, quotes and newlines in JSON strings.";
+  const instruction = messages.find(message => message.role === "system" || message.role === "developer");
+  if (instruction) return [...messages, { role: instruction.role, content }];
+  const at = messages.findLastIndex(message => message.role === "user") + 1;
+  return messages.toSpliced(at, 0, { role: "user", content: "\n\n" + content });
+}
+
 // Some Foundry routes accept native declarations and return calls, then
 // reject the exchange on replay. For that retry only, label the completed
 // work as history. Keep the host IDs so parallel results stay attributable.
@@ -235,9 +253,6 @@ function finishReason(reason, calls) {
   if (reason === "STOP") return calls ? "tool_calls" : "stop";
   if (reason === "MAX_TOKENS") return "length";
   if (FILTERED.has(reason)) return "content_filter";
-  if (BAD_CALL.has(reason)) {
-    throw new Error(`The model sent a tool call the provider could not accept (${reason}). Try again, or select /tools bridge.`);
-  }
   throw new Error("The provider stopped the reply with an unrecognized finish reason.");
 }
 
@@ -268,10 +283,20 @@ function responseChunk(response, state) {
   }
   const chunk = { choices: [] };
   const usage = googleUsage(response.usageMetadata);
-  if (usage) chunk.usage = usage;
+  if (usage) {
+    chunk.usage = usage;
+    state.usage = usage;
+  }
   const candidates = Array.isArray(response.candidates) ? response.candidates : [];
   const candidate = candidates.find((entry) => isRecord(entry) && (entry.index ?? 0) === 0);
   if (!candidate) return chunk;
+  // A rejection applies to the whole candidate, even if it includes a
+  // partial functionCall that would fail the part checks below.
+  const reason = candidate.finishReason;
+  if (BAD_CALL.has(reason)) {
+    throw Object.assign(new Error(`The model sent a tool call the provider could not accept (${reason}). No calls from that reply ran.`),
+      { failureKind: "tool_call_rejected", finishReason: reason, usage: state.usage });
+  }
   const delta = {};
   const parts = Array.isArray(candidate.content?.parts) ? candidate.content.parts : [];
   for (const part of parts) {
@@ -296,7 +321,7 @@ function responseChunk(response, state) {
     }
     if (signature) delta.extra_content = { google: { thought_signature: signature } };
   }
-  chunk.choices.push({ index: 0, delta, finish_reason: finishReason(candidate.finishReason, state.calls) });
+  chunk.choices.push({ index: 0, delta, finish_reason: finishReason(reason, state.calls) });
   return chunk;
 }
 
