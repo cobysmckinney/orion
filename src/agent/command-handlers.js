@@ -86,6 +86,7 @@ export function installCommandHandlers(ctx) {
       const nextRecoveryId = `recovery-${makeSessionId()}`;
       (dependencies.saveRecovery ?? saveRecovery)(ctx.savedSessionState(saved, restored, pendingWorkspace), nextRecoveryId, recoveryOwner);
       ctx.releaseCheckpoint();
+      ctx.cancelPendingResume({ announce: true });
       ctx.cancelSideQuestion();
       ctx.generation++;
       ctx.resetBackgroundCompaction();
@@ -216,7 +217,13 @@ export function installCommandHandlers(ctx) {
   // /config (src/agent/config-command.js). A saved change reaches this chat
   // and the others the way a Settings change does.
   function configCommand(argument) {
-    const text = configCommandText(argument, { busy: Boolean(ctx.operation), onSaved: ctx.settingsChanged });
+    const text = configCommandText(argument, {
+      busy: Boolean(ctx.operation),
+      onSaved(entry) {
+        ctx.cancelPendingResume({ announce: true });
+        ctx.settingsChanged(entry);
+      },
+    });
     return display("Config", text);
   }
 
@@ -238,6 +245,8 @@ export function installCommandHandlers(ctx) {
       return display("Settings", "A request is active. Stop it or wait for completion before changing connection settings.");
     }
 
+    // Do not start a turn in the middle of editing the connection.
+    ctx.cancelPendingResume({ announce: true });
     while (!ctx.closed) {
       const apiUrl = process.env.API_URL || "";
       const items = [
@@ -471,6 +480,8 @@ export function installCommandHandlers(ctx) {
     try {
       const path = argument.replace(/^(["'])(.*)\1$/, "$2");
       const [attachment] = stageAttachmentsFromPaths(ctx.stagedAttachments, [path]);
+      // The new attachment belongs to the user's next message, never a retry.
+      ctx.cancelPendingResume({ announce: true });
       return display("Attach", `${attachment.name} will be attached to your next message.`);
     } catch (err) { return display("Attach", err.message); }
   }

@@ -36,13 +36,15 @@
 // again), the link removed without following it, then ~/.orion renamed to
 // ~/.edith.
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { chosenDataVariable, markedDataDir, folderMarker, DATA_FOLDER_MARKER, DATA_FOLDER_NAME, LEGACY_DATA_FOLDER_NAME } from "./data-dir.js";
 import { readEnv } from "./env-names.js";
+import { writeExclusiveFile } from "./file-writes.js";
 import { processAlive } from "./process-owner.js";
-import { homeTag, installRoot, liveRunningRecords } from "./update/versions.js";
+import { withStoreLockAsync } from "./store-file.js";
+import { folderId, homeTag, installRoot, liveRunningRecords } from "./update/versions.js";
 
 // The roles whose start moves the folder (src/update/boot-guard.js
 // launchRole): the processes that use the data folder as the signed-in user.
@@ -267,11 +269,25 @@ export function placeProblem({ home, legacy }, { env = process.env, platform = p
 
 // --- The steps ------------------------------------------------------------------
 
-// Writes the marker into folder (never through a link: folder is a folder).
+// Keep the identity of a new marker. A previous attempt may have left a
+// marker just before a crash, which is not ours to remove.
 function writeMarker(folder) {
   const path = join(folder, DATA_FOLDER_MARKER);
-  if (isFile(path)) return;
-  writeFileSync(path, MARKER_TEXT, { flag: "wx" });
+  if (isFile(path)) return null;
+  return writeExclusiveFile(path, fd => {
+    writeFileSync(fd, MARKER_TEXT);
+    return fstatSync(fd, { bigint: true });
+  });
+}
+
+function removeNewMarker(folder, id, marker) {
+  if (!marker || !id || entryKind(folder) !== "folder" || folderId(folder) !== id) return;
+  const path = join(folder, DATA_FOLDER_MARKER);
+  try {
+    const file = lstatSync(path, { bigint: true });
+    if (file.isFile() && file.dev === marker.dev && file.ino === marker.ino &&
+        file.birthtimeNs === marker.birthtimeNs && file.size === marker.size) unlinkSync(path);
+  } catch { /* a marker left behind is harmless */ }
 }
 
 // Makes legacy a link to moved: a junction on Windows (an absolute target;
@@ -302,12 +318,14 @@ function failure(step, error) {
 // The move itself, for a folder in the legacy state (no other check made):
 // { outcome: "moved" | "stayed" | "unlinked", reason?, step?, error? }.
 export function moveFolder(folders, { platform = process.platform, rename = renameSync, link = symlinkSync } = {}) {
-  try { writeMarker(folders.legacy); }
+  const id = folderId(folders.legacy);
+  if (!id || entryKind(folders.legacy) !== "folder") return { outcome: "stayed", reason: "changed" };
+  let marker;
+  try { marker = writeMarker(folders.legacy); }
   catch (error) { return { outcome: "stayed", reason: "marker", ...failure("marker", error) }; }
   try { rename(folders.legacy, folders.moved); }
   catch (error) {
-    // Nothing moved: the marker goes again, so ~/.edith is as it was.
-    try { unlinkSync(join(folders.legacy, DATA_FOLDER_MARKER)); } catch { /* harmless where it is */ }
+    removeNewMarker(folders.legacy, id, marker);
     const reason = error?.code === "EXDEV" ? "other_volume" : IN_USE_CODES.has(error?.code) ? "in_use" : error?.code === "EEXIST" || error?.code === "ENOTEMPTY" ? "taken" : "rename";
     return { outcome: "stayed", reason, ...failure("rename", error) };
   }
@@ -338,17 +356,47 @@ export function completeLink(folders, { platform = process.platform, link = syml
 // is not empty), its staging folder goes, and it uses the first one's.
 export function createFresh(folders, { platform = process.platform, link = symlinkSync, pid = process.pid } = {}) {
   const staging = join(folders.home, `${DATA_FOLDER_NAME}-new-${pid}-${Date.now().toString(36)}`);
+  let id, marker;
   try {
     mkdirSync(staging, { mode: 0o700 });
-    writeMarker(staging);
+    id = folderId(staging);
+    marker = writeMarker(staging);
     renameSync(staging, folders.moved);
   } catch (error) {
-    try { unlinkSync(join(staging, DATA_FOLDER_MARKER)); } catch { /* not written */ }
-    try { rmdirSync(staging); } catch { /* not made */ }
+    removeNewMarker(staging, id, marker);
+    try { if (id && folderId(staging) === id) rmdirSync(staging); } catch { /* no longer empty */ }
     return { outcome: "stayed", reason: "create", ...failure("create", error) };
   }
   const result = completeLink(folders, { platform, link, moved: true });
   return result.outcome === "moved" ? { outcome: "created" } : result;
+}
+
+// A host or a support command can finish the move while another checks
+// liveness. Serialize the synchronous steps under a lock outside either
+// folder, and only act on the directory that passed the check. A fresh
+// home and a link repair need no liveness check. Return the change's result
+// or why it was skipped, including any state another process left behind.
+async function changeDataFolder(current, { env, platform, packageRoot, pid, inUse }, change) {
+  const { home, state } = current;
+  const source = state === "fresh" ? null : state === "legacy" || state === "pinned" ? current.legacy : current.moved;
+  const id = source && folderId(source);
+  if (source && !id) return { reason: "unreadable" };
+  if (inUse) {
+    const busy = await inUse(source, { packageRoot, pid, home });
+    if (busy) return { reason: busy };
+  }
+  try {
+    return await withStoreLockAsync(join(home, ".gizmo-data-move"), () => {
+      const checked = dataFolderState({ home, env, platform });
+      if (checked.state !== state || checked.moved !== current.moved || (source && folderId(source) !== id)) {
+        return { reason: "changed", state: checked.state };
+      }
+      return { result: change() };
+    });
+  } catch (error) {
+    if (error.code === "ELOCKED" || IN_USE_CODES.has(error.code)) return { reason: "in_use" };
+    throw error;
+  }
 }
 
 // --- At a host's start ----------------------------------------------------------
@@ -367,18 +415,23 @@ export async function settleDataFolderAtStart({ role, packageRoot = null, home =
     if (readEnv(env, "SCHEDULED_CHILD") === "1") return { state: current.state, outcome: "none" };
     if (current.state !== "chosen" && realHomeUnderTest({ home, env, platform, temp })) return { state: current.state, outcome: "none", reason: "test_home" };
     switch (current.state) {
-      case "fresh": return { state: current.state, ...createFresh(current, { platform, pid }) };
-      case "unlinked": return { state: current.state, ...completeLink(current, { platform }) };
-      case "legacy": break;
+      case "fresh": case "unlinked": case "legacy": break;
       case "taken": case "both": case "linked": case "odd":
         return { state: current.state, outcome: "stayed", reason: current.state };
       default: return { state: current.state, outcome: "none" };
     }
-    const problem = place(current, { env, platform });
-    if (problem) return { state: current.state, outcome: "stayed", reason: problem };
-    const busy = await inUse(current.legacy, { packageRoot, pid, home });
-    if (busy) return { state: current.state, outcome: "stayed", reason: busy };
-    return { state: current.state, ...moveFolder(current, { platform }) };
+    if (current.state === "legacy") {
+      const problem = place(current, { env, platform });
+      if (problem) return { state: current.state, outcome: "stayed", reason: problem };
+    }
+    const checks = { env, platform, packageRoot, pid, inUse: current.state === "legacy" ? inUse : null };
+    const { state = current.state, reason, result } = await changeDataFolder(current, checks, () => {
+      if (current.state === "fresh") return createFresh(current, { platform, pid });
+      if (current.state === "unlinked") return completeLink(current, { platform });
+      return moveFolder(current, { platform });
+    });
+    if (state === "moved") return { state, outcome: "none" };
+    return result ? { state, ...result } : { state, outcome: "stayed", reason };
   } catch (error) {
     return { state: current?.state ?? "unknown", outcome: "stayed", reason: "error", ...failure("check", error) };
   }
@@ -419,8 +472,13 @@ export async function revertDataFolder({ home = homedir(), env = process.env, pl
   if (current.state === "pinned") return { outcome: "reverted", already: true };
   if (current.state === "legacy" || current.state === "fresh") return { outcome: "refused", reason: "not_moved" };
   if (!["moved", "unlinked"].includes(current.state)) return { outcome: "refused", reason: current.state };
-  const busy = await inUse(current.moved, { packageRoot, pid, home });
-  if (busy) return { outcome: "refused", reason: busy };
+  const { state, result, reason } = await changeDataFolder(current, { env, platform, packageRoot, pid, inUse },
+    () => revertFolder(current, platform));
+  if (state === "pinned") return { outcome: "reverted", already: true };
+  return result ?? { outcome: "refused", reason };
+}
+
+function revertFolder(current, platform) {
   const pin = join(current.moved, NO_MOVE_FILE);
   try {
     writeFileSync(pin, NO_MOVE_TEXT);
@@ -444,17 +502,45 @@ export async function revertDataFolder({ home = homedir(), env = process.env, pl
   catch { return { outcome: "reverted", backLink: false }; }
 }
 
-// Undoes a revert: the link at ~/.orion and the no-move file go, and the
-// folder moves now.
+// Keep the pin in the folder until the rename succeeds. Only the reverse
+// link has to go first, and only for the rename itself. A failed forward
+// link ("unlinked") means the data has moved and startup can repair it.
+function movePinnedFolder(current, { platform, rename, link }) {
+  const { legacy, moved } = current;
+  const kind = entryKind(moved);
+  const backLink = kind === "link" && linksTo(moved, legacy, platform);
+  if (!backLink && kind !== "missing") return { outcome: "stayed", reason: "taken" };
+  const id = folderId(legacy);
+  const result = moveFolder(current, { platform, link, rename(from, to) {
+    if (backLink) removeLink(to);
+    rename(from, to);
+  } });
+  if (result.outcome === "stayed") {
+    if (backLink && id && folderId(legacy) === id && entryKind(moved) === "missing") {
+      const restored = completeLink({ legacy: moved, moved: legacy }, { platform });
+      if (restored.outcome !== "repaired") return { ...result, backLink: false };
+    }
+  } else if (id && folderId(moved) === id) {
+    try { unlinkSync(join(moved, NO_MOVE_FILE)); } catch { /* ignored in the new folder */ }
+  }
+  return result;
+}
+
+// Undo a revert under one lock. Both liveness checks and the placement
+// check finish while the pin and the reverse link are still in place.
 export async function moveDataFolderNow({ home = homedir(), env = process.env, platform = process.platform, pid = process.pid,
-  packageRoot = null, inUse = folderInUse, place = placeProblem, temp = tmpdir() } = {}) {
+  packageRoot = null, inUse = folderInUse, place = placeProblem, temp = tmpdir(), rename = renameSync, link = symlinkSync } = {}) {
   if (realHomeUnderTest({ home, env, platform, temp })) return { outcome: "stayed", reason: "test_home" };
   const current = dataFolderState({ home, env, platform });
-  if (current.state === "pinned") {
-    const busy = await inUse(current.legacy, { packageRoot, pid, home });
-    if (busy) return { outcome: "stayed", reason: busy };
-    if (entryKind(current.moved) === "link" && linksTo(current.moved, current.legacy, platform)) removeLink(current.moved);
-    unlinkSync(join(current.legacy, NO_MOVE_FILE));
+  if (current.state !== "pinned" || readEnv(env, "SCHEDULED_CHILD") === "1") {
+    return settleDataFolderAtStart({ role: "terminal", home, env, platform, pid, packageRoot, inUse, place, temp });
   }
-  return settleDataFolderAtStart({ role: "terminal", home, env, platform, pid, packageRoot, inUse, place, temp });
+  const preflight = async (folder, options) => {
+    const busy = await inUse(folder, options);
+    return busy || place(current, { env, platform }) || inUse(folder, options);
+  };
+  const { state = current.state, reason, result } = await changeDataFolder(current, { env, platform, packageRoot, pid, inUse: preflight },
+    () => movePinnedFolder(current, { platform, rename, link }));
+  if (state === "moved") return { state, outcome: "none" };
+  return result ? { state, ...result } : { state, outcome: "stayed", reason };
 }

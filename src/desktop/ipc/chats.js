@@ -59,7 +59,7 @@ export default [
   chats('close', 'chats:close', {
     params: [chat()],
     returns: '`{ closed, sessionId, activeChatId }`',
-    notes: 'Cancels work (bounded, 5 s), saves a recovery checkpoint, quits the agent. Closing the active chat activates the most recently used remaining chat (open ones first); closing the last chat opens a new one.',
+    notes: 'End session keeps a specialist open while busy, with staged files or browser notes, or if its messages and reports could not be saved. The window checks drafts and failed sends first. Closing a general chat cancels work (bounded, 5 s) and saves a checkpoint. Closing the active chat activates the most recently used remaining chat (open ones first). Closing the last chat opens a new one.',
   }),
   chats('rename', 'chats:rename', {
     params: [chat(), arg('title')],

@@ -1,0 +1,1 @@
+Gizmo keeps linked memories in the same project and application so an old link cannot hide an unrelated fact later. If an older version already moved a replacement elsewhere, you can still edit it or return it to the original scope. Memory search hides links across scopes.

@@ -6,13 +6,13 @@
 //   "every 30m" / "every 2h" / "every 1d"
 //   "at 2026-09-26 09:00"  once
 import { randomUUID } from "node:crypto";
-import { workspaceDirectory } from "./workspace.js";
-import { withComputer } from "./bot-computer.js";
+import { isExistingDirectory, workspaceDirectory } from "./workspace.js";
+import { botComputer, checkBotFolder, isManagedFolder, withComputer } from "./bot-computer.js";
 import { SCHEDULE_PATH } from "./constants.js";
 import { readTunables } from "./config.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { defineStore, formatJson } from "./core/store.js";
-import { MAX_BOTS, isBotJob, isBotId, scheduledEntries, storedProfiles } from "./bot-tasks.js";
+import { MAX_BOTS, isBotJob, isBotId, ownerOf, scheduledEntries, storedProfiles } from "./bot-tasks.js";
 import { checkSpecialty } from "./bot-profile.js";
 import { BRIEF_SCOPE, briefFields, isBriefFollowUp, withBriefScope } from "./daily-brief.js";
 import { WATCH_KINDS, isReplyWatch } from "./outlook-watch.js";
@@ -22,7 +22,7 @@ export { isBotJob } from "./bot-tasks.js";
 import { oneLine } from "./plain-text.js";
 import { JOB_APPROVAL_MODES, UNATTENDED_MODE_NOTES, modeName } from "./approval-wording.js";
 import { toolDefinition, param } from "./features/tool-definition.js";
-import { MAX_PROMPT_CHARS, MAX_NAME_CHARS, parseSchedule, nextRunAfter, sameSchedule, scheduleSlot,
+import { MAX_PROMPT_CHARS, MAX_NAME_CHARS, ONE_TIME, parseSchedule, nextRunAfter, sameSchedule, scheduleSlot,
   cronWallTime, localScheduleSlot } from "./schedule-spec.js";
 export { parseSchedule, nextRunAfter, sameSchedule };
 
@@ -187,6 +187,39 @@ const identifiedJob = (job) => job && typeof job.id === "string";
 // Importing it over an intact schedule would silently lose the rest.
 export function checkScheduleImport(text) {
   if (!parseScheduleFile(text).jobs.every(identifiedJob)) throw new Error("Incomplete scheduled tasks file.");
+}
+
+// Only process registrations belong to the source computer. Keep a running
+// claim (including a watch's check marker) so ordinary scheduler recovery
+// can find an already saved report or record an interruption, never replay it.
+// Work on the transfer's raw JSON to preserve fields from other versions.
+export function detachScheduleProcesses(data) {
+  let changed = false;
+  function detach(job) {
+    if (!job || typeof job !== "object") return;
+    for (const field of ["child_pid", "child_started", "child_identity"]) {
+      if (!Object.hasOwn(job, field)) continue;
+      delete job[field];
+      changed = true;
+    }
+    // A stale one-off slot must not become due again after recovery.
+    // Run now can leave a separate, later appointment intact.
+    if (job.last_status === "running" && typeof job.next_run_at === "string" && typeof job.schedule === "string" &&
+        ONE_TIME.test(job.schedule.trim().replace(/\s+/g, " ")) &&
+        !(typeof job.last_run_at === "string" && Date.parse(job.next_run_at) > Date.parse(job.last_run_at))) {
+      job.next_run_at = null;
+      if (!isBotJob(job)) Object.assign(job, { enabled: false, disabled_reason: "completed" });
+      changed = true;
+    }
+  }
+  if (Array.isArray(data?.jobs)) for (const job of data.jobs) {
+    detach(job);
+    if (isBotJob(job) && Array.isArray(job.bot_tasks)) job.bot_tasks.forEach(detach);
+  }
+  for (const list of ["briefFollowUps", ...WATCH_LISTS.map(kind => kind + "Watches")]) {
+    if (Array.isArray(data?.[list])) data[list].forEach(detach);
+  }
+  return changed;
 }
 
 const scheduleStores = new Map();
@@ -414,6 +447,14 @@ function checkBotLimit(jobs, max = MAX_BOTS) {
   if (jobs.filter(isBotJob).length >= max) throw new Error(`At most ${max} bots.`);
 }
 
+// Finished one-offs keep their ids and reports without reserving a slot.
+// Count under the schedule lock, including paused tasks and bot profiles.
+function checkJobLimit(jobs, added, now = Date.now()) {
+  if (jobs.length + added <= MAX_JOBS) return;
+  const reserved = jobs.filter(job => !oneOffRan(job, now)).length;
+  if (reserved + added > MAX_JOBS) throw new Error(`At most ${MAX_JOBS} scheduled tasks.`);
+}
+
 function addJobPlan(fields, check) {
   const job = createJob(fields);
   // Validate a starter task before creating the folder. Store both records
@@ -425,7 +466,7 @@ function addJobPlan(fields, check) {
   return {
     change: (jobs) => {
       check?.(jobs);
-      if (jobs.length + (task ? 2 : 1) > MAX_JOBS) throw new Error(`At most ${MAX_JOBS} scheduled tasks.`);
+      checkJobLimit(jobs, task ? 2 : 1);
       if (job.id === task?.id || jobs.some(item => item.id === job.id || item.id === task?.id)) throw new Error("Could not assign a unique task id. Try again.");
       if (isBotJob(job)) {
         checkBotLimit(jobs);
@@ -454,6 +495,21 @@ export async function addJobAsync(fields, path = SCHEDULE_PATH, check) {
 
 export function findJob(id, path = SCHEDULE_PATH) {
   return readJobs(path).find((job) => job.id === id) ?? null;
+}
+
+// Check the same working folder at launch and when claiming an event.
+// Under the schedule lock use the owner's profile from that very update.
+export function jobWorkspaceMissing(job, jobs) {
+  try {
+    const owner = job.ownerBotId ? (jobs ?? readJobs()).find(entry => entry.id === job.ownerBotId) : job;
+    if (job.ownerBotId && (!isBotJob(owner) || job.workspace !== owner.workspace)) return true;
+    const folder = isBotJob(owner) && botComputer(owner).folder;
+    if (folder || (ownerOf(job) && job.workspace && isManagedFolder(job.workspace))) {
+      checkBotFolder(folder || job.workspace);
+      return false;
+    }
+    return Boolean(job.workspace) && !isExistingDirectory(job.workspace);
+  } catch { return true; }
 }
 
 function removeJobPlan(id, check) {
@@ -536,6 +592,7 @@ function updateJobPlan(id, changes, now) {
         // A one-off that has had its run was turned off by the scheduler, not
         // paused by the user: a new schedule puts it back on (#675).
         if (oneOffRan(job, now)) {
+          checkJobLimit(jobs, 1, now);
           next.enabled = true;
           delete next.disabled_reason;
           delete next.pause_after_run;
@@ -588,6 +645,7 @@ function convertJobPlan(id, maxBots) {
       if (isEventTask(job)) throw new Error("An event trigger cannot become a bot.");
       if (job.kind !== undefined) throw new Error("Only a task Gizmo carries out with a model can become a bot; this one runs checks directly.");
       if (job.last_status === "running") throw new Error(`${job.name} is running; make it a bot once the run has finished.`);
+      if (oneOffRan(job)) checkJobLimit(jobs, 1);
       found.job = { ...job, kind: "bot" };
       delete found.job.continuity;
       delete found.job.history_generation;
@@ -633,17 +691,20 @@ function enabledPlan(id, enabled, now) {
   const change = (jobs) => jobs.map((job) => {
     if (job.id !== id) return job;
     const { pause_after_run: _queuedRun, disabled_reason: _reason, recovered_paused: _recovered, ...rest } = job;
+    // Cancelling a completed task's extra Run now leaves it completed.
+    const completed = oneOffRan(job, now);
     // A second Resume must not postpone a due slot or cancel Run now.
     // If this was a single run of a paused task, leave it on afterwards.
     if (enabled && job.enabled && job.next_run_at) {
       found.job = job.pause_after_run ? rest : job;
-      return found.job;
+    } else {
+      if (enabled && isEventTask(job)) throw new Error("Resume the trigger from Tasks to check its source first.");
+      const next = enabled ? resumeSlot(job, now) : null;
+      found.job = { ...rest, enabled, next_run_at: next ? new Date(next).toISOString() : null,
+        ...(isWatch(job) && { watch_revision: randomUUID() }),
+        ...(!enabled && !isBotJob(job) && { disabled_reason: completed ? "completed" : "paused" }) };
     }
-    if (enabled && isEventTask(job)) throw new Error("Resume the trigger from Tasks to check its source first.");
-    const next = enabled ? resumeSlot(job, now) : null;
-    found.job = { ...rest, enabled, next_run_at: next ? new Date(next).toISOString() : null,
-      ...(isWatch(job) && { watch_revision: randomUUID() }),
-      ...(!enabled && !isBotJob(job) && { disabled_reason: "paused" }) };
+    if (enabled && completed) checkJobLimit(jobs, 1, now);
     return found.job;
   });
   return { change, result: foundJob(found, id) };
