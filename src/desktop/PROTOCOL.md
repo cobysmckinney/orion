@@ -768,7 +768,7 @@ permission (camera, screen, notifications, ...) is refused.
 | `status()` | `DictationView` | Poll it (the page uses 500 ms) while `phase` is `downloading`. |
 | `download()` | `DictationView` | Starts the one-time model download (files pinned by size and SHA-256 in `src/dictation/parakeet-model.json`, from the `model-<id>` GitHub release, or the website's `models/<id>/` where it lacks a file) and resolves at once. |
 | `cancel()` | `DictationView` | Stops a download; files already verified are kept for the next try. |
-| `remove()` | `DictationView` | Deletes the model from `~/.orion/models`. Refused while it downloads or transcribes. |
+| `remove()` | `DictationView` | Deletes an installed model or partial download from `~/.orion/models`. Refused while it downloads or transcribes. |
 | `prepare()` | `boolean` | A recording started: loads the model while the user speaks. False when it is not installed. |
 | `transcribe(samples, { recordingId, draft })` | `string` | `samples`: a `Float32Array` of 16 kHz mono audio, 0.2 s to 5 min, values within ±1.5; checked by the preload and again in main. The text, trimmed (empty when nothing was heard). `draft: true` marks a live preview of an utterance still being spoken: it is not recorded in diagnostics. |
 | `cancelTranscription(recordingId)` | `boolean` | Stops only pending decodes for this recording. Returns false if none remain. |
@@ -783,7 +783,10 @@ Filler sounds (um, uh, ...) are removed in the page, and
 the microphone, filler and pause choices live in the window's own storage
 (`renderer/dictation-prefs.js`); main never sees them.
 
-`DictationView`: `{ supported, installed, phase, progress, error, transcribing, model: { name, license, licenseUrl, size }, sampleRate, maxSeconds }`.
+`DictationView`: `{ supported, installed, retainedBytes, phase, progress, error, transcribing, model: { name, license, licenseUrl, size }, sampleRate, maxSeconds }`.
+`retainedBytes` counts model files on disk even after a cancellation or restart.
+It can equal `model.size` before setup finishes. Only `installed` means the
+model is ready. Resuming checks the saved files before fetching missing ones.
 `supported` is false where npm did not install sherpa-onnx's package for
 this platform; the composer then shows no microphone (nor does the website
 demo, which has no `dictation`). `phase` is `idle`, `downloading` (with

@@ -11,6 +11,7 @@ import { SCENARIOS } from "../site/demo/scenarios.js";
 
 const { PromptCard } = await import("../src/desktop/renderer/ApprovalCard.jsx");
 const { Composer } = await import("../src/desktop/renderer/Composer.jsx");
+const { DictationSetup } = await import("../src/desktop/renderer/Dictation.jsx");
 const { Turn } = await import("../src/desktop/renderer/Turn.jsx");
 const { ProvidersSettings, CheckResult, ServiceChoice } = await import("../src/desktop/renderer/ProvidersSettings.jsx");
 const { ANSWER_PLACEHOLDER } = await import("../src/approval-wording.js");
@@ -287,6 +288,33 @@ test("a specialist keeps its chat's model picker while its profile loads or is u
     assert.ok(html.includes(bot.profileStatus));
     assert.doesNotMatch(html, /bot-panel-tabs|Set up a schedule/);
   }
+});
+
+test("Dictation shows saved files and offers partial removal only in Settings when the download has stopped", () => {
+  const model = { name: "Test model", size: 663_000_000, license: "Test license" };
+  const setup = (overrides, onRemove = NOOP) => markup(DictationSetup, {
+    view: { model, phase: "idle", installed: false, retainedBytes: 0, ...overrides }, onRemove,
+  });
+  assert.match(setup({}), /Download \(663 MB\)/);
+  assert.doesNotMatch(setup({}), /Resume|Remove|Ready/);
+  for (const retainedBytes of [654_000_000, model.size]) {
+    const partial = setup({ retainedBytes });
+    assert.match(partial, new RegExp(`${retainedBytes / 1_000_000} MB saved`));
+    assert.match(partial, /Resume download.*Remove partial download/);
+    assert.doesNotMatch(partial, /Ready|Remove the model/);
+  }
+  const failed = setup({ phase: "error", error: "Interrupted", retainedBytes: 1_000_000 });
+  assert.match(failed, /Interrupted/);
+  assert.match(failed, /Resume download.*Remove partial download/);
+  const offer = setup({ retainedBytes: model.size }, null);
+  assert.match(offer, /Resume download/);
+  assert.doesNotMatch(offer, /Remove|Ready/);
+  const downloading = setup({ retainedBytes: model.size, phase: "downloading" });
+  assert.match(downloading, /Cancel/);
+  assert.doesNotMatch(downloading, /Resume|Remove|Ready/);
+  const installed = setup({ installed: true, retainedBytes: model.size });
+  assert.match(installed, /Ready.*Remove the model/);
+  assert.doesNotMatch(installed, /Resume|Remove partial download/);
 });
 
 test("the message box: Send when idle, Follow up while a task runs, closed while a question waits (#749)", () => {

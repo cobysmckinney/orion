@@ -20,7 +20,7 @@ export default [
   }),
   dictation('remove', 'dictation-remove', {
     returns: '`DictationView`',
-    notes: 'Deletes the model from `{dataDir}/models`. Refused while it downloads or transcribes.',
+    notes: 'Deletes an installed model or partial download from `{dataDir}/models`. Refused while it downloads or transcribes.',
   }),
   // A recording started: main loads the model while the user speaks.
   dictation('prepare', 'dictation-prepare', {

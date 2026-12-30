@@ -170,8 +170,13 @@ window.a11yDemo = {
     const mic = window.a11yDemo.mic = { devices: Promise.withResolvers(), words: Promise.withResolvers(),
       opens: 0, stops: 0, worklets: 0, closes: 0, connections: 0, decodes: [], cancelled: [] };
     const original = { ...api.dictation };
-    const model = { name: 'Test speech model', license: 'Test license', size: 1024 };
-    api.dictation.status = async () => ({ supported: true, installed: true, phase: 'idle', maxSeconds: 300, model });
+    const model = { name: 'Test speech model', license: 'Test license', size: 663_000_000 };
+    mic.view = { supported: true, installed: true, retainedBytes: model.size, phase: 'idle', maxSeconds: 300, model };
+    const update = changes => (mic.view = { ...mic.view, ...changes });
+    api.dictation.status = async () => mic.view;
+    api.dictation.download = async () => update({ phase: 'downloading', progress: { received: 0, total: model.size } });
+    api.dictation.cancel = async () => update({ phase: 'idle', progress: null });
+    api.dictation.remove = async () => update({ installed: false, retainedBytes: 0 });
     api.dictation.prepare = async () => true;
     api.dictation.transcribe = async (_samples, { draft, recordingId }) => {
       mic.decodes.push(recordingId);

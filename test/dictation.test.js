@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { getEventListeners } from "node:events";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { downloadModel, modelBaseUrl, modelInstalled, modelPaths, modelSize, readModelManifest, removeModel, validateModelManifest } from "../src/dictation/model.js";
@@ -80,18 +80,76 @@ test("cancellation before a model download leaves an installed model alone", asy
   assert.deepEqual(requests, []);
 });
 
-test("cancelling after the final model file was verified leaves files for a retry without marking it installed", async t => {
-  const directory = temporaryFolder("orion-final-model-", t);
-  const { manifest, downloads, requests, served } = fakeModel();
-  for (const [file, contents] of Object.entries(served)) writeFileSync(join(directory, file), contents);
-  const controller = new AbortController();
-  const options = { directory, downloads, baseUrl: "https://example.test/m/" };
-  await assert.rejects(downloadModel(manifest, { ...options, signal: controller.signal,
-    onProgress: ({ received, total }) => { if (received === total) controller.abort(); } }), { name: "AbortError" });
-  assert.equal(modelInstalled(manifest, directory), false);
-  await downloadModel(manifest, options);
-  assert.ok(modelInstalled(manifest, directory));
-  assert.deepEqual(requests, []);
+for (const action of ["resume", "remove"]) {
+  test(`cancelling after the final model file was verified leaves the full size to ${action} without marking it installed`, async t => {
+    const directory = temporaryFolder("orion-final-model-", t);
+    const { manifest, downloads, requests, served } = fakeModel();
+    for (const [file, contents] of Object.entries(served)) writeFileSync(join(directory, file), contents);
+    const controller = new AbortController();
+    const options = { directory, downloads, baseUrl: "https://example.test/m/" };
+    await assert.rejects(downloadModel(manifest, { ...options, signal: controller.signal,
+      onProgress: ({ received, total }) => { if (received === total) controller.abort(); } }), { name: "AbortError" });
+    assert.equal(modelInstalled(manifest, directory), false);
+    const fresh = createDictationController({ manifest, directory, downloads, supported: true });
+    assert.deepEqual([fresh.view().installed, fresh.view().retainedBytes], [false, modelSize(manifest)]);
+    if (action === "remove") {
+      assert.equal(fresh.remove().retainedBytes, 0);
+      assert.equal(existsSync(directory), false);
+    } else {
+      await downloadModel(manifest, options);
+      assert.ok(modelInstalled(manifest, directory));
+      assert.equal(fresh.view().retainedBytes, modelSize(manifest));
+    }
+    assert.deepEqual(requests, []);
+  });
+}
+
+test("Settings can remove a verified component after cancellation and download the model again", async t => {
+  const directory = temporaryFolder("partial-model-", t);
+  const { manifest, downloads, requests } = fakeModel();
+  const secondFile = Promise.withResolvers();
+  let transfer, pause = true;
+  const controller = createDictationController({ manifest, directory, supported: true,
+    download: (model, options) => (transfer = downloadModel(model, options)),
+    downloads: { async retrieve(url, receive, { signal }) {
+      if (pause && url.endsWith("decoder.onnx")) {
+        pause = false;
+        receive(Buffer.from("dec"));
+        secondFile.resolve();
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+      }
+      return downloads.retrieve(url, receive);
+    } },
+  });
+  t.after(() => controller.dispose());
+  assert.equal(controller.download().retainedBytes, 0);
+  await secondFile.promise;
+  const bytes = manifest.files[0].size;
+  assert.equal(controller.view().progress.received, bytes + 3);
+  assert.equal(controller.view().retainedBytes, bytes, "the unfinished .part file is not retained");
+  assert.throws(() => controller.remove(), /Cancel the download first/);
+  controller.cancel();
+  await assert.rejects(transfer, { name: "AbortError" });
+  const view = controller.view();
+  assert.deepEqual([view.phase, view.progress, view.installed, view.retainedBytes], ["idle", null, false, bytes]);
+  assert.equal(controller.remove().retainedBytes, 0);
+  assert.equal(existsSync(directory), false);
+  requests.length = 0;
+  controller.download();
+  await transfer;
+  assert.ok(controller.view().installed);
+  assert.deepEqual(requests.map(url => url.split("/").pop()), manifest.files.map(entry => entry.file));
+});
+
+test("retained bytes count only the actual files named by the model manifest", t => {
+  const directory = temporaryFolder("partial-model-size-", t);
+  const { manifest, downloads } = fakeModel();
+  const controller = createDictationController({ manifest, directory, downloads, supported: true });
+  writeFileSync(join(directory, "encoder.onnx"), "tiny");
+  mkdirSync(join(directory, "decoder.onnx"));
+  writeFileSync(join(directory, "other.txt"), "unrelated");
+  assert.equal(controller.view().retainedBytes, 4);
+  assert.equal(controller.view().installed, false);
 });
 
 test("a tampered model file is deleted and nothing is marked installed; a retry fetches only what is missing", async t => {

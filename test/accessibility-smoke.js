@@ -1366,10 +1366,33 @@ async function checkDictation() {
   await until(`!${input}.readOnly && !${input}.value`, 'canceling dictation leaves an empty draft');
   await click('.failed-send-actions button:nth-child(2)');
   await until(`${input}.value === 'Unread while speaking' && !document.querySelector('.failed-send')`, 'the returned instructions are recoverable');
+  await checkPartialDictationDownload();
+  assert.equal(await js(input + '.value'), 'Unread while speaking', 'removing the partial model keeps the recovered draft');
   await js(`${mic}.restore()`);
   await selectWork(previous);
   await until("!!document.querySelector('#messages .turn')", 'back in the original chat');
   await compose('');
+}
+
+async function checkPartialDictationDownload() {
+  // All files were saved, but setup stopped before marking them complete.
+  await js('a11yDemo.mic.view = { ...a11yDemo.mic.view, installed: false }; true');
+  await click('#settings');
+  await click('#settings-tab-general');
+  const setup = '#settings-dictation .dictation-setup';
+  const text = `document.querySelector('${setup}')?.textContent`;
+  await until(`${text}?.includes('663 MB saved') && ${text}.includes('Remove partial download')`, 'Settings offers to remove a partial download');
+  await check('dictation partial download', { keys: false });
+  await click(`${setup} .dictation-download`);
+  await until(`${text}.includes('Cancel') && !${text}.includes('Remove')`, 'resuming hides removal while downloading');
+  await click(`${setup} .dictation-progress button`);
+  await click(`${setup} .update-row .outline-button`);
+  await until(`${text}.includes('Remove (frees 663 MB)')`, 'partial removal asks for confirmation with the saved size');
+  assert.equal(await js('a11yDemo.mic.view.retainedBytes'), 663_000_000);
+  await click(`${setup} .armed`);
+  await until(`${text}.includes('Download (663 MB)') && !${text}.includes('Remove')`, 'removing restores the initial download action');
+  await click('#place-back');
+  await until("!!document.getElementById('input')", 'back to chat after removing the partial download');
 }
 
 // A whole-window panel hides the composer without unmounting it. Cover

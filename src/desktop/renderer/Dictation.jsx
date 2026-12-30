@@ -26,22 +26,29 @@ function useDictationStatus(onError) {
 
 // What dictation needs and the download's progress (the composer's prompt
 // and Settings both show it).
-function DictationSetup({ view, onDownload, onCancel, onRemove }) {
-  const { model, progress } = view;
+export function DictationSetup({ view, onDownload, onCancel, onRemove }) {
+  const { model, progress, installed, retainedBytes } = view;
+  const downloading = view.phase === 'downloading';
+  const partial = !installed && !downloading && retainedBytes > 0;
   const percent = progress?.total ? Math.min(100, Math.floor((progress.received / progress.total) * 100)) : 0;
   return <div className="dictation-setup vstack">
-    <p>Dictation turns your speech into text on this computer with {model.name}; your voice never leaves it.
-      {!view.installed && ` It needs a one-time ${byteLabel(model.size)} download.`}</p>
+    <p>Dictation turns your speech into text on this computer with {model.name}. Your voice never leaves it.
+      {!installed && !partial && ` It needs a one-time ${byteLabel(model.size)} download.`}</p>
     <small className="page-note">{model.license}{model.licenseUrl && <> (<a href={model.licenseUrl} onClick={event => { event.preventDefault(); api.openExternal(model.licenseUrl).catch(() => {}); }}>terms</a>)</>}.</small>
-    {view.phase === 'downloading' && <div className="dictation-progress hstack" role="status">
+    {downloading && <div className="dictation-progress hstack" role="status">
       <progress max={100} value={percent} aria-label="Download progress" />
       <span>{percent}% of {byteLabel(model.size)}</span>
       <Button small onClick={onCancel}>Cancel</Button>
     </div>}
     {view.phase === 'error' && <FormError>{view.error}</FormError>}
-    {view.phase !== 'downloading' && !view.installed && <Button variant="primary" small className="dictation-download" onClick={onDownload}>
-      Download ({byteLabel(model.size)})</Button>}
-    {view.installed && onRemove && <div className="update-row">
+    {partial && <p role="status">{byteLabel(retainedBytes)} saved. Resume to check the files and finish setup.</p>}
+    {!downloading && !installed && <div className="update-row wrap-row">
+      <Button variant="primary" small className="dictation-download" onClick={onDownload}>
+        {partial ? 'Resume download' : `Download (${byteLabel(model.size)})`}</Button>
+      {partial && onRemove && <ConfirmButton className="outline-button small-button" confirmLabel={`Remove (frees ${byteLabel(retainedBytes)})`}
+        onConfirm={onRemove}>Remove partial download</ConfirmButton>}
+    </div>}
+    {!downloading && installed && onRemove && <div className="update-row">
       <span className="tag tag-sage">Ready</span>
       <ConfirmButton className="outline-button small-button" confirmLabel={`Remove (frees ${byteLabel(model.size)})`} onConfirm={onRemove}>Remove the model</ConfirmButton>
     </div>}
@@ -263,7 +270,9 @@ export function DictationButton({ disabled, field, onStart, onText, onEnd, onErr
   const label = recording ? 'Stop dictating' : pending ? 'Cancel dictation' : 'Dictate';
   const title = recording ? `Click or press Enter to finish${pauseSeconds ? `, or pause for ${pauseSeconds} seconds` : ''}. Escape discards what you said.`
     : pending ? `${phase === 'starting' ? 'Starting dictation' : 'Finishing the text'}… Click or press Escape to cancel.`
-    : view.installed ? 'Dictate: your words appear as you speak' : 'Dictate (needs a one-time download)';
+    : view.installed ? 'Dictate: your words appear as you speak'
+    : view.phase === 'downloading' ? 'Dictation download in progress'
+    : view.retainedBytes > 0 ? 'Resume dictation setup' : 'Dictate (needs a one-time download)';
 
   return <div className="dictation hstack">
     {offer && <div className="dictation-offer" role="dialog" aria-label="Set up dictation">

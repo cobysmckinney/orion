@@ -9,7 +9,7 @@
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import { recordDiagnostic } from '../diagnostics.js';
-import { downloadModel, modelDirectory, modelInstalled, modelPaths, modelSize, readModelManifest, removeModel } from '../dictation/model.js';
+import { downloadModel, modelDirectory, modelInstalled, modelPaths, modelSize, readModelManifest, removeModel, retainedModelBytes } from '../dictation/model.js';
 import { createTranscriber, MAX_SECONDS, SAMPLE_RATE } from '../dictation/transcriber.js';
 import { updateDownloads } from './updates.js';
 
@@ -43,9 +43,11 @@ export function createDictationController({ manifest = readModelManifest(), dire
   const installed = () => !disposed && supported && modelInstalled(manifest, directory);
 
   function view() {
+    const ready = installed(), size = modelSize(manifest);
     return {
-      supported, installed: installed(), phase: state.phase, progress: state.progress, error: state.error, transcribing: transcribing > 0,
-      model: { name: manifest.name, license: manifest.license, licenseUrl: manifest.licenseUrl, size: modelSize(manifest) },
+      supported, installed: ready, phase: state.phase, progress: state.progress, error: state.error, transcribing: transcribing > 0,
+      retainedBytes: ready ? size : retainedModelBytes(manifest, directory),
+      model: { name: manifest.name, license: manifest.license, licenseUrl: manifest.licenseUrl, size },
       sampleRate: SAMPLE_RATE, maxSeconds: MAX_SECONDS,
     };
   }
@@ -75,7 +77,7 @@ export function createDictationController({ manifest = readModelManifest(), dire
     return view();
   }
 
-  function removeInstalled() {
+  function removeDownload() {
     if (disposed) throw new Error('Gizmo is closing.');
     if (state.phase === 'downloading') throw new Error('Cancel the download first.');
     if (transcribing) throw new Error('Wait for the current dictation to finish.');
@@ -116,7 +118,7 @@ export function createDictationController({ manifest = readModelManifest(), dire
   }
 
   return {
-    view, download: startDownload, cancel: cancelDownload, remove: removeInstalled, prepare, transcribe, installed,
+    view, download: startDownload, cancel: cancelDownload, remove: removeDownload, prepare, transcribe, installed,
     cancelTranscription(recordingId) { return transcriber?.cancel(recordingId) ?? false; },
     dispose() {
       if (disposed) return;
