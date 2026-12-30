@@ -1,0 +1,1 @@
+When you create or edit a bot in chat, Gizmo confirms the save right away and suggests a specialty in the background. Stopping the chat while the suggestion is pending keeps the saved bot’s ID in the conversation.

@@ -19,7 +19,7 @@ import { reportView } from './run-summary-reader.js';
 export { newResultCount } from './run-summaries.js';
 import { schedulerStatus, removeScheduledJobAsync } from '../scheduler.js';
 import { checkNotificationMode, notificationMode, recurringTask } from '../task-notifications.js';
-import { readBundledSkills, readUserSkills, loadCustomTools, customToolsView, customToolDefinitions } from '../extensions.js';
+import { readBundledSkills, readUserSkills, readUserSkillFiles, loadCustomTools, customToolsView, customToolDefinitions } from '../extensions.js';
 import { optionalSkillsView, setOptionalSkill } from '../optional-skills/library.js';
 import { skillDisplay } from '../skill-display.js';
 import { readApprovalRules, addApprovalRuleAsync, removeApprovalRuleAsync, moveApprovalRuleAsync, parseRules, ruleNote } from '../approvals.js';
@@ -285,15 +285,15 @@ export async function jobActionFromDesktop(id, action, payload = null) {
   return scheduleViewAsync();
 }
 
-export const optionalSkills = () => optionalSkillsView(readUserSkills());
-export const changeOptionalSkill = (name, enabled) => setOptionalSkill(name, enabled, readUserSkills());
+export const optionalSkills = () => optionalSkillsView(readUserSkillFiles().owned);
+export const changeOptionalSkill = (name, enabled) => setOptionalSkill(name, enabled, readUserSkillFiles().owned);
 
 // title and summary are for people (#753, src/skill-display.js); the model
 // reads the name, description and content.
 export function skillsView() {
   const counts = skillUseCounts();
-  const personal = readUserSkills();
-  return [...readBundledSkills(personal), ...personal].map(skill => ({
+  const personal = readUserSkillFiles();
+  return [...readBundledSkills(personal.owned), ...personal.skills].map(skill => ({
     name: skill.name, description: skill.description || '', ...skillDisplay(skill),
     ...(skill.optional && { optional: true }),
     builtIn: Boolean(skill.builtIn), example: skill.example || '', content: skill.content,

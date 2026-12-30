@@ -115,6 +115,7 @@ export function installCommands(ctx) {
   // /task new: the next message starts a new task instead of continuing this one.
   function newTaskCommand() {
     if (ctx.operation) return display("Busy", "Stop the current request before starting a new task.");
+    ctx.cancelPendingResume({ announce: true });
     ctx.cancelUnreadFollowUp();
     const closed = ctx.closeOpenTask();
     ctx.checkpoint();
@@ -168,6 +169,7 @@ export function installCommands(ctx) {
       ctx.activeTaskEvidence = createTaskEvidence(previous.taskId, previous);
       return display("Scope", "Scope change was not saved; the actions remain open.");
     }
+    ctx.cancelPendingResume({ announce: true });
     return display("Scope", `No longer counted as open: ${actions.map(describeAction).join(", ")}. What happened is still recorded; ` +
       "an action whose effect is unknown still is not repeated automatically.");
   }
@@ -286,6 +288,7 @@ export function installCommands(ctx) {
     if (!name) return display("Skills", "Usage: /skills undo <name>  Restores the previous version of a learned or updated skill.");
     try {
       const result = undoSkillChange(name);
+      ctx.cancelPendingResume({ announce: true });
       return display("Skills", result.action === "removed"
         ? `Removed the learned skill ${name}. Its text is kept in ${skillFolderLabel()}/.history/${name}.`
         : `Restored ${name} to version ${result.version}.`);
@@ -322,7 +325,10 @@ export function installCommands(ctx) {
   function modelCommand(argument, { raw }) {
     if (!argument) return display("Model", `Active model: ${ctx.currentModel()}\n/model <id> switches; /models opens the picker.`);
     if (ctx.refuseWhenBusy(raw, true)) return;
-    try { ctx.selectModel(argument); } catch (err) { display("Model", err.message); }
+    try {
+      ctx.selectModel(argument);
+      ctx.cancelPendingResume({ announce: true });
+    } catch (err) { display("Model", err.message); }
   }
 
   function modelsCommand(argument, { raw }) {
@@ -334,6 +340,7 @@ export function installCommands(ctx) {
   async function newToolCommand(name) {
     try {
       const { path } = createCustomToolFile(name);
+      ctx.cancelPendingResume({ announce: true });
       await ctx.refreshExtensions();
       const loaded = ctx.userTools.find((tool) => tool.path === path);
       return display("Tools", `Created ${path}\nEdit its description, parameters and execute, then save; Gizmo reloads it.` +
@@ -357,6 +364,7 @@ export function installCommands(ctx) {
     if (arg === "test") return ctx.startRequest({ kind: "tool_test", state: "Testing tools", run: (current) => ctx.testTools(current) });
     try {
       ctx.setToolMode(argument);
+      ctx.cancelPendingResume({ announce: true });
       return display("Tools", `Tool mode: ${ctx.toolMode}. Saved to ${CONFIG_PATH}.`);
     } catch (err) { return display("Tools", err.message); }
   }
@@ -472,13 +480,8 @@ export function installCommands(ctx) {
     // the command the user actually typed in the composer is a command.
     const { isCommand, command, argument } = options.plainText ? { isCommand: false } : parseInput(input);
     const handler = isCommand ? commandTable.get(command) : null;
-    // The user acting replaces a paused task's automatic continuation
-    // (/stop reports it itself). options.housekeeping: a host button that
-    // does not act on the task (the desktop's Save, deleting a conversation
-    // in History) leaves it waiting.
-    // A side question (/btw) does not act on the task either.
-    const leavesTask = isCommand && (command === "/stop" || command === "/btw");
-    if (!leavesTask && options.housekeeping !== true && ctx.cancelPendingResume()) ui.activity("Automatic continuation cancelled.");
+    // A query or a rejected command leaves a quota retry in place. Only
+    // cancel when a handler changes the work or starts a replacement request.
     // quiet: asked by a host button outside this conversation (see sessionCommand).
     const request = { raw, offered, command, quiet: options.housekeeping === true, keepToolMode: options.keepToolMode === true, reopen: options.reopen === true, resume: options.resume };
     if (handler?.beforeReady) return handler(argument, request);

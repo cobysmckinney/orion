@@ -570,28 +570,51 @@ test("a listed conversation disappearing stops the export, names the category an
   assert.equal(exportData(folder, { home }).manifest.categories.find(entry => entry.id === "sessions").files, 1);
 });
 
-test("a source lost just before copying also stops the CLI export without masking other copy errors", (t) => {
-  const home = machineA(), folder = fresh("vanishing-schedule");
-  const source = join(dataDir({ home }), "schedule.json");
-  const copy = fs.copyFileSync;
-  const denied = Object.assign(new Error("Copy denied"), { code: "EACCES" });
-  let remove = false;
-  const mock = t.mock.method(fs, "copyFileSync", (from, ...args) => {
-    if (from === source) {
-      if (!remove) throw denied;
-      rmSync(source);
-    }
-    return copy(from, ...args);
+// Ordinary files are copied directly. Recovery chats and schedules are
+// opened first to detach the original computer's process registrations.
+for (const [file, operation, message] of [
+  ["notes.md", "copyFileSync", /Notes.*export again/i],
+  ["schedule.json", "openSync", /Scheduled tasks and bots.*export again/i],
+  [join("sessions", "2026-11-01-chat.json"), "openSync", /Saved and recovered conversations.*export again/i],
+]) {
+  test(`losing ${file} just before copying stops the CLI export without masking permission errors`, t => {
+    const home = machineA(), folder = fresh("vanishing-source");
+    const profile = dataDir({ home }), source = join(profile, file);
+    const chat = join("sessions", "2026-11-01-chat.json");
+    write(join(profile, chat), JSON.stringify({ version: 1, recovery: true, owner: { pid: 42 } }));
+    write(join(profile, "schedule.json"), JSON.stringify({ jobs: [{ id: "j1", child_pid: 42 }] }));
+    write(join(profile, "notes.md"), "Keep this note.");
+    const original = readFileSync(source);
+    const copy = fs[operation];
+    const denied = Object.assign(new Error("Copy denied"), { code: "EACCES" });
+    let remove = false;
+    const mock = t.mock.method(fs, operation, (from, ...args) => {
+      if (from === source) {
+        if (!remove) throw denied;
+        rmSync(source);
+      }
+      return copy(from, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => exportData(folder, { home }), error => error === denied);
+      remove = true;
+      const messages = [];
+      assert.equal(runTransfer("export", [folder], { home, write: line => messages.push(line) }), 1);
+      assert.match(messages.join("\n"), message);
+      assert.doesNotMatch(messages.join("\n"), /ENOENT|notes\.md|schedule\.json|2026-11-01-chat/);
+      assert.deepEqual(readdirSync(folder), []);
+    } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+
+    write(source, original);
+    exportData(folder, { home });
+    const payload = join(folder, DATA_FOLDER);
+    assert.equal(JSON.parse(readFileSync(join(payload, chat), "utf8")).owner, null);
+    assert.deepEqual(JSON.parse(readFileSync(join(payload, "schedule.json"), "utf8")).jobs, [{ id: "j1" }]);
+    assert.equal(readFileSync(join(payload, "notes.md"), "utf8"), "Keep this note.");
+    assert.deepEqual(readFileSync(source), original);
   });
-  syncBuiltinESMExports();
-  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
-  assert.throws(() => exportData(folder, { home }), error => error === denied);
-  remove = true;
-  const messages = [];
-  assert.equal(runTransfer("export", [folder], { home, write: line => messages.push(line) }), 1);
-  assert.match(messages.join("\n"), /Scheduled tasks and bots.*export again/i);
-  assert.deepEqual(readdirSync(folder), []);
-});
+}
 
 test("the manifest measures exported bytes and reports skipped links inside copied folders", () => {
   const home = machineA();
