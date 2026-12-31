@@ -13,6 +13,7 @@ import { reviewRunCount } from '../../run-outcome.js';
 import { REVIEW_KINDS, reviewLine } from '../../run-review-facts.js';
 import { causesKey, causesText } from '../../run-causes.js';
 import { isSuccess } from '../../outcomes.js';
+import { WaitingRuns } from './WaitingRuns.jsx';
 import { groupRepeats } from './review-groups.js';
 
 const api = window.orion;
@@ -172,6 +173,8 @@ function ReviewRow({ item, handlers, onMark, saving }) {
 export function ReviewPage({ review, handlers }) {
   const now = useMinute();
   const waiting = review.waiting ?? [];
+  const waitingRuns = review.data?.waiting ?? [];
+  const anyWaiting = waiting.length + waitingRuns.length > 0;
   const [last, setLast] = useState(null);
   const [limit, setLimit] = useState(25);
   const items = review.data?.items ?? [];
@@ -187,9 +190,10 @@ export function ReviewPage({ review, handlers }) {
     await review.reload();
   });
   return <main className="page review-page" aria-label="Needs review">
-    {waiting.length > 0 && <section aria-label="Waiting now">
-      <h2>Waiting now</h2>
-      <ul className="review-list">{waiting.map(row => {
+    <section aria-label="Waiting now">
+      {anyWaiting && <h2>Waiting now</h2>}
+      <WaitingRuns rows={waitingRuns} decide={api.review.wait} onOpenSite={review.openSite} onChanged={review.reload} />
+      {waiting.length > 0 && <ul className="review-list">{waiting.map(row => {
         const minutes = Math.max(0, Math.floor((now - row.since) / 60000));
         return <li className="review-row review-wait" key={row.key}>
           <BotAvatar id={row.owner} state="waiting" size={36} />
@@ -197,10 +201,10 @@ export function ReviewPage({ review, handlers }) {
             <div className="subtext">{row.reason}{row.title && row.title !== row.bot && ` · ${row.title}`}</div></div>
           <Button small onClick={() => review.openWaiting(row)}>{row.browser ? 'Open browser' : 'Open chat'}</Button>
         </li>;
-      })}</ul>
-    </section>}
+      })}</ul>}
+    </section>
     <div className="page-toolbar">
-      {count > 0 && <h2>{waiting.length ? 'Scheduled issues' : `${count} ${count === 1 ? 'run' : 'runs'}`}</h2>}
+      {count > 0 && <h2>{anyWaiting ? 'Scheduled issues' : `${count} ${count === 1 ? 'run' : 'runs'}`}</h2>}
       {owners.size > 1 && <Select aria-label="Filter by bot" value={owner} onChange={event => setOwner(event.target.value)}>
         <option value=""><Icon name="agents" size={18} />All bots</option>
         {[...owners].map(([id, name]) => <option key={id} value={id}><BotAvatar id={id} size={24} />{name}</option>)}
@@ -216,7 +220,7 @@ export function ReviewPage({ review, handlers }) {
     {last && <div className="review-notice" role="status">Reviewed {last.task}
       <Button small icon="undo" disabled={saving} onClick={() => run(last, false)}>Undo</Button></div>}
     {review.data?.unreadable > 0 && <p role="alert">{review.data.unreadable} run records could not be read.</p>}
-    {review.data && !items.length && !waiting.length && !review.error && !review.data.unreadable &&
+    {review.data && !items.length && !anyWaiting && !review.error && !review.data.unreadable &&
       <Empty title="You’re caught up." />}
     {visible.length > 0 && <ul className="review-list">{visible.map(item =>
       <ReviewRow key={item.id} item={item} handlers={handlers} saving={saving} onMark={run} />)}</ul>}

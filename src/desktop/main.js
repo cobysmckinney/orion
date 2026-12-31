@@ -31,6 +31,7 @@ import { stagedView } from './chats/draft-files.js';
 import { listSessions, groupSessionsByConversation } from '../sessions.js';
 import { createSpecialtyQueue } from './bot-specialties.js';
 import { installAutomationHandlers } from './automation-handlers.js';
+import { waitingEvent } from './waiting-runs.js';
 import { reviewMissedItems } from './missed-items.js';
 import { installReplyHandlers } from './replies.js';
 import { installHistoryHandlers } from './history.js';
@@ -229,7 +230,7 @@ async function withBackground(view) {
 const runNotices = createRunNotices({ Notification, fallback: sendRunNotification, onClick: event => { if (bringWindowForward()) sendEvent(event); } });
 async function notifyRun({ title, message, job, result }) {
   if (!nativeNotifications || !Notification.isSupported()) return sendRunNotification({ title, message });
-  return runNotices.show({ title, message }, runNotificationEvent(job, result));
+  return runNotices.show({ title, message }, result?.waiting ? waitingEvent(job, result.waiting) : runNotificationEvent(job, result));
 }
 
 // Gizmo's own name and Electron profile (./profile.js, #763), before the
@@ -1114,7 +1115,8 @@ function installDataHandlers(scheduler) {
     });
     return canceled ? null : filePaths[0];
   }
-  installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, chooseEventFolder, reviewMissed, withBackground });
+  installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, chooseEventFolder, reviewMissed, withBackground,
+    runWaiting: () => { scheduler.tick().catch(error => recordDiagnostic('scheduled_run_wait_failed', { phase: 'desktop', error })); } });
   handle('skills', data.forBot(data.skillsView));
   handle('optional-skills', data.forBot(data.optionalSkills));
   handle('optional-skill-set', data.forBot(data.changeOptionalSkill));

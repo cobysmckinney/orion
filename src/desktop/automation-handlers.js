@@ -6,6 +6,8 @@ import { outlookPicker } from '../graph/outlook-watch.js';
 import { gmailPicker } from '../apps/gmail-watch.js';
 import { eventPicker } from './event-picker.js';
 import { resetTaskHistory, taskHistory } from '../task-continuity.js';
+import { decideWaiting, endChangedWaits } from './waiting-runs.js';
+import { recordDiagnostic } from '../diagnostics.js';
 import { createBriefDecisions } from '../brief-decisions.js';
 
 // One pending switch per bot. The editor can abandon its own wait without
@@ -49,7 +51,10 @@ function folderChanges(chats) {
   };
 }
 
-export function installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile, openWorkingFolder, chooseEventFolder, reviewMissed, withBackground }) {
+// The change itself is saved. The scheduler ends what could not be ended here.
+const endWaits = () => endChangedWaits().catch(error => recordDiagnostic('scheduled_run_wait_failed', { phase: 'desktop', error }));
+
+export function installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile, openWorkingFolder, chooseEventFolder, reviewMissed, withBackground, runWaiting }) {
   const changes = folderChanges(chats);
   const outlook = outlookPicker();
   const gmail = gmailPicker();
@@ -77,12 +82,14 @@ export function installAutomationHandlers({ handle, chats, specialties, onBotDel
   handle('review-detail', reviewDetail);
   handle('review-mark', setReviewed);
   handle('review-continue', (id, ticket, edit) => continueReview(id, ticket, chats, edit));
+  handle('review-wait', (id, ticket, action) => decideWaiting(id, ticket, action, runWaiting));
   handle('schedule', async () => withBackground(await data.scheduleViewAsync()));
   handle('task-history', taskHistory);
   handle('task-history-reset', resetTaskHistory);
   handle('schedule-create', async fields => withBackground(await data.createJobFromDesktop(fields, process.cwd())));
   handle('schedule-action', async (id, action, payload = null) => {
     const view = await data.jobActionFromDesktop(id, action, payload, reviewMissed);
+    await endWaits();
     return withBackground(view);
   });
   // Detach deleted bots and deliver outstanding reports to open bot chats.
@@ -109,6 +116,7 @@ export function installAutomationHandlers({ handle, chats, specialties, onBotDel
       specialties.cancel(id);
       await onBotDeleted(id);
     }
+    await endWaits();
     if (action === 'profile' || action === 'edit') specialties.saved(id, payload);
     return withBackground(specialties.view(view));
   });

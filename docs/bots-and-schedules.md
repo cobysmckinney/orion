@@ -287,6 +287,18 @@ As a run starts, Gizmo also checks that the accounts it knows the task uses are 
 
 Any run that finds an account’s sign-in expired ends as **Partial** and says so in its notification, including one-time tasks, on-demand bots and tasks started by an event.
 
+### Wait for a sign-in
+
+Turn on **Wait when a site needs me to sign in** in a task’s editor to have its run wait for you instead of ending. It is off unless you turn it on. When a site asks for a sign-in, a certificate or a code only you can give, the run saves its conversation and stops. Other tasks and the bot’s chats go on.
+
+You get one notification that names the site. Choose it to open the site in that bot’s browser, or choose **Open browser** under **Needs review → Waiting now**. Sign in, then choose **Continue** there. The run never goes on by itself, and Gizmo never chooses a certificate or enters a PIN or a code for you.
+
+Before the run goes on, Gizmo checks that the task, its bot, folder, permissions, tools and accounts are as they were. If something changed, the run ends as **Partial** and says what. A change the run already made isn’t made again. For steps on a website, the run is told what it did before and checks the result first when it can’t tell. The rest of the work has its own report.
+
+A run waits up to 24 hours, and the time is shown beside it. Restarting or updating Gizmo doesn’t end the wait. Runs of the same task that come due meanwhile are skipped, and the report counts them. **Cancel run**, editing the task or changing its bot ends the wait, and the run is then **Partial**. Deleting the task or the bot also removes the run.
+
+This works only while the Gizmo desktop app runs your tasks, also from the tray. The terminal and the Linux background scheduler have no browser, so their runs end as before. Daily briefs, inbox checks, follow-ups, health checks, event triggers, mail watches and a bot’s own instructions can’t wait.
+
 ### Set up a daily brief
 
 Choose **Tasks → Check my inbox** on any bot. Leave **Include calendar** off for mail only, or turn it on for a daily brief. Under **Required sources**, choose Microsoft 365 or Google Workspace. Check whether this bot can use the selected account on a schedule, then review the next run before saving. A one-time check suggests a time a few minutes ahead and moves it forward if it passes before you save. If you choose the time yourself, it must still be ahead. For Google, [connect Gmail](connected-apps.md#google-workspace) and turn on **Allow scheduled reads**. Include Calendar access if you want meetings too. Both sources use the same account.

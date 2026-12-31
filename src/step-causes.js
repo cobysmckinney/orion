@@ -8,7 +8,7 @@ import { browserOperationEffect } from "./browser/operations.js";
 import { isGraphBatch, parseGraphPath, batchRequests } from "./graph/policy.js";
 import { resolveAbsPath } from "./paths.js";
 import { isKnownCause, isSignInCause, runAccounts, runCauses, OTHER_CAUSE } from "./run-causes.js";
-import { asksForSignIn, hasSignInField, BARE_PAGE_TEXT, SHORT_PAGE_TEXT } from "./sign-in-page.js";
+import { asksForSignIn, hasSignInField, looksLikeSignIn, BARE_PAGE_TEXT, SHORT_PAGE_TEXT } from "./sign-in-page.js";
 import { unavailableSource } from "./source-coverage.js";
 import { isToolFailure, toolOperationKey } from "./tool-results.js";
 
@@ -23,7 +23,7 @@ function failureCause(name, result) {
   if (result.approval_status || result.denied) return "blocked";
   if (isKnownCause(result.failure)) return result.failure;
   if (result.sign_in_expired) return "sign_in_expired";
-  if (result.sign_in_required || result.certificate_request) return "sign_in_needed";
+  if (result.sign_in_required || result.certificate_request || result.needs_user) return "sign_in_needed";
   if (result.missing_permission) return "access_denied";
   if (name === "app_read" && Object.hasOwn(APP_REASONS, result.reason)) return APP_REASONS[result.reason];
   const status = result.http_status ?? result.status;
@@ -64,6 +64,11 @@ function causeOf(tool, result) {
   return result.certificate_request || showsSignIn(tool, result) ? "sign_in_needed" : null;
 }
 
+// Whether the browser stopped at a sign-in only the user can do.
+export function isSignInPage(tool, result) {
+  try { return tool.name === "browser" && Boolean(result) && isSignInCause(causeOf(tool, result)); } catch { return false; }
+}
+
 // Someone or a rule said no to this very action.
 const isRefusal = result => Boolean(result.approval_status || result.denied);
 
@@ -100,7 +105,7 @@ function fileKey(path) {
 function address(value) {
   try {
     const url = new URL(value);
-    return ["http:", "https:"].includes(url.protocol) ? { site: url.hostname, page: `page:${url.host}${url.pathname}${url.search}` } : null;
+    return ["http:", "https:"].includes(url.protocol) ? { site: url.hostname, origin: url.origin, page: `page:${url.host}${url.pathname}${url.search}` } : null;
   } catch { return null; }
 }
 
@@ -108,6 +113,7 @@ export function observeCauses({ clock = Date.now } = {}) {
   const failures = new Map(); // what was tried -> { cause, tool, account?, site? }
   const accounts = new Set();
   const working = new Map(); // account -> when (ms) its latest step had a usable sign-in
+  const sites = new Map(); // site -> when (ms) the browser last showed a page of it that asks for no sign-in
   const tabs = new Map(); // tab -> { asked, now }: the page last asked for in it, and the one it shows
 
   function settle(keys, account) {
@@ -157,8 +163,10 @@ export function observeCauses({ clock = Date.now } = {}) {
       if (tabs.size > MAX_TABS) tabs.delete(tabs.keys().next().value);
     }
     if (refused) return note("blocked", [], { ...target, action, refused });
-    target = { ...target, action, site: page?.site };
+    target = { ...target, action, site: page?.site, origin: page?.origin };
     const cause = causeOf(tool, result);
+    if (isSignInCause(cause)) sites.delete(page?.site);
+    else if (!cause && now && !looksLikeSignIn(result.url)) for (const { site } of [page, now]) sites.set(site, clock());
     const step = `tab:${tab}:${browserOperationEffect(operation)}`;
     if (!cause) return note(null, [step, asked?.page, now?.page].filter(Boolean), target);
     note(cause, [(asked || isSignInCause(cause)) && page ? page.page : step], target);
@@ -193,5 +201,12 @@ export function observeCauses({ clock = Date.now } = {}) {
     causes: () => runCauses([...failures.values()].sort((a, b) => isSignInCause(b.cause) - isSignInCause(a.cause))),
     accounts: () => [...accounts],
     working: () => new Map(working),
+    sites: () => new Map(sites),
+    // The site in Gizmo's browser that only the user can sign in to: its
+    // host, and its address without a path or query. Null when none is left.
+    signIn() {
+      const stop = [...failures.values()].find(({ tool, cause, site, origin }) => tool === "browser" && isSignInCause(cause) && site && origin);
+      return stop ? { site: stop.site, origin: stop.origin } : null;
+    },
   };
 }

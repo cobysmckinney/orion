@@ -450,7 +450,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
 
   const api = {
     ready: guarded(() => { if (!activeChatId) createChat(); return { activeChatId }; }),
-    review: { list: value(() => ({ items: [], unreadable: 0 })), detail: refuse, mark: refuse, continue: refuse },
+    review: { list: value(() => ({ items: [], unreadable: 0 })), detail: refuse, mark: refuse, continue: refuse, wait: refuse },
     chats: {
       openWork: value(() => []),
       changes: guarded(chatId => ({ actions: find(chatId).actions ?? [], files: [], scope: '' })), undoChange: refuse, clearChanges: refuse,

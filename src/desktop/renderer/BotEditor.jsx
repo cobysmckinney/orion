@@ -12,6 +12,7 @@ import { BriefSources, useBriefAccounts } from './SchedulePreview.jsx';
 import { previewTimes } from './schedule-preview-view.js';
 import { MorningPreview, StarterChoice } from './MorningBriefing.jsx';
 import { briefFields, FOLLOW_UP_SCOPE, isBriefFollowUp, isDailyBrief, MAIL_ONLY, requiredBriefSources } from '../../daily-brief.js';
+import { WAIT_HOURS } from '../../sign-in-wait.js';
 import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
 import { templateSpecialty, MAX_SPECIALTY_CHARS, CONTRIBUTION_FIELDS } from '../../bot-profile.js';
@@ -245,6 +246,22 @@ export function DeleteBotDialog({ bot, onDelete, onCancel }) {
   </EditorDialog>;
 }
 
+// Why this kind of task can't wait for a sign-in (src/waiting-store.js), or null.
+function noSignInWait({ mission, health, brief, followUp }) {
+  if (mission) return 'Not available for a bot’s own instructions. Create a task for the bot to use this.';
+  if (health) return 'Not available for health checks. They run without a browser.';
+  if (brief || followUp) return 'Not available for inbox checks and their follow-ups. They read your accounts without a browser.';
+  return null;
+}
+
+function signInWaitText(scheduler) {
+  const elsewhere = scheduler?.running && !scheduler.here && ['terminal', 'background'].includes(scheduler.role);
+  return `The run pauses for up to ${WAIT_HOURS} hours. Sign in to the site in the bot’s browser, then choose Continue in Needs review. ` +
+    'New runs of this task are skipped meanwhile. ' +
+    (elsewhere ? 'Your tasks run outside the Gizmo app right now, without its browser, so runs won’t wait until the app runs them.'
+      : 'Works only while the Gizmo app runs your tasks.');
+}
+
 // An existing bot's original mission can still run on a schedule. Only
 // that schedule uses the profile's instructions and can return to manual.
 // host: the Bots page's view, for the preview's scheduler and background lines.
@@ -255,8 +272,8 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
   const health = isHealthJob(item);
   const brief = initial?.brief || isDailyBrief(item);
   const followUp = initial?.followUp || isBriefFollowUp(item);
-  const { values: form, setValues, input, change } = useFields(() => entry ? { ...editorForm(entry, lookFor), lastDay: item.lastDay ?? '', notificationMode: item.notificationMode ?? 'always' }
-    : { ...DEFAULT_WHEN, lastDay: '', notificationMode: 'always',
+  const { values: form, setValues, input, change } = useFields(() => entry ? { ...editorForm(entry, lookFor), lastDay: item.lastDay ?? '', notificationMode: item.notificationMode ?? 'always', waitForSignIn: item.waitForSignIn === true }
+    : { ...DEFAULT_WHEN, lastDay: '', notificationMode: 'always', waitForSignIn: false,
         name: initial?.name ?? '', instructions: initial?.instructions ?? '', approvalMode: 'auto', briefSource: initial?.briefSource,
         ...(brief && { kind: initial.kind ?? 'daily', at: initial.at ?? '', requiredSources: requiredBriefSources(initial), approvalMode: 'ask' }),
         ...(followUp && { kind: 'once', at: initial.at, approvalMode: 'ask' }) });
@@ -281,6 +298,7 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
   const schedule = scheduleFrom({ ...form, at: nextAt });
   const specialist = !mission && !brief && !followUp && taskSpecialistDraft(item, form);
   const recurring = !mission && !health && form.kind !== 'once';
+  const cannotWait = noSignInWait({ mission, health, brief, followUp });
   const allowLastDay = recurring && !followUp;
   const lastDay = allowLastDay && form.lastDay || null;
   const [refresh, setRefresh] = useState(0);
@@ -297,6 +315,7 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
       approvalMode: health ? undefined : form.approvalMode,
       ...(needsReview && { lastDay, timingReview: times.review }),
       ...(recurring && { notificationMode: form.notificationMode }),
+      ...(!cannotWait && { waitForSignIn: form.waitForSignIn }),
       ...(followUp && { scope: FOLLOW_UP_SCOPE, approvalMode: 'ask' }),
       ...(brief && !mission && briefFields(briefSource, requiredSources)) });
   };
@@ -351,6 +370,8 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
           {Object.entries(NOTIFICATION_MODES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </Select>
       </Field>}
+      <Toggle id="task-wait-sign-in" label="Wait when a site needs me to sign in" checked={!cannotWait && form.waitForSignIn} disabled={Boolean(cannotWait)}
+        onChange={wait => change('waitForSignIn', wait)} description={cannotWait || signInWaitText(host?.scheduler)} />
       {item?.historyRevision && (form.instructions.trim() !== item.prompt || briefSource !== (item.briefSource ?? briefSource) ||
         (brief && requiredSources !== requiredBriefSources(item)) || !recurring) &&
         <p className="page-note">Choosing Save changes resets the comparison history. Run reports stay available.</p>}
