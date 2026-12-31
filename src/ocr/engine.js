@@ -208,7 +208,7 @@ const NUMBER = /^[$€£(-]{0,2}\d[\d.,/-]*\d[)]?$/;
 // In type where every character is as wide as the next, a number falls apart at
 // its point or comma: "1,577." for 1,577.64, or "9,710." and "69". The rest
 // stands beside it, as a word or as marks nobody read. A sentence that ends in
-// "1,200." has neither.
+// "1,200." has neither, and a list may have "1. 25 chairs".
 const GROUPS = String.raw`[$€£(-]{0,2}\d{1,3}(?:,\d{3})*`;
 const CUT_AFTER = new RegExp(`^${GROUPS}[.,]$`), CUT_BEFORE = /^[.,]\d[\d.,]*[)]?$/, WHOLE_BEFORE = new RegExp(`^${GROUPS}$`);
 const restFits = (text, rest) => (text.endsWith(".") ? /^\d\d[)]?$/ : /^\d{3}(?:[.,)]|$)/).test(rest);
@@ -228,8 +228,9 @@ const MAX_READ_AGAIN = 60, COUNTED_HEIGHT = 20;
 function checkNumbers(engine, raster, lines) {
   let again = 0;
   const words = lines.flat();
+  const items = new Set(lines.filter((line) => line.length > 2 && /^\d{1,2}\.$/.test(line[0].text)).map(([number]) => number));
   for (const word of words) {
-    if (cutShort(raster, word, words)) { word.confidence = Math.min(word.confidence, 0.5); continue; }
+    if (!items.has(word) && cutShort(raster, word, words)) { word.confidence = Math.min(word.confidence, 0.5); continue; }
     if (!NUMBER.test(word.text)) continue;
     const { raster: part, count } = wordMarks(raster, word);
     if (word.text.length === count || (word.text.length < count && height(word) < COUNTED_HEIGHT)) continue;

@@ -186,6 +186,9 @@ test("a number cut at its point or comma is called unsure, a sentence that ends 
   assert.deepEqual(sure(false, amount), ["1,577."], "the end of a sentence");
   assert.deepEqual(sure(true, amount, ["We", 358, 195, 424, 245]), ["1,577.", "We"], "the next sentence");
   assert.deepEqual(sure(true, ["In", 200, 195, 260, 245], ["2026,", 268, 195, 346, 245], ["14", 358, 195, 424, 245]), ["In", "2026,", "14"], "a year and a number");
+  const item = (text) => [text, 195, 195, 346, 245];
+  assert.deepEqual(sure(true, item("1."), cents, ["chairs", 440, 195, 580, 245]), ["1.", "64", "chairs"], "an item of a list");
+  assert.deepEqual(sure(true, item("9."), cents), ["64"], "a short amount in two pieces");
   // The first digits are missing.
   assert.deepEqual(sure(true, [",577.64", 227, 195, 424, 245]), []);
   assert.deepEqual(sure(true, ["1", 195, 195, 226, 245], [",577.64", 227, 195, 424, 245]), ["1"]);
