@@ -19,7 +19,7 @@ const appView = '`connections.apps.status()` result';
 
 export default [
   connections('apps.status', 'apps-status', {
-    returns: '`{ apps, bots, tasks, storage, googleScopes, taniumCac, pending }`',
+    returns: '`{ apps, bots, tasks, storage, googleScopes, pending }`',
     notes: 'Local app directory, account labels and bot access. A null botIds includes future bots. Poll until pending is null. No tokens or client credentials.',
   }),
   connections('apps.connect', 'apps-connect', {
@@ -30,13 +30,6 @@ export default [
   connections('apps.google', 'apps-google', {
     params: [arg('scopes', v.appScopes()), ...access, selection], invalid: 'Invalid Google access request.', returns: appView,
     notes: 'Starts the main-process client file chooser and Google consent for the selected app IDs.',
-  }),
-  connections('apps.tanium', 'apps-tanium', {
-    params: [arg('host', v.string({ min: 4, max: 320, nonBlank: true })), arg('key', v.string({ min: 6, max: 8192, nonBlank: true })),
-      ...access, arg('api', v.oneOf('gateway', 'gateway-cac', 'server'), { optional: true }),
-      arg('c2c', v.boolean(), { optional: true }), selection],
-    invalid: 'Invalid Tanium connection.', returns: appView,
-    notes: 'Verifies Gateway (default), Gateway with a Windows CAC (session only, optional cached C2C counts), or Server REST. The API and HTTPS host are fixed at sign-in. No key, hostname or certificate details return to the renderer.',
   }),
   connections('apps.cancel', 'apps-cancel', { returns: appView, notes: 'Cancels a sign-in or a connection check.' }),
   connections('apps.refresh', 'apps-refresh', { params: [appId], invalid: 'Invalid app.', returns: appView, notes: 'Checks the saved sign-in.' }),

@@ -4,7 +4,7 @@ Check what a step did before trying to reverse it. Your bot can restore some kin
 
 ## Before it happens
 
-Gizmo makes routine changes automatically. Use **Settings → Rules** to block an action or require approval. When an approval appears, check whether you can undo the change and how. See [How much Gizmo asks](how-much-it-asks.md).
+Gizmo makes routine changes automatically. Use **Settings → Permissions** to block an action or require approval. When an approval appears, check whether you can undo the change and how. See [How much Gizmo asks](how-much-it-asks.md).
 
 To stop a task that is under way, press **Stop** in the bot's header. Stopping does not undo a step that already ran, so check what it did.
 

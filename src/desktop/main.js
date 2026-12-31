@@ -12,6 +12,7 @@ import { startScheduler, sendRunNotification, spawnJobProcess } from '../schedul
 import { providerReachable } from '../provider-reachable.js';
 import * as data from './data.js';
 import { machinePolicy } from '../machine-policy.js';
+import { labsView, setLab } from '../labs/store.js';
 import * as learning from './learning-data.js';
 import { groupDuties, forgetGroupDuties, workflowSettings, manageProcedure } from './group-duties.js';
 import { legacyRoles, forgetLegacyRoles } from '../learning/teamwork.js';
@@ -425,7 +426,7 @@ async function onBotDeleted(id) {
   sendEvent({ type: 'schedule-changed' });
 }
 
-// How often idle chats are checked for automatic Done (Settings, Behavior).
+// How often idle chats are checked for automatic Done (Settings, General).
 const AUTO_DONE_CHECK_MS = 60 * 60 * 1000;
 let autoDoneTimer = null;
 
@@ -736,6 +737,8 @@ function installSettingsHandlers() {
       ...(chat?.agent.ready ? { toolMode: chat.agent.toolMode } : {}) };
   };
   handle('get-settings', settingsSnapshot);
+  handle('labs:get', () => labsView());
+  handle('labs:set', (id, on) => setLab(id, on));
   // Endpoint, key and tool mode belong to providers (provider-save/use-model).
   handle('save-settings', orderedSettingsWriter(async values => {
     const changes = desktopSettingsChanges(values);
@@ -876,9 +879,9 @@ function installConnectionHandlers() {
     },
   });
   onQuit(apps.dispose);
+  appService.removeRetired().catch(error => recordDiagnostic('retired_app_cleanup_failed', { error }));
   handle('apps-status', apps.view);
   handle('apps-connect', apps.token);
-  handle('apps-tanium', apps.tanium);
   handle('apps-google', apps.google);
   handle('apps-cancel', apps.cancel);
   handle('apps-refresh', apps.refresh);

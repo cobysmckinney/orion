@@ -7,6 +7,7 @@ import { SuggestionInput } from './SuggestionInput.jsx';
 import { Button, Toggle, ConfirmButton, useLoader, SettingsGroup, SettingRow, SettingSelect, SearchField, onMenuKeys, Select } from './ui.jsx';
 import { ContextWindowSettings, ProvidersSettings } from './ProvidersSettings.jsx';
 import { UpdatesSettings } from './UpdatesSettings.jsx';
+import { HelpLink } from './HelpLink.jsx';
 import { SubagentsSettings } from './SubagentsSettings.jsx';
 import { ConnectionsSettings } from './ConnectionsSettings.jsx';
 import { DictationSettings } from './Dictation.jsx';
@@ -16,7 +17,8 @@ import { DataTransferSettings } from './DataTransferSettings.jsx';
 import { LEARNING_MODE_LABELS } from './learning-view.js';
 import { AutomaticWorkSettings } from './AutomaticWork.jsx';
 import { EarlierAgreements } from './EarlierAgreements.jsx';
-import { SETTINGS_TABS, settingsTab, tabAfterKey, findSettings } from './settings-tabs.js';
+import { LabsSettings, GraduatedSettings } from './LabsSettings.jsx';
+import { SETTINGS_TABS, settingsTab, shownTabs, tabAfterKey, findSettings } from './settings-tabs.js';
 import { byteLabel } from './text-format.js';
 import { IS_MAC } from './app-shortcuts.js';
 import { shortcutKeys } from '../shortcuts.js';
@@ -30,11 +32,9 @@ const zoomHint = ['zoom-in', 'zoom-out'].map(id => shortcutKeys(id, { mac: IS_MA
 function SettingsTabs({ tab, onTab }) {
   const [query, setQuery] = useState('');
   const field = useRef(null);
-  const advanced = useRef(null);
   const results = findSettings(query);
   const searching = Boolean(query.trim());
   useLayoutEffect(() => {
-    if (settingsTab(tab)[3] === 'advanced') advanced.current.open = true;
     document.getElementById(`settings-tab-${tab}`)?.scrollIntoView({ block: 'nearest', container: 'nearest' });
     setQuery('');
   }, [tab]);
@@ -45,7 +45,6 @@ function SettingsTabs({ tab, onTab }) {
       const next = tabAfterKey(event.target.value, event.key);
       if (!next) return;
       event.preventDefault();
-      if (settingsTab(next)[3] === 'advanced') advanced.current.open = true;
       onTab(next);
       document.getElementById(`settings-tab-${next}`)?.focus({ preventScroll: true });
     } else if (searching) {
@@ -61,25 +60,19 @@ function SettingsTabs({ tab, onTab }) {
       }
     }
   };
-  const tabs = group => SETTINGS_TABS.filter(entry => entry[3] === group).map(([id, label, icon]) =>
-    <button key={id} id={`settings-tab-${id}`} type="button" value={id} role="tab"
-      aria-selected={tab === id} aria-controls={`settings-panel-${id}`} tabIndex={tab === id ? 0 : -1} onClick={() => onTab(id)}>
-      <Icon name={icon} size={16} />{label}
-    </button>);
   return <nav className="settings-tabs" aria-label="Settings sections" onKeyDown={keys}>
     <SearchField id="settings-search" data-page-search="true" inputRef={field} placeholder="Find a setting" label="Find a setting" maxLength={100} value={query} onChange={setQuery} />
     <div className="settings-choices" hidden={searching}>
-      <div role="tablist" aria-orientation="vertical" aria-label="Settings">{tabs('plain')}</div>
-      <details ref={advanced}>
-        <summary>Advanced<Icon name="chevron" size={15} /></summary>
-        <div role="tablist" aria-orientation="vertical" aria-label="Advanced settings">{tabs('advanced')}</div>
-      </details>
+      <div role="tablist" aria-orientation="vertical" aria-label="Settings">
+        {shownTabs(tab).map(([id, label, icon]) =>
+          <button key={id} id={`settings-tab-${id}`} type="button" value={id} role="tab"
+            aria-selected={tab === id} aria-controls={`settings-panel-${id}`} tabIndex={tab === id ? 0 : -1} onClick={() => onTab(id)}>
+            <Icon name={icon} size={16} />{label}
+          </button>)}
+      </div>
     </div>
     <Select className="settings-compact" hidden={searching} value={tab} aria-label="Settings section" onChange={event => onTab(event.target.value)}>
-      {['plain', 'advanced'].map(group => <optgroup key={group} label={group === 'plain' ? 'Settings' : 'Advanced'}>
-        {SETTINGS_TABS.filter(entry => entry[3] === group).map(([id, label, icon]) =>
-          <option key={id} value={id}><Icon name={icon} size={16} />{label}</option>)}
-      </optgroup>)}
+      {shownTabs(tab).map(([id, label, icon]) => <option key={id} value={id}><Icon name={icon} size={16} />{label}</option>)}
     </Select>
     {searching && <div className="settings-results">
       <span className="caption" role="status">{results.length ? `${results.length} ${results.length === 1 ? 'match' : 'matches'}` : 'No settings found'}</span>
@@ -120,36 +113,43 @@ function TextSetting({ value, onCommit, secret = false, ...input }) {
     onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur(); } }} />;
 }
 
+// What the scheduling switch does now: the state it is in, else its effect.
+function schedulingText({ runsDisabled, schedulerEnabled }) {
+  if (runsDisabled) return 'Paused by your administrator; your schedule is saved.';
+  return schedulerEnabled ? 'Turn off to pause schedules, triggers and idle work for every bot.' : 'Paused; you can still message your bots.';
+}
+
 const IDLE_CHOICES = [[0, 'Never'], [1, 'After 1 day'], [3, 'After 3 days'], [7, 'After 7 days'], [14, 'After 14 days'], [30, 'After 30 days']];
 
 function BehaviorSettings({ values, commit, preferences, onPreferences }) {
   return <>
-    <SettingsGroup id="settings-scheduling" title="All bots">
+    <SettingsGroup id="settings-scheduling" title="All bots"
+      description={<HelpLink topic="bots-and-schedules" heading="When tasks run">What pausing and resuming do</HelpLink>}>
       <Toggle setting="SCHEDULER_ENABLED" label="Run scheduled tasks" disabled={values.runsDisabled}
-        description={values.runsDisabled ? 'Paused by your administrator. Your schedule is saved.'
-          : 'Turn off to pause schedules, triggers and idle work. You can still message your bots. Running tasks can finish. Resume from now skips missed runs and events by default. Review missed items to include them. Reply watches keep their deadlines. Automatic folder checks start fresh.'}
+        description={schedulingText(values)}
         checked={!values.runsDisabled && values.schedulerEnabled} onChange={value => commit({ schedulerEnabled: value })} />
       {values.maxWorkingChats !== undefined && <SettingSelect setting="MAX_WORKING_CHATS" label="Concurrent tasks"
         description="How many requests your bots can work on at once."
         value={values.maxWorkingChats} onChange={count => commit({ maxWorkingChats: Number(count) })} choices={MAX_WORKING_CHOICES} />}
     </SettingsGroup>
     {preferences && onPreferences && <AutomaticWorkSettings values={values} preferences={preferences} onPreferences={onPreferences} />}
-    {preferences && onPreferences && <SettingsGroup title="Conversations">
-      <Toggle id="suggest-finish-setting" label="Suggest Finish after a reply"
-        description="Gizmo can offer to finish a conversation. You decide whether to close it."
-        checked={preferences.modelDone} onChange={modelDone => onPreferences({ modelDone })} />
-      <SettingSelect id="idle-cleanup" label="Move idle conversations to Done"
-        description="Closes their tabs. Skips the current chat, drafts, kept conversations, specialists and work that needs you."
-        value={preferences.autoDoneDays} onChange={days => onPreferences({ autoDoneDays: Number(days) })} choices={IDLE_CHOICES} />
-    </SettingsGroup>}
-    <SettingsGroup title="Replies">
-      {preferences && onPreferences &&
-        <Toggle id="show-usage" label="Show usage and cost" description="Show totals under replies and in the conversation menu."
-          checked={preferences.showUsage} onChange={value => onPreferences({ showUsage: value })} />
-      }
-    </SettingsGroup>
     <LearningSettings values={values} commit={commit} />
   </>;
+}
+
+// When a conversation is finished, and what its replies show.
+function ConversationSettings({ preferences, onPreferences }) {
+  if (!preferences || !onPreferences) return null;
+  return <SettingsGroup title="Conversations">
+    <Toggle id="suggest-finish-setting" label="Suggest Finish after a reply"
+      description="Gizmo offers to finish a conversation, and you decide."
+      checked={preferences.modelDone} onChange={modelDone => onPreferences({ modelDone })} />
+    <SettingSelect id="idle-cleanup" label="Move idle conversations to Done"
+      description="Closes their tabs, and skips anything that still needs you."
+      value={preferences.autoDoneDays} onChange={days => onPreferences({ autoDoneDays: Number(days) })} choices={IDLE_CHOICES} />
+    <Toggle id="show-usage" label="Show usage and cost" description="Totals appear under replies and in the conversation menu."
+      checked={preferences.showUsage} onChange={value => onPreferences({ showUsage: value })} />
+  </SettingsGroup>;
 }
 
 const ON_CLOSE_LABELS = [['ask', 'Ask each time'], ['background', 'Keep working in the background'], ['stop', 'Stop work and quit']];
@@ -160,16 +160,22 @@ function WindowSettings({ values, commit }) {
   return <SettingsGroup id="settings-window" title="Window and notifications">
     <SettingSelect setting="ON_CLOSE" label="When I close the window during a task"
       value={values.onClose} onChange={onClose => commit({ onClose })} choices={ON_CLOSE_LABELS} />
-    <Toggle setting="NOTIFY_CHATS" label="Bot notifications" description="Let me know when a bot finishes, follows up or needs me while Gizmo is in the background. Also alert me if a task fails while a page or panel covers the chat."
+    <Toggle setting="NOTIFY_CHATS" label="Bot notifications" description="Alerts you when a bot finishes or needs you while Gizmo is in the background."
       checked={values.notifyChats} onChange={value => commit({ notifyChats: value })} />
   </SettingsGroup>;
 }
 
-// Advanced, Behavior: whether Gizmo learns from finished work.
+// Bots and automation: whether Gizmo learns from finished work.
+const LEARNING_TEXT = {
+  auto: 'Bots save lessons you can undo; some, such as standing instructions, may wait for review.',
+  suggest: 'Bots suggest lessons from your work, and you decide what to keep.',
+  off: 'Bots save nothing by themselves; you can still save a workflow.',
+};
+
 function LearningSettings({ values, commit }) {
-  return <SettingsGroup id="settings-learning" title="Learning" description="Right-click a bot and choose Skills to review all its suggestions.">
+  return <SettingsGroup id="settings-learning" title="Learning" description={<>Right-click a bot and choose Skills to review all its suggestions. <HelpLink topic="skills-and-subagents" heading="Learning skills from your work">How learning works</HelpLink></>}>
     {values.learningMode && <SettingSelect setting="LEARNING" label="Learn from my work"
-      description="Control what bots infer from your work. Standing instructions from chats await review unless you explicitly select automatic learning. You can still save a workflow yourself with learning off."
+      description={LEARNING_TEXT[values.learningMode]}
       value={values.learningMode} onChange={learningMode => commit({ learningMode })} choices={Object.entries(LEARNING_MODE_LABELS)} />}
   </SettingsGroup>;
 }
@@ -196,40 +202,44 @@ export function Appearance({ preferences, onPreferences, textSize, onTextSize, b
       <Steps label="Theme" choices={THEMES} preview={<BotAvatar id={bot?.id} size={19} />} value={preferences.theme ?? 'system'} onChoose={theme => onPreferences({ theme })} />
     </div>
     <Toggle id="animate-bots" label={<span className="motion-label inline-row">Animate bot avatars <BotAvatar id={bot?.id} state="working" size={26} /></span>}
-      description="Eyes move while bots work. Reduced motion keeps them still."
+      description="Eyes move while bots work, unless your computer reduces motion."
       checked={animate} onChange={setAnimate} />
-    {onTextSize && <SettingRow id="text-size" label="Text size" description={`Use ${zoomHint} to adjust text size.${between}`}>
+    {onTextSize && <SettingRow id="text-size" label="Text size" description={`You can also press ${zoomHint}.${between}`}>
       <Steps label="Text size" choices={TEXT_SIZES} value={textSize?.size ?? ''} onChoose={onTextSize} />
     </SettingRow>}
   </SettingsGroup>;
 }
 
-function ContextSettings({ values, commit }) {
-  return <>
-    <SettingsGroup title="Message history">
+// AI model, Advanced: how long chats are kept within the model's limit, and
+// what usage totals need. Folded; a link to one of its rows opens it.
+function ModelDetails({ values, commit }) {
+  return <details className="settings-more">
+    <summary>Advanced<Icon name="chevron" size={15} /><span className="caption">Message history, token counts and prices</span></summary>
+    <SettingsGroup id="settings-message-history" title="Message history">
       <SettingSelect setting="COMPACTION" label="When messages fill the context window" description="How older messages are kept within the model's limit."
         value={values.compaction} onChange={compaction => commit({ compaction })}>
         <option value="model">Summarize with the model</option>
         <option value="deterministic">Keep a plain record</option>
       </SettingSelect>
       <Toggle setting="BACKGROUND_COMPACTION" label="Prepare summaries in the background"
-        description="Keep long chats responsive. A model summary can use an extra paid request. A plain record stays local."
+        description={values.compaction === 'deterministic' ? 'Keeps long chats responsive; a plain record is made on this computer, without a request.'
+          : 'Keeps long chats responsive; each summary can be an extra paid request.'}
         checked={values.backgroundCompaction} onChange={backgroundCompaction => commit({ backgroundCompaction })} />
       <SettingRow setting="AUTO_COMPACT_TOKENS" label="Use a prepared summary at"
-        description="Estimated input tokens. Gizmo starts preparing earlier and adjusts for smaller windows.">
+        description="Estimated input tokens; a smaller context window lowers it.">
         <TextSetting inputMode="numeric" className="short-input" value={String(values.autoCompactTokens ?? 275000)}
           disabled={!values.backgroundCompaction} onCommit={value => commit({ autoCompactTokens: Number(value) })}
           aria-label="Automatic compaction threshold in tokens" />
       </SettingRow>
-      <SettingRow setting="CONTEXT_TOKENS" label="Context window" description="The model's actual limit in tokens. Leave empty for automatic selection.">
+      <SettingRow setting="CONTEXT_TOKENS" label="Context window" description="The model's limit in tokens; leave empty to detect it.">
         <TextSetting inputMode="numeric" className="short-input" value={values.contextTokens}
           onCommit={value => commit({ contextTokens: value })} placeholder="200000" aria-label="Context window" />
       </SettingRow>
     </SettingsGroup>
     <SettingsGroup id="settings-prices" title="Usage and cost" description="Only used for the totals and estimates in Run details and Usage.">
-      <Toggle setting="STREAM_USAGE" label="Ask for token counts" description="Needed for usage totals on most providers. Turn off if your gateway rejects stream_options."
+      <Toggle setting="STREAM_USAGE" label="Ask for token counts" description="Usage totals need this; turn it off if your gateway rejects stream_options."
         checked={values.streamUsage} onChange={value => commit({ streamUsage: value })} />
-      <SettingRow setting="PRICE_INPUT_PER_MTOK PRICE_CACHED_INPUT_PER_MTOK PRICE_OUTPUT_PER_MTOK" label="Prices" description="Dollars per million tokens: input, cached input, output.">
+      <SettingRow setting="PRICE_INPUT_PER_MTOK PRICE_CACHED_INPUT_PER_MTOK PRICE_OUTPUT_PER_MTOK" label="Prices" description="Dollars per million tokens.">
         <div className="price-grid">
           {[['priceInput', 'Input'], ['priceCachedInput', 'Cached'], ['priceOutput', 'Output']].map(([key, label]) =>
             <TextSetting key={key} inputMode="decimal" value={values[key]} onCommit={value => commit({ [key]: value })}
@@ -237,14 +247,14 @@ function ContextSettings({ values, commit }) {
         </div>
       </SettingRow>
     </SettingsGroup>
-  </>;
+  </details>;
 }
 
 function WebSettings({ values, savedProvider, commit }) {
   const needsKey = ['brave', 'tavily'].includes(values.searchProvider);
   const hasKey = values.searchProvider === savedProvider && values.searchKeyConfigured;
-  return <div className="settings-card">
-    <SettingSelect setting="SEARCH_PROVIDER" label="Search provider" description="Bots use this service to find pages. They can still read a link directly."
+  return <SettingsGroup id="settings-web-search" title="Web search">
+    <SettingSelect setting="SEARCH_PROVIDER" label="Search provider" description="Your bots’ searches go to this service."
       value={values.searchProvider} onChange={searchProvider => commit({ searchProvider })}>
       <option value="duckduckgo">DuckDuckGo (no key needed)</option>
       <option value="brave">Brave Search API</option>
@@ -252,8 +262,8 @@ function WebSettings({ values, savedProvider, commit }) {
       <option value="searxng">SearXNG (your instance)</option>
     </SettingSelect>
     {needsKey && <SettingRow setting="SEARCH_API_KEY" label="API key" description={hasKey
-      ? 'A key is saved for this provider. Leave the field blank to keep it.'
-      : 'Gizmo keeps one search key. Entering a new key replaces the previous one when you leave this field.'}>
+      ? 'A key is saved; leave this blank to keep it.'
+      : 'Gizmo keeps one search key, so a new one replaces the last.'}>
       <TextSetting key={values.searchProvider} secret value="" onCommit={value => commit({ searchKey: value, searchProvider: values.searchProvider })}
         placeholder={hasKey ? 'Saved' : 'Provider key'} aria-label="Search API key" />
     </SettingRow>}
@@ -261,7 +271,7 @@ function WebSettings({ values, savedProvider, commit }) {
       <TextSetting type="url" value={values.searchUrl} onCommit={value => commit({ searchUrl: value })}
         placeholder="https://search.example.org" aria-label="SearXNG address" />
     </SettingRow>}
-  </div>;
+  </SettingsGroup>;
 }
 
 const DECISIONS = [['allow', 'Allow'], ['ask', 'Ask first'], ['deny', 'Block']];
@@ -335,20 +345,14 @@ function Permissions({ onError }) {
     onRemove={remove} onMove={list === ordered ? move : null} first={position === 0} last={position === list.length - 1} />;
   return <SettingsGroup id="settings-permissions" title="Tool permissions"
     action={!adding && <Button small icon="plus" disabled={!data} onClick={() => setAdding(true)}> Add a rule</Button>}>
-    <p className="settings-empty">Block rules always win. Otherwise, the first matching rule applies.</p>
-    <details className="connection-options">
-      <summary>How rules work</summary>
-      <p className="settings-empty">Blocks also apply to scheduled work. Use Move up or Move down to change the order of Allow and Ask rules.</p>
-      <p className="settings-empty">All-bot rules also apply to future bots. An allowance for a bot or task can answer the same Ask prompt. New matching Ask rules require a new decision.</p>
-      <p className="settings-empty">Risky commands still ask unless you allowed that exact command in that folder and its scripts are unchanged. Required reviews always ask.</p>
-    </details>
+    <p className="settings-empty">Block always wins; otherwise the first matching rule decides. <HelpLink topic="approvals" heading="Approval rules">How rules work</HelpLink></p>
     <LoadError request={request} label="saved rules" />
     {data?.scopes && <ScopedPermissions scopes={data.scopes} request={request} onError={onError} remove={api.removeScopedPermission} />}
     <h3 className="rule-section-head">Rules for all bots</h3>
     {adding && <RuleForm tools={data?.tools} onAdded={next => { setData(next); setAdding(false); }} onCancel={() => setAdding(false)} />}
-    {blocks.length > 0 && <p className="rule-section-head">Block: apply wherever they are</p>}
+    {blocks.length > 0 && <p className="rule-section-head">Block</p>}
     {blocks.map((entry, position) => row(entry, position, blocks))}
-    {ordered.length > 0 && <p className="rule-section-head">Allow and ask: checked from the top, the first match decides</p>}
+    {ordered.length > 0 && <p className="rule-section-head">Allow and ask, checked from the top</p>}
     {ordered.map((entry, position) => row(entry, position, ordered))}
     {others.map((entry, position) => row(entry, position, others))}
     {data && !rules.length && !data.warnings.length && !adding && <p className="settings-empty">No global rules. Gizmo follows each task’s approval settings.</p>}
@@ -364,12 +368,12 @@ function Storage({ onError }) {
   const open = name => api.openFolder(name).catch(onError);
   const logSize = data ? `${(data.logs.bytes / 1_048_576).toFixed(1)} MB in ${data.logs.files} ${data.logs.files === 1 ? 'file' : 'files'}` : '';
   return <SettingsGroup id="settings-storage" title="Storage"
-    description={`Gizmo stores its data in ${data?.dataFolder ?? 'your Gizmo data folder'}. Logs and debug packs exclude messages, tool arguments and keys.`}>
+    description={`Gizmo keeps its data in ${data?.dataFolder ?? 'your Gizmo data folder'}.`}>
     <div className="folder-list">
       {FOLDERS.map(([name, label]) => <Button key={name} small icon="folder" onClick={() => open(name)}> {label}</Button>)}
     </div>
     <LoadError request={diagnostics} label="storage details" />
-    {data && <p className="settings-empty">Gizmo keeps 30 days of event logs ({logSize}) and has saved {data.packs.length} debug {data.packs.length === 1 ? 'pack' : 'packs'}.</p>}
+    {data && <p className="settings-empty">Gizmo keeps 30 days of event logs ({logSize}) and has saved {data.packs.length} debug {data.packs.length === 1 ? 'pack' : 'packs'}. They leave out messages, tool arguments and keys.</p>}
     <HistoryBudget />
   </SettingsGroup>;
 }
@@ -384,7 +388,7 @@ function HistoryBudget() {
   const notice = unreadableSessionsText(data.unreadable);
   return <p id="history-budget" className="settings-empty">
     Saved conversations use {byteLabel(bytes)} of {byteLabel(limits.bytes)} and {conversations.toLocaleString()} of {limits.conversations.toLocaleString()} entries ({kept.toLocaleString()} kept).
-    {' '}At either limit, Gizmo clears the oldest eligible entries first. Kept conversations and active bot messages stay.
+    {' '}At either limit, Gizmo removes the oldest first; kept conversations and active bot messages stay.
     {notice && <><br />{notice}.</>}
   </p>;
 }
@@ -403,11 +407,14 @@ function revealSetting(page, anchor) {
   const panel = page.querySelector('.settings-panel');
   const title = panel.querySelector('.settings-panel-title');
   const key = CSS.escape(anchor);
+  // A row can show several keys (data-setting lists them, as class does).
   const find = () => panel.querySelector(`[id="settings-${key}"] > .app-row`)
     ?? document.getElementById(`settings-${anchor}-title`) ?? document.getElementById(`group-${anchor}-title`)
     ?? (anchor.startsWith('update-') ? document.getElementById('settings-update-details-title') : null)
-    ?? panel.querySelector(`[id="${key}"], [data-setting="${key}"]`)?.closest('.setting-row, .setting-toggle');
+    ?? panel.querySelector(`[id="${key}"], [data-setting~="${key}"]`)?.closest('.setting-row, .setting-toggle');
   const reveal = item => {
+    const fold = item.closest('details');
+    if (fold) fold.open = true;
     // A disabled switch still has a readable row. Never change its value.
     const control = item.querySelector('input:enabled, select:enabled, button[aria-pressed=true]:enabled');
     if (!control && !item.matches('button')) item.tabIndex = -1;
@@ -458,7 +465,7 @@ export const SettingsPanel = memo(function SettingsPanel({ loads, target, onTab,
   }, [target]);
   const settingsReady = Boolean(values);
   // The tabs whose settings come from the config (getSettings).
-  const needsValues = ['general', 'behavior', 'model-details', 'web'].includes(id);
+  const needsValues = ['general', 'models', 'behavior', 'subagents'].includes(id);
 
   return <main ref={page} className="page settings-page" aria-label="Settings">
     <div className="settings-layout">
@@ -481,10 +488,13 @@ export const SettingsPanel = memo(function SettingsPanel({ loads, target, onTab,
         {needsValues && !settingsReady && !loads.config.error && <p className="page-note">Loading settings…</p>}
         {needsValues && settingsReady && <>
           {id === 'general' && values.onClose !== undefined && <WindowSettings values={values} commit={commit} />}
+          {id === 'general' && <ConversationSettings preferences={preferences} onPreferences={onPreferences} />}
           {id === 'behavior' && <BehaviorSettings values={values} commit={commit} preferences={preferences} onPreferences={onPreferences} />}
-          {id === 'model-details' && <ContextSettings values={values} commit={commit} />}
-          {id === 'web' && <WebSettings values={values} savedProvider={loads.config.data?.searchProvider} commit={commit} />}
+          {id === 'models' && <ModelDetails values={values} commit={commit} />}
+          {id === 'subagents' && <WebSettings values={values} savedProvider={loads.config.data?.searchProvider} commit={commit} />}
         </>}
+        {id === 'labs' && <LabsSettings api={api} onError={onError} />}
+        <GraduatedSettings key={id} api={api} tab={id} onError={onError} />
         {id === 'general' && settingsReady && <DictationSettings onError={onError} requested={target.anchor === 'dictation'} />}
       </div>
     </div>

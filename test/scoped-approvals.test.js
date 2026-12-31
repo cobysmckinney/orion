@@ -999,3 +999,95 @@ test('hidden characters or a truncated destination cannot become a longer permis
     assert.equal(scopedApproval(request, { task: {}, rules: [] }), null);
   }
 });
+
+// Another chat, or a subagent beside this one, saves a permission while this
+// chat's card is open (#1595).
+for (const [other, mine] of [['always', 'always'], ['always', 'approve'], ['bot', 'bot'], ['bot', 'always'], ['always', 'bot']]) {
+  test(`a permission saved elsewhere (${other}) does not void the answer to an open card (${mine})`, async () => {
+    const elsewhere = await runner({ replies: [folder('elsewhere')], answer: other });
+    const run = await runner({ replies: [folder('here')], answer: async () => {
+      await elsewhere.agent.submit('Create the other folder.');
+      assert.equal(existsSync('elsewhere'), true);
+      return mine === 'approve' ? true : mine;
+    } });
+    await run.agent.submit('Create a folder.');
+    assert.equal(run.results[0].action, 'directory_created');
+    assert.equal(run.prompts.length, 1);
+    assert.doesNotMatch(JSON.stringify(run.ui.events), /didn't save/);
+    removeTree('here');
+    removeTree('elsewhere');
+  });
+}
+
+test('a card left open does not outlive a changed Ask rule or a new block', async () => {
+  for (const [rules, choice] of [[[{ tool: 'make_directory', decision: 'deny' }], true], [[{ tool: 'make_directory', decision: 'deny' }], 'always'],
+    [[{ tool: 'make_directory', path: join(workspace, '**'), decision: 'ask' }], 'bot']]) {
+    setRules(asks);
+    const run = await runner({ replies: [folder('changed-ask')], answer: () => { setRules(rules); return choice; } });
+    await run.agent.submit('Create a folder.');
+    assert.equal(run.results[0].approval_status, 'blocked');
+    assert.equal(existsSync('changed-ask'), false);
+    assert.equal(existsSync(BOT_GRANTS_PATH), false);
+  }
+});
+
+// "Always allow" covers the whole working folder and goes above every other
+// rule, so a rule added meanwhile counts even if it is not about this card.
+const guarded = (path, decision) => [{ tool: 'make_directory', path: join(workspace, path), decision }, ...asks];
+for (const [name, path, decision] of [['secret', 'secret*', 'ask'], ['plain', 'secret*/**', 'ask'], ['plain', 'secret*/**', 'deny']]) {
+  test(`"Always allow" on an open card (${name}) does not switch off a new ${decision} rule for ${path}`, async () => {
+    const rules = guarded(path, decision);
+    const run = await runner({ replies: [folder(name), final(), folder('secret2/x')],
+      answer: () => { if (run.prompts.length > 1) return false; setRules(rules); return 'always'; } });
+    await run.agent.submit('Create a folder.');
+    assert.equal(run.results[0].approval_status, 'blocked');
+    assert.equal(existsSync(name), false);
+    assert.deepEqual(JSON.parse(globals()).rules, rules);
+    await run.agent.submit('Create the other folder.');
+    assert.equal(existsSync('secret2'), false);
+    assert.equal(run.prompts.length, decision === 'ask' ? 2 : 1);
+  });
+}
+
+for (const choice of ['bot', 'task']) {
+  test(`a permission for this ${choice} never answers an Ask rule added while its card was open`, async () => {
+    const run = await runner({ replies: [folder('plain'), folder('plain2'), folder('secret2/x')],
+      answer: () => { if (run.prompts.length > 1) return false; setRules(guarded('secret*/**', 'ask')); return choice; } });
+    await run.agent.submit('Create the folders.');
+    assert.equal(existsSync('plain'), true);
+    assert.equal(existsSync('plain2'), true, 'the permission holds for its own rule');
+    assert.equal(existsSync('secret2'), false);
+    assert.equal(run.prompts.length, 2);
+    removeTree('plain');
+    removeTree('plain2');
+  });
+}
+
+test('"Allow once" does not answer a different Ask rule added while the card was open', async () => {
+  const run = await runner({ replies: [folder('secret')], answer: () => { setRules(guarded('secret*', 'ask')); return true; } });
+  await run.agent.submit('Create a folder.');
+  assert.equal(run.results[0].approval_status, 'blocked');
+  assert.equal(existsSync('secret'), false);
+});
+
+test('a follow-up closes the approval it supersedes, so no answer is taken and then ignored', async () => {
+  const events = [];
+  const opened = [Promise.withResolvers(), Promise.withResolvers()];
+  const prompts = () => events.filter(event => event.type === 'prompt');
+  const ui = createDesktopUI(event => { events.push(event); if (event.type === 'prompt') opened[prompts().length - 1].resolve(event); });
+  const agent = quitAfter(createAgent(ui, { processHooks: false, loadCustomTools: async () => [],
+    executeLlmCall: scripted(folder('superseded'), folder('superseded'), final()) }));
+  await agent.start();
+  const work = agent.submit('Create a folder.');
+  const card = await opened[0].promise;
+  await agent.submit('/update Use it for the reports.');
+  assert.deepEqual(events.filter(event => event.type === 'dismiss-prompt').map(event => event.id), [card.id]);
+  assert.equal(ui.answer(card.id, 'approve'), false);
+  // Closing the card is no refusal: the action can be asked again.
+  const again = await opened[1].promise;
+  assert.equal(existsSync('superseded'), false);
+  ui.answer(again.id, 'approve');
+  await work;
+  assert.equal(existsSync('superseded'), true);
+  assert.equal(prompts().length, 2);
+});

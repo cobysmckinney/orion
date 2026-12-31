@@ -36,7 +36,7 @@ export function EarlierAgreements({ api }) {
   }), [api, reload]);
   const { run, saving, error } = useSubmission(async id => setData(await api.learning.forgetLegacyRoles(id)), reload);
   return <SettingsGroup id="settings-legacy-roles" title="Earlier bot agreements"
-    description="You can inspect or forget roles from older versions. Gizmo no longer uses these roles or starts conversations to choose them.">
+    description="Roles from older versions, which Gizmo no longer uses.">
     <LoadError request={request} label="earlier agreements" loading />
     <FormError>{error}</FormError>
     {data && (!data.length ? <p className="settings-empty">No earlier agreements.</p> : <div className="rows">

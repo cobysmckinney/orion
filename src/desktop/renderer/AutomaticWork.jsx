@@ -1,13 +1,14 @@
 import React, { useEffect } from 'react';
 import { api } from './chat-actions.js';
 import { useSubmission } from './EditorForm.jsx';
+import { HelpLink } from './HelpLink.jsx';
 import { LoadError } from './LoadError.jsx';
 import { Button, FormError, Select, SettingsGroup, useLoader, useMinute } from './ui.jsx';
 
 const modes = [
-  ['quiet', 'Quiet', 'Only run work you request, including timers, triggers and reply watches.'],
-  ['suggestions', 'Suggestions', 'Let bots send a recent exchange, assignments, notes and unresolved task names and statuses to your model to decide whether to message you.'],
-  ['private', 'Suggestions and private work', 'Also allow private drafts and checklists. Eligible specialists can run their on-demand instructions and create new files in Work.'],
+  ['quiet', 'Quiet', 'Only work you ask for, including schedules and triggers.'],
+  ['suggestions', 'Suggestions', 'Bots may message you first. To decide, they send your provider a recent exchange, assignments, notes and task names and statuses.'],
+  ['private', 'Suggestions and private work', 'Also prepare drafts, and let eligible specialists run their instructions and create files in Work.'],
 ];
 
 const choice = mode => ({ automaticFollowUps: mode !== 'quiet', automaticActions: mode === 'private' });
@@ -76,7 +77,7 @@ function AutomaticBots({ preferences, pause }) {
     request.setData(await api.setAutomaticFolder(bot.id, bot.folder.revision, scope));
   }, request.reload);
   return <SettingsGroup id="settings-automatic-bots" title="Automatic work by bot"
-    description="Mute a bot in Activity. Watching a folder is a separate choice on this computer. Files already present are skipped. A bot’s file triggers take priority.">
+    description="Choose which folder each bot may watch on this computer.">
     <LoadError request={request} label="bot choices" loading />
     {request.data?.map(bot => {
       const { mode, why, names, documents } = botChoice(bot, preferences, pause);
@@ -108,10 +109,10 @@ function AutomaticBots({ preferences, pause }) {
 export function AutomaticWorkSettings({ preferences, values, onPreferences }) {
   const selected = preferences.automaticFollowUps !== true ? 'quiet' : preferences.automaticActions === true ? 'private' : 'suggestions';
   const pause = pauseReason(values);
-  const intro = preferences.automaticChoiceMade ? 'Schedules and triggers keep their own controls.' : 'Gizmo stays quiet until you choose.';
+  const intro = preferences.automaticChoiceMade ? '' : 'Gizmo stays quiet until you choose. ';
   return <>
     <SettingsGroup id="settings-automatic-work" title="When Gizmo is idle"
-      description={pause || intro + ' Model requests can incur charges, even in the tray.'}>
+      description={pause || intro + 'Model requests can cost money, even in the tray.'}>
       <div role="radiogroup" aria-label="Idle work" className="automatic-modes" aria-describedby="idle-cost">
         {modes.map(([mode, title, detail]) => <label key={mode}>
           <input type="radio" name="idle-work" id={'idle-' + mode} value={mode}
@@ -122,9 +123,10 @@ export function AutomaticWorkSettings({ preferences, values, onPreferences }) {
         </label>)}
       </div>
       <div className="automatic-cost subtext">
-        <p id="idle-cost">Across all bots, up to 16 checks, four follow-ups and two private actions in 24 hours, with one action per bot. Specialist runs can use additional requests.</p>
-        <p id="idle-documents">A watched folder can send new filenames to your provider. Choose <strong>Names and documents</strong> to also allow text from up to 20 new text, Markdown, CSV, TSV, Word, Excel, PowerPoint or PDF files per run, each up to 16 MiB.</p>
-        <p>Private work cannot replace or delete files, run commands, use connected accounts or send messages to others.</p>
+        <p id="idle-cost">In 24 hours, all bots together make up to 16 checks, four messages and two private actions. A specialist’s action can use more requests.</p>
+        <p id="idle-documents">A folder you choose to watch sends new filenames to your provider, and document text only if you allow it.</p>
+        <p>Private work can never replace or delete files, run commands, use connected accounts or message other people.</p>
+        <p><HelpLink topic="bots-and-schedules" heading="Choose what happens while Gizmo is idle">How idle work runs</HelpLink></p>
       </div>
     </SettingsGroup>
     <AutomaticBots preferences={preferences} pause={pause} />

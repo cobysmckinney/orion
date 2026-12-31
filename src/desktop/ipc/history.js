@@ -39,7 +39,7 @@ export default [
   }),
   history('historyStorage', 'sessions:storage', {
     returns: '`{ conversations, kept, bytes, unreadable: { count, folder }, limits: { conversations, bytes } }`',
-    notes: 'Conversation storage and limits in Settings, Data and transfer. Scheduled results also count toward storage.',
+    notes: 'Conversation storage and limits in Settings, Data. Scheduled results also count toward storage.',
   }),
   // The window's own preferences, including portable avatar choices.
   history('preferences', 'preferences:get', {

@@ -30,7 +30,7 @@ test('a prompt names the acting bot, the original skip when known, and the curre
   const rule = show({ approvalReason: 'rule' });
   assert.match(rule, /aria-describedby="[^"]*approval-decision"/);
   assert.match(rule, /Warehouse needs your decision\. A shared Ask rule requires your approval\. Allow once covers just this action\./);
-  assert.match(rule, /class="settings-link"[^>]*>[^<]*Rules/);
+  assert.match(rule, /class="settings-link"[^>]*>[^<]*Permissions/);
   assert.match(rule, /Allow for longer/);
   const review = show({ approvalReason: 'review', skippedReason: 'rule', reviewRequired: true });
   assert.match(review, /Warehouse skipped “Create a folder”\. A shared Ask rule requires your approval\. Background runs can’t wait for an answer\./);

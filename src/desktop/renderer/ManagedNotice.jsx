@@ -8,6 +8,7 @@ export function ManagedNotice({ policy }) {
   const off = [
     policy.disableScheduledRuns && 'Scheduled tasks and bot runs',
     policy.disableCustomTools && 'Custom JavaScript tools',
+    policy.disableLabs && 'Experimental features (Labs)',
     ...policy.disabledTools,
   ].filter(Boolean);
   const ask = policy.requireApproval.filter(name => !policy.disabledTools.includes(name));

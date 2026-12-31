@@ -1150,7 +1150,7 @@ test("a failed new assignment cannot turn a familiar guest's old draft into the 
 
 test("manual Continue never overrides a new block or passes a new command argument to a guest", async t => {
   const writer = make("Writer");
-  const { main, send, requests, summary } = await setup(t, [writer], (_bot, _text, i) => {
+  const { main, manager, send, requests, summary } = await setup(t, [writer], (_bot, _text, i) => {
     if (i === 4 || i === 9) throw new Error("Provider unavailable.");
     return "Complete text.";
   });
@@ -1169,6 +1169,7 @@ test("manual Continue never overrides a new block or passes a new command argume
   assert.equal(requests.length, 10);
   assert.equal(requests.at(-1).bot, null);
   assert.match(requests.at(-1).text, /Collaboration was not approved/);
+  assert.match(loadSession(manager.get(main).agent.recoveryId).messages.at(-1).content, /\n\nNote: Collaboration was not approved\. No invitations were sent\.$/);
   assert.equal(summary(main).handoff, undefined);
 });
 
@@ -1244,12 +1245,13 @@ test("stopping an author return doesn't reuse the old work or publish a half ans
 
 test("a saved denial applies again before returning a guest", async t => {
   const writer = make("Writer");
-  const { main, send, requests, summary } = await setup(t, [writer], bot => bot ? "Earlier work." : "Done.");
+  const { main, manager, send, requests, summary } = await setup(t, [writer], bot => bot ? "Earlier work." : "Done.");
   await send(main, "@Writer draft a note.", [writer.id]);
   addApprovalRule({ tool: "ask_bot", decision: "deny" });
   await send(main, "Make it warmer.");
   assert.deepEqual(requests.map(r => r.bot), ["Writer", null, null]);
   assert.match(requests.at(-1).text, /Collaboration was not approved/);
+  assert.match(loadSession(manager.get(main).agent.recoveryId).messages.at(-1).content, /\n\nNote: Collaboration was not approved\. No invitations were sent\.$/);
   assert.equal(summary(main).handoff, undefined);
 });
 

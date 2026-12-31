@@ -78,6 +78,7 @@ function WorkflowForm({ chatId, id, data, bot, original, close }) {
   // Destination and source switches must never reconstruct an edited task
   // from a receipt, or replace its confirmed preferences with a fresh draft.
   const { values, input } = useFields(data?.fields);
+  const procedure = useFields(data?.procedure);
   const panel = useRef(null);
   useLayoutEffect(() => {
     if (!panel.current) return;
@@ -135,7 +136,7 @@ function WorkflowForm({ chatId, id, data, bot, original, close }) {
   </div>;
   if (destination === 'procedure') {
     const decide = async (decision, fields = {}) => setResult(await api.chats.prepareWorkflow(chatId, id, decision, fields));
-    return <ProcedureEditor initial={data.procedure} choose={choose} close={close} approve={edit => decide('procedure', edit)} dismiss={decide} />;
+    return <ProcedureEditor initial={data.procedure} draft={procedure} choose={choose} close={close} approve={edit => decide('procedure', edit)} dismiss={decide} />;
   }
   return <form className="editor workflow-form" onSubmit={submit} aria-busy={saving}>
     {data && !editing && <div className="workflow-source spread">

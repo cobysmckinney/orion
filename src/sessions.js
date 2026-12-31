@@ -1106,7 +1106,7 @@ function removeRedundantCopies(openChats, sessions, stillClosed) {
 // none of its records is held by a running Gizmo, reopened by an open desktop
 // chat or kept by a feature (a bot's chat conversation).
 
-// Conversation storage and limits (Settings, Data and transfer). Scheduled
+// Conversation storage and limits (Settings, Data). Scheduled
 // runs' sessions take space but are not counted as conversations.
 export function historyStorage() {
   const sessions = listSessions();

@@ -436,7 +436,7 @@ test("a DuckDuckGo bot check or refusal is reported as blocked; an empty result 
       assert.equal(result.provider, "duckduckgo");
       assert.match(result.error, /bot check/);
       assert.match(result.error, status === 200 ? /^(?!.*HTTP)/ : /\(HTTP 202\)/);
-      assert.match(result.error, /Settings, Web search/);
+      assert.match(result.error, /Settings, Extensions/);
       assert.doesNotMatch(JSON.stringify(result), /No results/);
     });
   }
@@ -446,7 +446,7 @@ test("a DuckDuckGo bot check or refusal is reported as blocked; an empty result 
     const result = await webSearchTool({ query: "example" }, { config: {} });
     assert.equal(result.blocked, true);
     assert.match(result.error, /HTTP 429/);
-    assert.match(result.error, /Settings, Web search/);
+    assert.match(result.error, /Settings, Extensions/);
   });
 
   // A real empty result page.
@@ -466,7 +466,7 @@ test("web_search sends the saved key only to the provider it was entered for (#6
     // A Brave key, then the provider was changed to Tavily (and back).
     const braveKey = { SEARCH_API_KEY: "brave-key", SEARCH_KEY_PROVIDER: "brave" };
     const refused = await webSearchTool({ query: "example" }, { config: { ...braveKey, SEARCH_PROVIDER: "tavily" } });
-    assert.match(refused.error, /entered for Brave, so it is not sent to Tavily\. Enter Tavily's key in Settings, Web search\./);
+    assert.match(refused.error, /entered for Brave, so it is not sent to Tavily\. Enter Tavily's key in Settings, Extensions\./);
     assert.doesNotMatch(JSON.stringify(refused), /brave-key/);
     assert.deepEqual(requests, [], "nothing is requested with another provider's key");
     assert.equal((await webSearchTool({ query: "example" }, { config: { ...braveKey, SEARCH_PROVIDER: "brave" } })).error, undefined);

@@ -8,7 +8,8 @@ import { webToolDefinitions } from "./web.js";
 import { MEMORY_TOOL_DEFINITIONS } from "./memory.js";
 import { AGENT_TOOL_DEFINITIONS } from "./agent-tools.js";
 import { FEATURE_TOOL_DEFINITIONS, FEATURE_READ_ONLY_TOOLS, withFeatureParameters } from "./features/index.js";
-import { LOAD_TOOLS_DEFINITION, LOAD_TOOLS_NAME } from "./toolsets.js";
+import { LOAD_TOOLS_DEFINITION, LOAD_TOOLS_NAME, withLabGroups } from "./toolsets.js";
+import { isLabOn } from "./labs/store.js";
 import { ASK_USER_DEFINITION, ASK_USER_NAME } from "./agent/ask-user.js";
 import { MARK_DONE_DEFINITION, MARK_DONE_NAME } from "./agent/mark-done.js";
 import { sourceSkillApprovalText } from "./learning/from-source.js";
@@ -247,11 +248,16 @@ export const ALL_TOOL_DEFINITIONS = withFeatureParameters([
 
 // Helpers, probes, default protocol validation and fresh bots see only the
 // standard tools. Personal skills cannot opt into a tool by matching a name.
-export const TOOL_DEFINITIONS = ALL_TOOL_DEFINITIONS.filter(tool => !tool.optionalSkills);
+// Tools of a Lab (src/labs/list.js) join while it is on.
+export const TOOL_DEFINITIONS = ALL_TOOL_DEFINITIONS.filter(tool => !tool.optionalSkills && !tool.lab);
+const TOOL_LABS = [...new Set(ALL_TOOL_DEFINITIONS.map(tool => tool.lab).filter(Boolean))];
 export function definitionsForSkills(skills) {
   const enabled = new Set(skills.filter(skill => skill.optional).map(skill => skill.name));
-  return enabled.size ? ALL_TOOL_DEFINITIONS.filter(tool =>
-    !tool.optionalSkills || tool.optionalSkills.some(id => enabled.has(id))) : TOOL_DEFINITIONS;
+  const labs = new Set(TOOL_LABS.filter(id => isLabOn(id)));
+  if (!enabled.size && !labs.size) return TOOL_DEFINITIONS;
+  return withLabGroups(ALL_TOOL_DEFINITIONS.filter(tool =>
+    (!tool.lab || labs.has(tool.lab)) &&
+    (!tool.optionalSkills || tool.optionalSkills.some(id => enabled.has(id)))), labs);
 }
 
 // Previous approvals must never apply to a different tool using the same name.
