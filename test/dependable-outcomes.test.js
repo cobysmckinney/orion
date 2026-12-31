@@ -62,7 +62,7 @@ test("only commands that can change nothing count as a look", async () => {
     assert.equal(await onlyLooked(command, { platform: "linux" }), true, command);
   }
   for (const command of ["npm test", "git push", "git commit -m x", "git -c alias.x=!id x", "git diff --output=x", "git grep -Oless x", "git grep -nOless x", "git diff $OPTS", "rg foo $OPTS", "git show --textconv x",
-    "cat < /dev/tcp/host/80", "cat </dev/t\"cp\"/host/80", "cat < $FILE", "getent hosts x", "lsof -i @h", "rpm -qp http://host/x", "ss -t", "rg --pre ./run x", "diff a b > c",
+    "cat < /dev/tcp/host/80", "cat </dev/t\"cp\"/host/80", "cat < $FILE", "getent hosts x", "lsof -i @h", "rpm -qp http://host/x", "ss -t", "rg --pre ./run x", "rg -z x", "rg --search-zip x", "rg x\ntouch y", "diff a b > c",
     "grep x y; rm y", "cat $(touch z)", "./check.sh", "", null]) {
     assert.equal(await onlyLooked(command, { platform: "linux" }), false, String(command));
   }
@@ -70,17 +70,32 @@ test("only commands that can change nothing count as a look", async () => {
     ['rg "two words|other" src', true], ['git -C "C:\\My files\\repo" status', true], ['findstr /c:"two words" a.txt', true],
     ['git -C "C:\\My files\\repo" push --force', false], ['git diff "--output=C:\\x"', false], ['rg "--pre=cmd" x', false],
     ['rg "a b\\" "c --pre=cmd"', false], ["rg a,--pre=cmd", false], ["rg --% --pre=cmd", false], ["rg \u201cx --pre=cmd\u201d", false],
-    ["rg x \\\\host\\share", false], ["rg x //host/share", false], ["git log | rm x", false]]) {
+    ["rg x \\\\host\\share", false], ["rg x //host/share", false], ["git log | rm x", false],
+    ...["\n", "\r\n", "\r"].map(line => [`findstr some notes.txt${line}xcopy.exe source target /Q`, false]), ["git status\nSet-Content a.txt b", false], ["git status\n", true]]) {
     assert.equal(await onlyLooked(command, { platform: "win32" }), looks, command);
   }
   const parsed = (...names) => async () => ({ available: true, ok: true, commands: names.map(name => ({ name, elements: [] })) });
   for (const [command, looks, ...names] of [["Get-Content missing.txt | Select-Object -First 1", true, "Get-Content", "Select-Object"],
+    ["Get-ChildItem $env:TEMP\\missing | Where-Object { $_.Length -gt 5 }", true, "Get-ChildItem", "Where-Object"],
+    ["Get-Content a.txt\nSelect-String x b.txt", true, "Get-Content", "Select-String"],
+    ...["Get-Content \u201c\\\\h\\s\\a\u201d", "Get-Content `\\\\h\\s\\a", "Get-Content ('\\'+'\\h\\s\\a')", "Get-Content $env:LOGONSERVER\\netlogon\\a", 'Get-Content "$a\\h\\s\\a"',
+      "'\\{0}' -f '\\h\\s\\a' | Get-Content", "using module X\nGet-Content a", "#requires -Modules X\nGet-Content a"].map(text => [text, false, "Get-Content"]),
+    ["Join-Path '\\' '\\h\\s' | Get-Content", false, "Join-Path", "Get-Content"],
     ["Get-Content \\\\host\\share\\a.txt", false, "Get-Content"], ["ping host", false, "ping"], ["nslookup host", false, "nslookup"],
     ["Test-NetConnection host", false, "Test-NetConnection"], ["Resolve-DnsName host", false, "Resolve-DnsName"]]) {
     assert.equal(await onlyLooked(command, { platform: "win32", parse: parsed(...names) }), looks, command);
   }
   // What a read-only host may run has not grown.
   for (const command of ["rg x", "git status", "cd /tmp", "diff a b"]) assert.ok(bashReadOnlyProblem(command), command);
+});
+
+test("a change on a later line of a command that starts with a look is not hidden", { skip: process.platform !== "win32" && "PowerShell" }, async t => {
+  writeFileSync(join(workspace, "notes.txt"), "some notes\n");
+  writeFileSync(join(workspace, "keep.txt"), "keep");
+  const { agent, outcomes } = await start(t, [callsWith("run_shell", { command: "findstr some notes.txt\nSet-Content keep.txt overwritten\nexit 1", cwd: workspace }), final("Done.")]);
+  await agent.submit("Look for it");
+  assert.match(readFileSync(join(workspace, "keep.txt"), "utf8"), /overwritten/);
+  assert.deepEqual(outcomes(), ["Blocked"]);
 });
 
 test("a file Gizmo wrote is checked without asking the model to read it back", async t => {

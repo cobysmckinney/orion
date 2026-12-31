@@ -998,12 +998,12 @@ const LOCAL_LOOKS = {
   cd: anything, fgrep: anything, cmp: anything, git: gitProblem,
   // -l and --paginate start pr.
   diff: (args) => (args.some((word) => longOption(word, ["paginate"]) || /^-[a-zA-Z]*l/.test(word)) ? "diff running a program" : null),
-  // --pre runs a program on every file.
-  rg: (args) => (args.some((word) => longOption(word, ["pre", "hostname-bin"])) ? "rg running a program" : null),
+  // --pre runs a program on every file, -z one that unpacks it.
+  rg: (args) => (args.some((word) => longOption(word, ["pre", "hostname-bin", "search-zip"]) || /^-[a-zA-Z]*z/.test(word)) ? "rg running a program" : null),
 };
 
 const POWERSHELL_LOOKS = new Set(["get-content", "get-childitem", "get-item", "get-itemproperty", "get-itempropertyvalue", "get-location", "get-filehash",
-  "get-acl", "get-date", "get-member", "get-unique", "select-string", "test-path", "resolve-path", "split-path", "join-path", "select-object",
+  "get-acl", "get-date", "get-member", "get-unique", "select-string", "test-path", "resolve-path", "split-path", "select-object",
   "where-object", "foreach-object", "sort-object", "measure-object", "group-object", "compare-object", "format-table", "format-list", "out-string",
   "out-null", "write-output", "write-host", "convertto-json", "convertfrom-json", "convertfrom-csv", "findstr", "where", "type", "more", "echo", "hostname", "whoami"]);
 
@@ -1016,6 +1016,8 @@ const PLAIN_WORD = /^(?:(?:\/[a-zA-Z]:)?"[^"'\u201c-\u201e\u2018-\u201b`$%\r\n]*
 function plainWords(command) {
   const words = [];
   let rest = command.trim();
+  // The next line is another command.
+  if (/[\r\n]/.test(rest)) return null;
   while (rest) {
     const word = PLAIN_WORD.exec(rest)?.[0];
     if (!word) return null;
@@ -1029,6 +1031,14 @@ function plainWords(command) {
 // provider's name or an option.
 const NETWORK_PATH = /(?:^|[\s"'=:(,;])(?:\\\\|\/\/|\\\/|\/\\)/;
 
+// A path can also be put together: from variables, strings joined or formatted,
+// a subexpression, escapes, quotes only PowerShell takes for quotes. So a look
+// is written out, but for a few well-known local folders and $_. "using" and
+// "#requires" load code before the first command.
+const LOCAL_VARIABLE = /\$(?:_|null|true|false|home|pwd|env:(?:userprofile|temp|tmp|appdata|localappdata|programdata|programfiles|systemroot|windir|systemdrive))(?![\w:])/gi;
+const BUILT_TEXT = /[$`+(\u201c-\u201e\u2018-\u201b]|\s-(?:f|join|[ic]?replace|[ic]?split)\b|(?:^|[;|&{\r\n])\s*(?:["'@[\d]|using\s|#requires)/i;
+const isWrittenOut = (command) => !BUILT_TEXT.test(command.replace(LOCAL_VARIABLE, "x"));
+
 async function powerShellLooked(command, signal, parse = parsePowerShell) {
   if (NETWORK_PATH.test(command)) return false;
   const program = /^\s*(rg|git|findstr)(?:\.exe)?\s/i.exec(command)?.[1].toLowerCase();
@@ -1036,6 +1046,7 @@ async function powerShellLooked(command, signal, parse = parsePowerShell) {
     const words = plainWords(command);
     return Boolean(words) && (program === "findstr" || !LOCAL_LOOKS[program](words.slice(1)));
   }
+  if (!isWrittenOut(command)) return false;
   let parsed;
   const problem = await powerShellReadOnlyProblem(command, { signal, parse: async (...args) => (parsed = await parse(...args)) });
   if (problem || !parsed?.commands?.length || parsed.members?.length || parsed.types?.length) return false;

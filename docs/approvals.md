@@ -52,7 +52,7 @@ In the terminal, press **y** to allow once or **n** to decline. When offered, **
 
 Declining an action stops it, and any reworded version of it, for the rest of that reply. Your next message, in any words and any language, lets Gizmo ask about it again. While that task is open it always asks, even if an allow rule now covers the action, and you can decline again. A plain “continue” leaves the refusal in place. A memory, skill or notebook change you declined stays declined until you ask for that kind of save. Block rules are not affected.
 
-You can also request different edits to the same file. Say what to keep and what to change, for example “Keep the title and change the date.” Put quotation marks around file names with spaces or punctuation and include the folder when names repeat. Each revised edit needs its own one-time confirmation, even if you later allowed changes across the folder. Check the file and proposed changes before confirming.
+You can also request different edits to the same file. Say what to keep and what to change, for example “Keep the title and change the date.” Put quotation marks around file names with spaces or punctuation and include the folder when names repeat. Gizmo asks before the first revised edit, even if you later allowed changes across the folder. Once you approve one, your usual rules apply to other edits of that file. Gizmo still asks before changing the text you declined to change. Check the file and proposed changes before confirming.
 
 ## Review a scheduled run
 
