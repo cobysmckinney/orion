@@ -161,7 +161,8 @@ function longParagraphs(text) {
 
 // The manual and the guides name Settings' tabs as the window does (#756,
 // #758): "Settings, <tab>" names a tab that exists, and "Settings, <tab>,
-// **<row>**" a row that is on that tab (the registry's changedIn).
+// **<row>**" a row that is on that tab (the registry's changedIn). A page of
+// a repository's own settings is written "GitHub's Settings, <page>".
 test("the manual and the guides name Settings' tabs and rows where they are", () => {
   const labels = SETTINGS_TABS.map(([, label]) => label);
   const rowTab = new Map(SETTINGS.flatMap((setting) => {
@@ -172,7 +173,7 @@ test("the manual and the guides name Settings' tabs and rows where they are", ()
     ...readdirSync(join(ROOT, "docs", "releases", "unreleased")).filter((name) => name.endsWith(".md")).map((name) => `docs/releases/unreleased/${name}`)];
   const wrong = [];
   for (const page of pages) {
-    for (const match of read(page).matchAll(/Settings, (?:Advanced, )?([A-Z][^\n]{0,40})/g)) {
+    for (const match of read(page).matchAll(/(?<!GitHub's )Settings, (?:Advanced, )?([A-Z][^\n]{0,40})/g)) {
       const tab = labels.find((label) => match[1].startsWith(label) && !/^[\w]/.test(match[1].slice(label.length)));
       if (!tab) { wrong.push(`${page}: "${match[0].slice(0, 30)}…" is not a tab`); continue; }
       const row = /^, \*\*([^*]+)\*\*/.exec(match[1].slice(tab.length))?.[1];
@@ -180,6 +181,7 @@ test("the manual and the guides name Settings' tabs and rows where they are", ()
     }
   }
   assert.deepEqual(wrong, []);
+  assert.match(read("docs/maintaining.md"), /turn the ruleset off in GitHub's Settings, Rules /, "not a page of Gizmo's");
   assert.deepEqual(rowTab.get("Concurrent tasks"), "Bots and automation", "the registry names rows");
 });
 
