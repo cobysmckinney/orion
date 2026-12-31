@@ -177,11 +177,27 @@ test("a refused step is settled only when the same action succeeds later", () =>
     [{ cause: "blocked", tool: "browser" }]);
 });
 
+test("a source a command could not read is not a look that found nothing", async () => {
+  const windows = process.platform === "win32";
+  const run = async (command, reply) => (await realRun(create(), step("run_shell", { command, cwd: workspace }), final(reply))).run.outcome;
+  assert.ok(["Blocked", "Partial"].includes(await run(windows ? "Get-Content sales-missing.csv" : "cat sales-missing.csv", "Sales are fine.")));
+  if (windows) return;
+  writeFileSync(join(workspace, "log.txt"), "all quiet\n");
+  assert.equal(await run("grep error log.txt", "No errors."), "Finished");
+  for (const command of ["cat sales-missing.csv 2>&1", "cat sales-missing.csv 2>/dev/null", "find reports-missing 2>&1", "cat sales-missing.csv 2>/dev/null | grep total",
+    "head -5 sales-missing.csv 2>&1"]) {
+    assert.ok(["Blocked", "Partial"].includes(await run(command, "Sales are fine.")), command);
+  }
+});
+
 test("an ordinary page whose address mentions a sign-in is not one that asks for it", async () => {
   const url = "https://docs.example.invalid/sso/setup", tab = "t1", long = "How to set up single sign-on. ".repeat(100);
   const opened = browse({ operation: "open", url }, { ok: true, url, tab });
   const more = [{ name: "list_files", args: { path: "." } }, { items: [], has_more: true }];
-  assert.equal((await simulate(create(), [opened, more])).causes[0].cause, "other");
+  // One page of a long list matters only to a task that watches for changes.
+  assert.equal((await simulate(create({ notificationMode: "changes" }), [opened, more])).causes[0].cause, "other");
+  const report = await simulate(create(), [opened, more]);
+  assert.deepEqual([report.outcome, report.causes], ["Finished", undefined]);
   assert.deepEqual(seen([opened]), []);
   assert.deepEqual(seen([browse({ operation: "open", url: "https://accounts.example.invalid/list" }, { ok: true, url: "https://accounts.example.invalid/list", tab })]), []);
   assert.deepEqual(seen([opened, browse({ operation: "read", tab }, { ok: true, url, tab, total_chars: long.length, offset: 0, text: long })]), []);

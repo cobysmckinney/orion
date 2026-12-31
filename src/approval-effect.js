@@ -12,11 +12,12 @@
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { homedir } from "node:os";
 import { hostLine } from "./host-requests.js";
-import { opendirSync } from "node:fs";
+import { lstatSync, opendirSync } from "node:fs";
 import { shellFolder as resolveInFolder, wildcardToRegExp } from "./paths.js";
 import { workspaceDirectory } from "./workspace.js";
 import { commandsRun, defaultShell } from "./command-safety.js";
 import { effectView, plainLine } from "./approval-wording.js";
+import { trashAvailable, TRASH_NAME } from "./trash.js";
 
 const NAME_LIMIT = 120;
 const quoted = (name) => `"${plainLine(String(name ?? ""), NAME_LIMIT)}"`;
@@ -25,6 +26,8 @@ const nameOf = (path) => basename(path) || path;
 
 const UNDO = Object.freeze({
   deleted: { undo: "Cannot be undone: deleted files skip the Recycle Bin", undoable: "no" },
+  trashed: { undo: `Can usually be undone: restore it from the ${TRASH_NAME}`, undoable: "yes" },
+  link: { undo: "Cannot be undone: the link is removed, and what it points to stays", undoable: "no" },
   deleteCreated: (what) => ({ undo: `Can be undone: delete the ${what}`, undoable: "yes" }),
   moveBack: { undo: "Can be undone: move it back", undoable: "yes" },
   editBack: { undo: "Can be undone: change the text back", undoable: "yes" },
@@ -50,12 +53,17 @@ function makeDirectoryEffect(args, workspace) {
   return { kind: "create_folder", what: `Create the folder ${quoted(nameOf(path))}`, where: dirname(path), ...UNDO.deleteCreated("folder") };
 }
 
+function deleteUndo(path) {
+  if (!trashAvailable()) return UNDO.deleted;
+  try { return lstatSync(path).isSymbolicLink() ? UNDO.link : UNDO.trashed; } catch { return UNDO.trashed; }
+}
+
 function deletePathEffect(args, workspace) {
   if (typeof args.path !== "string" || !args.path.trim()) return null;
   const path = resolve(resolveInFolder(args.path, workspace));
   const what = args.recursive === true ? `Delete ${quoted(nameOf(path))} and everything in it` : `Delete ${quoted(nameOf(path))}`;
   // Only a complete tree measurement can give a recursive delete a count.
-  return { kind: "delete", what, where: dirname(path), ...(args.recursive === true ? {} : { count: 1 }), ...UNDO.deleted };
+  return { kind: "delete", what, where: dirname(path), ...(args.recursive === true ? {} : { count: 1 }), ...deleteUndo(path) };
 }
 
 function transferEffect(args, workspace, copy) {

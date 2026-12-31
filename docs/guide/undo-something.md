@@ -16,6 +16,8 @@ To stop a task that is under way, press **Stop** in the bot's header. Stopping d
 
 Undo covers eligible edits to existing text files and moves of individual files on the same volume, up to 4 MiB each. **Undo move** can restore a file name’s original capitalization. Other moves need a file system that supports hard links. Creating a file, deleting one, running a command, and changing a folder have no automatic undo.
 
+A file or folder a bot deleted from a chat in the desktop app is usually in the Recycle Bin (Windows) or Trash (macOS, Linux). Restore it from there. A single file on a drive without a Recycle Bin, anything a scheduled task deleted and anything deleted with a command are gone for good.
+
 Gizmo keeps plain local copies of previous file contents for up to seven days, with a shared limit of 100 changes or 32 MiB of copies. **Clear file history** removes this chat's copies and move records. It leaves your working files and the task record in place.
 
 ## What you can undo

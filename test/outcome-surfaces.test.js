@@ -6,7 +6,7 @@
 // must name the same outcome, and colour it by the same tone.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
@@ -45,9 +45,16 @@ const isSubagent = (messages) => JSON.stringify(messages).includes("GIZMO SUBAGE
 const TASKS = [
   { name: "a task with nothing left to check", expected: "Finished",
     reply: () => final("All done.") },
-  { name: "a change nothing has checked yet", expected: "Partial",
+  { name: "a file Gizmo wrote and found as written", expected: "Verified",
     reply: (messages, { surface }) => ranTools(messages) ? final("Wrote it.")
       : callsWith(["edit_file", { path: join(workspace, `${surface}-notes.txt`), old_str: "", new_str: "notes" }]) },
+  { name: "a written file that no longer holds what was written", expected: "Partial",
+    reply: (messages, { surface }) => {
+      const path = join(workspace, `${surface}-changed.txt`);
+      if (!ranTools(messages)) return callsWith(["edit_file", { path, old_str: "", new_str: "notes" }]);
+      writeFileSync(path, "another program's text");
+      return final("Wrote it.");
+    } },
   { name: "a change that failed", expected: "Blocked",
     tools: [fixtureTool("change_setting", () => ({ error: "The setting was refused." }))],
     reply: (messages) => ranTools(messages) ? final("It was refused.") : callsWith(["change_setting"]) },
@@ -144,7 +151,7 @@ TASKS.forEach((task, index) => {
     // What people read of the scheduled run says the same.
     assert.match(scheduled.markdown, new RegExp(`^- Outcome: ${task.expected}$`, "m"));
     assert.ok(scheduled.post.text.startsWith(`**Unattended run: ${task.expected}**`), scheduled.post.text);
-    if (task.expected !== "Finished") assert.ok(scheduled.notice.startsWith(task.expected), scheduled.notice);
+    if (!["Finished", "Verified"].includes(task.expected)) assert.ok(scheduled.notice.startsWith(task.expected), scheduled.notice);
 
     // One tone for it everywhere: the reply's badge, the run's tag, and
     // whether the folded reply asks for attention.

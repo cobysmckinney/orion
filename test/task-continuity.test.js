@@ -578,6 +578,7 @@ test("all pages of one file revision finish quietly, but skipped and mixed lines
     [first, second, [last[0], { ...last[1], revision: null }]],
     [first, second, [last[0], { ...last[1], total_lines: 4 }]],
     [first, second, [last[0], { ...last[1], stale: true }]], [long, page(long[1].next_start)]];
+  updateJob(job.id, { notificationMode: "changes" });
   for (const steps of failures) {
     const result = await simulate(job, { steps, notifications, notes: ["Marker: incomplete"], reply: "No changes." });
     assert.equal(result.outcome, "Partial");
@@ -649,12 +650,12 @@ test("a dated search starts a new comparison without masking an omitted check or
   assert.equal(notifications.length, 0);
   const previous = taskHistory(job.id).verified;
   assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), /private delivery|private item/);
+  updateJob(job.id, { notificationMode: "changes" });
   const missing = await simulate(job, { steps: [search(14)], notifications, notes: ["Marker: skip"] });
   assert.equal(missing.outcome, "Partial");
   assert.equal(notifications.length, 1);
   assert.deepEqual(taskHistory(job.id).verified, previous);
   assert.deepEqual(taskHistory(job.id).markers, ["13"]);
-  updateJob(job.id, { notificationMode: "changes" });
   const next = await simulate(job, { steps: [file(), search(14)], notifications });
   assert.equal(next.outcome, "Finished");
   assert.match(next.notice.message, /search|check/i);
@@ -1232,4 +1233,83 @@ test("real document fingerprints compare fresh files while incomplete reads keep
     assert.doesNotMatch(run.reply, /all quiet/i);
     assert.deepEqual(taskHistory(job.id).verified, updated.verified);
   }
+});
+
+// Tasks that report what they find, which is most of them: a morning summary
+// reads other pages each day, and that is not a gap in it.
+const page = (path, extra = {}) => [{ name: "web_fetch", args: { url: "https://example.invalid/" + path } },
+  { final_url: "https://example.invalid/" + path, content: "body of " + path, ...extra }];
+const command = (text, exit_code = 0) => [{ name: "run_shell", args: { command: text } }, { exit_code, stdout: "out", stderr: "" }];
+
+test("a task that reads an index and that day's article finishes, keeps its notes and still reports changes", async () => {
+  const job = create();
+  for (const day of [1, 2, 3]) {
+    const run = await simulate(job, { steps: [page("index", { content: "list " + day }), page("article-" + day)], reply: "Article " + day + " is out.", notes: ["Marker: " + day] });
+    assert.equal(run.outcome, "Finished");
+    assert.equal(run.reply, "Article " + day + " is out.");
+    assert.deepEqual(taskHistory(job.id).markers, [String(day)]);
+    assert.equal(taskHistory(job.id).successes.length, day);
+    if (day > 1) assert.deepEqual(taskHistory(job.id).last.changes, ["Web page · contents changed"]);
+  }
+  assert.equal((await simulate(job, { steps: [page("index", { content: "list 3" }), page("article-3")] })).outcome, "Finished");
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks", "the last run is what the next compares with");
+});
+
+test("one page of a long list is a result, and an all-clear about it is still not taken as proven", async () => {
+  const job = create({ notificationMode: "attention" });
+  const notifications = [];
+  for (const items of [[{ id: 1 }], [{ id: 2 }]]) {
+    const run = await simulate(job, { steps: [app(items, { truncated: true })], reply: "Two invoices need paying this week.", notifications });
+    assert.equal(run.outcome, "Finished");
+    assert.equal(run.reply, "Two invoices need paying this week.");
+  }
+  assert.equal(notifications.length, 0);
+  const claim = await simulate(job, { steps: [app([], { truncated: true })], reply: "No changes." });
+  assert.equal(claim.outcome, "Finished");
+  assert.doesNotMatch(claim.reply, /no changes/i);
+  assert.equal(taskHistory(job.id).last.comparison, "A source returned only part of its information.");
+  // A source read whole before keeps that reading until it is whole again.
+  await simulate(job, { steps: [app([{ id: 1 }]), page("index")] });
+  await simulate(job, { steps: [app([{ id: 1 }], { truncated: true }), page("index")] });
+  await simulate(job, { steps: [app([{ id: 1 }, { id: 2 }]), page("index")] });
+  assert.deepEqual(taskHistory(job.id).last.changes, ["gmail search · 1 → 2 items"]);
+});
+
+test("a wrong address that was then found elsewhere is not a gap, but a source that disappeared is", async () => {
+  const job = create();
+  const missing = path => page(path, { http_status: 404, content: "" });
+  assert.equal((await simulate(job, { steps: [missing("guess"), page("index")] })).outcome, "Finished");
+  assert.equal((await simulate(job, { steps: [page("index"), missing("guess")] })).outcome, "Partial", "nothing was found instead");
+  assert.equal((await simulate(job, { steps: [missing("index"), page("other")] })).outcome, "Partial", "it was there last time");
+  assert.equal((await simulate(job, { steps: [page("index"), page("down", { http_status: 503 }), page("other")] })).outcome, "Partial");
+  assert.equal((await simulate(job, { steps: [page("index", { denied: true }), page("index")] })).outcome, "Partial");
+});
+
+test("a command run again after it failed and a search with no match leave a scheduled report whole", async () => {
+  const { noteFailedLook } = await import("../src/failed-looks.js");
+  const job = create();
+  assert.equal((await simulate(job, { steps: [command("report", 2), command("report")] })).outcome, "Finished");
+  assert.equal((await simulate(job, { steps: [command("report --bad", 2), command("report")] })).outcome, "Partial", "another command proves nothing about it");
+  assert.equal((await simulate(job, { steps: [command("report"), command("report --bad", 2)] })).outcome, "Partial");
+  const look = command("grep missing log.txt", 1);
+  noteFailedLook(look[0]);
+  assert.equal((await simulate(job, { steps: [command("report"), look] })).outcome, "Finished");
+});
+
+test("a source that failed stays a gap when a different one worked", async () => {
+  const job = create();
+  const outcome = async (...steps) => (await simulate(job, { steps })).outcome;
+  const file = (path, result) => [{ name: "read_file", args: { path } }, result ?? { content: "text", revision: path }];
+  const missing = { error: "no such file", failure: "not_found" };
+  assert.equal(await outcome(file("sales.csv", missing), file("costs.csv")), "Partial");
+  assert.equal(await outcome(file("sales.csv", missing), file("archive/sales.csv")), "Finished");
+  const site = host => "https://" + host + ".example.invalid/";
+  const open = (host, tab, extra) => [{ name: "browser", args: { operation: "open", url: site(host) } }, { ok: true, url: site(host), tab, ...extra }];
+  const read = (host, tab) => [{ name: "browser", args: { operation: "read", tab } }, { ok: true, url: site(host), tab, offset: 0, text: "page", total_chars: 4 }];
+  const timedOut = { ok: undefined, error: "The page could not be loaded: timeout." };
+  assert.equal(await outcome(open("a", "1", timedOut), open("b", "2"), read("b", "2")), "Partial");
+  assert.equal(await outcome(open("a", "1", timedOut), open("b", "1"), read("b", "1")), "Partial", "the same tab");
+  assert.equal(await outcome(open("a", "1", timedOut), open("a", "1"), read("a", "1")), "Finished");
+  assert.equal(await outcome(page("x", { http_status: 404, content: "" }),
+    [{ name: "web_fetch", args: { url: site("other") } }, { final_url: site("other"), content: "body" }]), "Partial", "another site");
 });

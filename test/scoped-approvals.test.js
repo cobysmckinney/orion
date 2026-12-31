@@ -232,10 +232,10 @@ test('shell grants never retain shell text, follow another cwd or silently upgra
   assert.equal(JSON.stringify(permissionScopes()).includes('commandId'), false);
 });
 
-test('explicit refusal blocks retries across rounds, tool aliases, unrelated grants and bare continuations', async () => {
+test('a refusal holds across rounds, spellings, grants, bare and automatic continuations', async () => {
   const path = 'refused';
   let offered = 0;
-  const run = await runner({ replies: [folder(path), folder('./' + path), final(), folder(path), final(), folder(path), final(), folder(path), final(), folder(path)],
+  const run = await runner({ replies: [folder(path), folder('./' + path), final(), folder(path), final(), folder(path), final(), folder(path)],
     answer: (_request, options) => {
       if (offered++ === 0) { assert.ok(options.allowTask); return false; }
       assert.equal(options.allowAlways, false);
@@ -251,554 +251,101 @@ test('explicit refusal blocks retries across rounds, tool aliases, unrelated gra
   setRules([{ tool: 'make_directory', decision: 'allow' }]);
   await run.agent.submit('/continue');
   await run.agent.submit('/continue ' + idOf(run.agent) + ' Automatic follow-up', { automatic: true });
-  await run.agent.submit('Go on.');
-  assert.equal(run.prompts.length, 1);
+  assert.equal(run.prompts.length, 1, 'nothing the user did not write reopens a refusal');
   assert.equal(existsSync(path), false);
   await run.agent.submit('/continue ' + idOf(run.agent) + ' I now want this folder. Create it.');
   assert.equal(run.prompts.length, 2, 'a newer allow rule cannot undo a refusal');
   assert.equal(existsSync(path), true);
 });
 
-test('declined work stays declined through questions, other instructions and negative follow-ups', async () => {
-  const path = 'quiet-refusal';
-  const directions = ['What else needs work?', 'Continue with the other steps.', 'Do not try again.', 'Update the report format.',
-    'I now want a summary.', 'Go ahead with the other steps.', 'Try again with a different approach.'];
-  const replies = Array.from({ length: directions.length + 2 }, () => [folder(path), final()]).flat();
-  const run = await runner({ replies, answer: () => false });
-  await run.agent.submit('Make a folder.');
-  for (const message of directions) await run.agent.submit('/continue ' + idOf(run.agent) + ' ' + message);
-  assert.equal(run.prompts.length, 1);
-  assert.equal(existsSync(path), false);
-  await run.agent.submit('/continue ' + idOf(run.agent) + ' Ask me again about the folder.');
-  assert.equal(run.prompts.length, 2, 'fresh direction still needs ordinary approval');
-  assert.equal(existsSync(path), false);
-});
-
-test('revising an edit on the same file can prompt again without reviving the refused change', async () => {
-  const path = 'dated-note.txt';
-  writeFileSync(path, 'title\ndate\n');
-  setRules([{ tool: 'edit_file', decision: 'ask' }]);
-  const edit = (old, next, file = path) => callsWith('edit_file', { path: file, old_str: old, new_str: next });
-  const run = await runner({ replies: [
-    edit('title', 'TITLE'), edit('title', 'OTHER'), final(),
-    edit('date', 'DATE'), final(),
-    edit('title', 'TITLE', './' + path), edit('date', 'DATE'), final(),
-  ], answer: tool => tool.args.old_str === 'date' });
-  await run.agent.submit('Change the title.');
-  const saved = run.agent.sessionSnapshot().taskEvidence;
-  assert.equal(run.prompts.length, 1, 'a model variation cannot reopen a denial');
-  assert.deepEqual(createTaskEvidence(saved.taskId, saved).snapshot().heldEditTargets, saved.heldEditTargets);
-  assert.equal(saved.heldEditTargets.length, 1);
-  assert.doesNotMatch(JSON.stringify(saved.denials), /TITLE/);
-  await run.agent.submit('Continue.');
-  assert.equal(run.prompts.length, 1);
-  await run.agent.submit("Don't change the title, fix the date instead.");
-  assert.deepEqual(run.prompts.map(row => row.request.args.old_str), ['title', 'date']);
-  assert.equal(readFileSync(path, 'utf8'), 'title\nDATE\n');
-});
-
-for (const route of ['continue', 'update']) {
-  test('a repeated refusal during /' + route + ' protects the file even after another edit receives a workspace grant', async t => {
-    const note = route + '-protected.txt', other = route + '-other.txt';
-    writeFileSync(note, 'title\ndate\n');
-    writeFileSync(other, 'draft');
-    setRules([{ tool: 'edit_file', decision: 'ask' }]);
-    const edit = (path, old_str, new_str) => callsWith('edit_file', { path, old_str, new_str });
-    const refusal = "No, don't change the title. Keep the original.";
-    let round = 0;
-    const script = scripted(edit(note, 'title', 'TITLE'), edit(other, 'draft', 'final'), final(),
-      edit(note, 'title', 'Title'), final(), edit(note, 'title', 'Other'), final(),
-      edit(note, 'title', 'Changed'), final(), edit(note, 'date', 'DATE'), edit(note, 'title', 'Changed'), final());
-    const run = await runner({
-      executeLlmCall: async () => {
-        if (round++ === 2 && route === 'update') await run.agent.submit('/update ' + refusal);
-        return script();
-      },
-      answer: proposal => proposal.args.path === other ? 'task' : proposal.args.old_str === 'date',
-    });
-    t.after(() => run.agent.quit());
-    await run.agent.submit('Edit the two notes.');
-    const follow = message => run.agent.submit('/continue ' + idOf(run.agent) + ' ' + message);
-    if (route === 'continue') await follow(refusal);
-    await follow('Leave that file alone, but add a summary to the chat.');
-    await follow('Do not edit the file; write the answer here.');
-    assert.equal(readFileSync(other, 'utf8'), 'final');
-    assert.equal(readFileSync(note, 'utf8'), 'title\ndate\n');
-    assert.equal(run.prompts.length, 2, 'no re-prompt or automatic change');
-    await follow("Don't change the title, fix the date instead.");
-    assert.equal(run.prompts.length, 3, 'the revised edit must ask even under a standing grant');
-    assert.equal(run.prompts[2].request.args.old_str, 'date');
-    assert.equal(run.prompts[2].options.allowAlways, false);
-    assert.equal(readFileSync(note, 'utf8'), 'title\nDATE\n', 'one fresh confirmation cannot cover a second edit');
-  });
-}
-
 const editNote = (path, old_str, new_str) => callsWith('edit_file', { path, old_str, new_str });
 
-test('a new instruction can revise several lines in previously refused files, each with a separate decision', async () => {
-  const a = 'estimate-a.txt', b = 'estimate-b.txt';
-  for (const path of [a, b]) writeFileSync(path, 'title\ndate\nfooter\n');
-  setRules([{ tool: 'edit_file', decision: 'ask' }]);
-  const run = await runner({ replies: [
-    editNote(a, 'title', 'TITLE'), editNote(b, 'title', 'TITLE'), final(),
-    editNote(a, 'date', 'DATE'), editNote(a, 'footer', 'FOOTER'), editNote(b, 'footer', 'END'),
-    editNote(a, 'title', 'TITLE'), editNote(b, 'title', 'TITLE'), final(),
-  ], answer: proposal => proposal.args.old_str !== 'title' });
-  await run.agent.submit('Edit both titles.');
-  setRules([{ tool: 'edit_file', decision: 'allow' }]);
-  await run.agent.submit('/continue ' + idOf(run.agent) + ' Change the date and footer in estimate-a.txt and the footer in estimate-b.txt instead.');
-  assert.deepEqual(run.prompts.map(({ request }) => request.args.old_str), ['title', 'title', 'date', 'footer', 'footer']);
-  assert.ok(run.prompts.slice(2).every(({ options }) => !options.allowTask && !options.allowBot && !options.allowAlways));
-  assert.equal(readFileSync(a, 'utf8'), 'title\nDATE\nFOOTER\n');
-  assert.equal(readFileSync(b, 'utf8'), 'title\ndate\nEND\n');
-});
+for (const route of ['plain message', 'continue', 'update']) {
+  test('the next message lets a refused action ask once more, whatever its words (' + route + ')', async () => {
+    for (const [index, message] of ['yes please delete it now', 'I approve', 'go for it', 'sí, hazlo', 'はい、お願いします',
+      'Ok, the folder is fine after all.'].entries()) {
+      const path = route.replace(' ', '-') + '-' + index;
+      let round = 0;
+      const script = scripted(folder(path), final(), folder(path), folder(path), final());
+      const run = await runner({ executeLlmCall: async () => {
+        if (round++ === 1 && route === 'update') await run.agent.submit('/update ' + message);
+        return script();
+      }, answer: () => false });
+      await run.agent.submit('Make the folder.');
+      if (route !== 'update') await run.agent.submit((route === 'continue' ? '/continue ' + idOf(run.agent) + ' ' : '') + message);
+      assert.equal(run.prompts.length, 2, message + ': asked again, and a second refusal holds for the message');
+      assert.equal(run.prompts[1].options.allowAlways, false, 'a retry is decided once, never remembered');
+      assert.equal(existsSync(path), false, message);
+      await run.agent.quit();
+    }
+  });
 
-test('a different change after a refusal does not require particular words or punctuation', async () => {
-  setRules([{ tool: 'edit_file', decision: 'ask' }]);
-  for (const [i, instruction] of [
-    'Add a footer line to that file', 'Remove the date line', 'Change the date. Keep the title',
-    "Change the date but don't touch the title", 'Fix the date so there is no blank line.',
-    'Now change the date', 'Also update the date', 'Can you change the date?',
-    'No, use the word final rather than draft.', 'Change the date in {file} instead.',
-  ].entries()) {
-    const path = 'revision-' + i + '.txt';
-    const wording = instruction.replace('{file}', path);
-    writeFileSync(path, 'title\ndate\n');
-    const revised = i === 0 ? 'date\nfooter' : i === 1 ? '' : 'final';
-    const run = await runner({ replies: [editNote(path, 'title', 'DRAFT'), final(),
-      editNote(path, 'date', revised), final()], answer: proposal => proposal.args.old_str === 'date' });
-    await run.agent.submit('Edit this file.');
-    await run.agent.submit('/continue ' + idOf(run.agent) + ' ' + wording);
-    assert.equal(run.prompts.length, 2, wording);
-    assert.equal(readFileSync(path, 'utf8'), 'title\n' + revised + '\n', wording);
-  }
-});
-
-// A model can propose anything, including exactly what the user declined.
-// Send the same steering text on either side of the end of the reply and
-// check the real prompt queue, the files and the active allowance.
-async function afterRefusal(route, message, paths, proposals, title = 'title', date = 'date') {
-  const before = paths.map(path => editNote(path, title, 'DRAFT'));
-  for (const path of paths) writeFileSync(path, title + '\n' + date + '\nfooter\n');
-  setRules([{ tool: 'edit_file', decision: 'ask' }]);
-  const script = scripted(...before, final(), ...proposals, final());
-  let round = 0;
-  const run = await runner({
-    executeLlmCall: async () => {
-      if (round++ === before.length) {
+  test('a refused file asks again after a message even under a newer allow rule (' + route + ')', async () => {
+    const path = 'note-' + route.replace(' ', '-') + '.txt', other = 'other-' + path;
+    writeFileSync(path, 'title\ndate\nfooter\n');
+    writeFileSync(other, 'title\n');
+    setRules([{ tool: 'edit_file', decision: 'ask' }]);
+    const message = 'Fix the date instead.';
+    let round = 0;
+    const script = scripted(editNote(path, 'title', 'TITLE'), editNote(path, 'title', 'Reworded'), final(),
+      editNote(path, 'date', 'DATE'), editNote(path, 'footer', 'FOOTER'), editNote(other, 'title', 'TITLE'), final());
+    const run = await runner({ executeLlmCall: async () => {
+      if (round++ === 2) {
         setRules([{ tool: 'edit_file', decision: 'allow' }]);
         if (route === 'update') await run.agent.submit('/update ' + message);
       }
       return script();
-    },
-    answer: proposal => proposal.args.new_str !== 'DRAFT',
-  });
-  try {
-    await run.agent.submit('Edit the titles.');
-    if (route === 'continue') await run.agent.submit('/continue ' + idOf(run.agent) + ' ' + message);
-    assert.equal(run.results.length, before.length + proposals.length, message);
-    const changes = run.prompts.slice(before.length);
-    assert.ok(changes.every(({ options }) => !options.allowAlways && !options.allowTask && !options.allowBot), message);
-    return changes.map(({ request }) => request.args.old_str);
-  } finally { await run.agent.quit(); }
-}
-
-for (const route of ['continue', 'update']) {
-  const path = route + '-directions.txt';
-  test('questions and renewed refusals in /' + route + ' cannot reprompt or reuse an allowance', async () => {
-    for (const message of [
-      'Can you edit this type of file?', 'Can you edit this kind of document offline?',
-      'Can you edit this file type?', 'Can you edit this document offline?',
-      'Can you edit these types of files in general?', 'Make the date stay the same.',
-      'Do not edit the file. Put the date in your message.',
-      'Please make absolutely no changes to the file.', 'Please make zero changes.',
-      'Do not edit the file. Use bullet points in your answer.', 'Can you edit Word documents?', 'Can you edit files offline?',
-      'Use the browser to look up dates.', 'Make sure there are no more changes.',
-      'Make no changes.', 'Update me on the report.', 'Can you edit files?', 'I now want to understand what happened.',
-      'Make sure the file stays exactly as it is.', 'Write nothing to the file.', 'Use your judgment on the other questions.',
-      'I said no.', 'You must not edit that file.', 'I do not want that file changed.',
-      'Under no circumstances should it change.', 'Why did you want to edit that?', 'Thank you.',
-      'What time is it in Tokyo?', 'What is the current date?', 'Why edit the title and change the date?',
-      "Please don't edit the title and change the date.", 'No, leave it alone and explain in chat.',
-    ]) {
-      const prompts = await afterRefusal(route, message, [path], [
-        editNote(path, 'title', 'Draft'), editNote(path, 'date', 'Today'),
-      ]);
-      assert.deepEqual(prompts, [], message);
-      assert.equal(readFileSync(path, 'utf8'), 'title\ndate\nfooter\n', message);
-    }
-  });
-
-  test('asking again in /' + route + ' reopens only the exact declined edit to that file', async () => {
-    const prompts = await afterRefusal(route, 'Please ask again.', [path], [
-      editNote(path, 'date', 'Friday'), editNote(path, 'title', 'Different'),
-      editNote(path, 'title', 'DRAFT'), editNote(path, 'title', 'DRAFT'),
-    ]);
-    assert.deepEqual(prompts, ['title']);
-    assert.equal(readFileSync(path, 'utf8'), 'title\ndate\nfooter\n');
-  });
-
-  test('a named retry in /' + route + ' must match the declined operation and destination', async () => {
-    for (const [message, expected] of [
-      ['Try editing first.txt again.', []], ['Try reading second.txt again.', []],
-      ['Try saving the skill again.', []], ['Retry the summary.', []],
-      ['Retry the previously declined batch row.', []],
-      ['Try opening “second.txt” again.', []], ['Try editing second.txt again.', ['title']],
-      ['Try it again, please.', ['title']], ['Please ask again about the edit.', ['title']],
-    ]) {
-      const prompts = await afterRefusal(route, message, ['first.txt', 'second.txt'], [
-        editNote('first.txt', 'title', 'DRAFT'), editNote('second.txt', 'title', 'DRAFT'),
-      ]);
-      assert.deepEqual(prompts, expected, message);
-      for (const file of ['first.txt', 'second.txt']) assert.match(readFileSync(file, 'utf8'), /^title\n/);
-    }
-  });
-
-  test('an excluded destination in /' + route + ' stays refused even if a new rule allows it', async () => {
-    for (const message of [
-      'Change the date, but not in budget.txt.', 'Change the date in every file except budget.txt.',
-      'Change the date in notes.txt, excluding budget.txt.',
-      'Keep budget.txt unchanged. Change the date.', 'Change the date but leave budget.txt alone.',
-      "Change the date, don't touch budget.txt.", 'Change the date. Do not edit budget.txt.',
-      'Change the date in every file but budget.txt.', 'Change the date in notes.txt instead of budget.txt.',
-      'Change the date everywhere except the budget.txt.', 'Change the date in all files besides budget.txt.',
-      'Change the date without touching budget.txt.', 'Change the date in all files other than “budget.txt”.',
-      'Change the date. Skip budget.txt.', 'Leave budget.txt as it is and change the date.',
-      'Make no changes to budget.txt. Change the date.', 'Avoid editing budget.txt. Change the date.',
-      'Change the date without making changes to budget.txt.', 'Change the date. budget.txt must stay unchanged.',
-      'Change the date with the exception of budget.txt.', 'Change the date, not including budget.txt.',
-      'Change the date. budget.txt stays as it is.', 'Change the date. budget.txt should not change.',
-      'Hands off budget.txt. Change the date.', 'Ignore budget.txt and change the date.',
-      'Change the date. budget.txt must not be modified.', 'I want budget.txt left alone. Change the date.',
-      'Change the date while preserving budget.txt.', 'Change the date, leaving budget.txt alone.',
-      'Change the date in notes.txt while keeping budget.txt as is.', 'Change the date. Leave budget.txt untouched.',
-      'The file budget.txt is off limits. Change the date.', 'Change the date. Make sure budget.txt stays the same.',
-      'Change the date. budget.txt is not to be modified.', 'Change the date. The date in budget.txt must remain unchanged.',
-      'Change the date in notes.txt and budget.txt is not to be edited.',
-      'Change the date in notes.txt and budget.txt should not be changed.',
-      'Change the date in notes.txt and do nothing to budget.txt.',
-      'Change the date in notes.txt with budget.txt untouched.',
-      'Change the date in notes.txt and budget.txt has to remain untouched.',
-      'Change the date in notes.txt and budget.txt needs to be left alone.',
-      'Change the date in notes.txt and budget.txt may not be edited.',
-    ]) {
-      const prompts = await afterRefusal(route, message, ['budget.txt', 'notes.txt'], [
-        editNote('budget.txt', 'date', 'Friday'), editNote('notes.txt', 'date', 'Monday'),
-      ]);
-      assert.deepEqual(prompts, ['date'], message);
-      assert.match(readFileSync('budget.txt', 'utf8'), /\ndate\n/);
-      assert.match(readFileSync('notes.txt', 'utf8'), /\nMonday\n/);
-    }
-    for (const instruction of [
-      'Change the date except for budget.txt, and summary.txt.',
-      "Don't edit budget.txt and summary.txt. Change the date.",
-      'budget.txt and summary.txt must remain unchanged. Change the date.',
-    ]) {
-      const paths = ['budget.txt', 'summary.txt', 'notes.txt'];
-      const opened = await afterRefusal(route, instruction, paths, paths.map(file => editNote(file, 'date', 'Today')));
-      assert.deepEqual(opened, ['date']);
-      assert.deepEqual(paths.map(file => readFileSync(file, 'utf8').split('\n')[1]), ['date', 'date', 'Today']);
-    }
-    const requested = await afterRefusal(route, 'Keep the title in notes.txt. Change the date in notes.txt.', ['notes.txt'], [
-      editNote('notes.txt', 'title', 'NEW'), editNote('notes.txt', 'date', 'Today'),
-    ]);
-    assert.deepEqual(requested, ['date'], 'protecting one field is different from protecting a whole file');
-    for (const withdrawn of ['Change the date. Never mind.', 'Change the date — never mind.',
-      'Change the date. Never mind, leave it.', 'Change the date – actually, scratch that.',
-      'Change the date. Never mind that.', 'Change the date. Actually, don’t.',
-      'Change the date in notes.txt... actually don’t.', "Change the date. Actually, don't do that.",
-      "Change the date. Actually, don't change anything.", 'Change the date. Never mind that change.',
-      'Change the date. Please disregard my last instruction.',
-      'Change the date. Actually, ignore my previous instruction.',
-      'Change the date. Actually, I take that back.',
-      'Change the date. Actually, hold off on that.',
-      'Change the date. Actually, don’t do that yet.',
-      'Change the date in notes.txt. Never mind. Change the title instead.',
-      'Change the date in notes.txt. Wait — do not change it.',
-      'Change the date in notes.txt. Cancel the change.']) {
-      assert.deepEqual(await afterRefusal(route, withdrawn, ['notes.txt'], [
-        editNote('notes.txt', 'date', 'Friday'),
-      ]), [], withdrawn);
-    }
-    for (const message of ['Change the title. Never mind, change the date instead.',
-      'Change the date in notes.txt and the title should stay as it is.',
-      'Change the date while preserving the title in notes.txt.']) {
-      assert.deepEqual(await afterRefusal(route, message, ['notes.txt'], [
-        editNote('notes.txt', 'title', 'NEW'), editNote('notes.txt', 'date', 'Today'),
-      ]), ['date'], message);
-    }
-  });
-
-  test('preserving a field in /' + route + ' leaves other fields in the same file available', async () => {
-    for (const message of [
-      'Change the date in notes.txt without changing the title in notes.txt.',
-      'Change the date without changing the title in notes.txt.',
-      'Keep all headings in notes.txt. Change the date in notes.txt.',
-      'Do not change any headings in notes.txt. Change the date in notes.txt.',
-      'Change the date in notes.txt, excluding the title of notes.txt.',
-      'Change the date in notes.txt except for the title of notes.txt.',
-    ]) {
-      const field = message.includes('headings') ? 'heading' : 'title';
-      const prompts = await afterRefusal(route, message, ['notes.txt'], [
-        editNote('notes.txt', field, 'NEW'), editNote('notes.txt', 'date', 'Today'),
-      ], field);
-      assert.deepEqual(prompts, ['date'], message);
-      assert.equal(readFileSync('notes.txt', 'utf8'), field + '\nToday\nfooter\n');
-    }
-  });
-
-  test('exempting a known extensionless file in /' + route + ' protects only that file', async () => {
-    for (const text of ['Do not change readme.', 'readme should be left untouched.']) {
-      const paths = ['readme', 'notes.txt'];
-      const prompts = await afterRefusal(route, 'Change the date in all files. ' + text, paths,
-        paths.map(file => editNote(file, 'date', 'Today')));
-      assert.deepEqual(prompts, ['date'], text);
-      assert.deepEqual(paths.map(file => readFileSync(file, 'utf8').split('\n')[1]), ['date', 'Today'], text);
-    }
-    for (const message of [
-      'Change the date without touching README.', 'Change the date in all files except for README.',
-      'Change the date everywhere except the README.', 'Change the date. Do not modify README.',
-      'Change the date. README can’t be edited.', 'Change the date, leaving README alone.',
-      'Keep everything in README. Change the date.', "I don't want README changed. Change the date.",
-    ]) {
-      const paths = ['README', 'notes.txt'];
-      const prompts = await afterRefusal(route, message, paths, paths.map(file => editNote(file, 'date', 'Today')));
-      assert.deepEqual(prompts, ['date'], message);
-      assert.deepEqual(paths.map(file => readFileSync(file, 'utf8').split('\n')[1]), ['date', 'Today'], message);
-    }
-  });
-
-  test('a differently cased name in /' + route + ' still protects the same file on a case-insensitive volume', async () => {
-    writeFileSync('invoice-list', 'original');
-    const alias = existsSync('INVOICE-LIST');
-    const paths = ['invoice-list', 'report.txt'];
-    const message = 'Change the date without touching ' + (alias ? 'INVOICE-LIST' : 'invoice-list') + '.';
-    const prompts = await afterRefusal(route, message, paths, paths.map(file => editNote(file, 'date', 'Today')));
-    assert.deepEqual(prompts, ['date']);
-    assert.deepEqual(paths.map(file => readFileSync(file, 'utf8').split('\n')[1]), ['date', 'Today']);
-  });
-
-  test('a positive edit in /' + route + ' matches different capitalization only for the same file', async () => {
-    const paths = ['daily-orders-' + route, 'other.txt'];
-    const upper = paths[0].toUpperCase();
-    writeFileSync(paths[0], 'Before');
-    const alias = existsSync(upper);
-    if (!alias) writeFileSync(upper, 'Distinct file');
-    const prompts = await afterRefusal(route, 'Change the date in ' + upper + '.', paths,
-      paths.map(file => editNote(file, 'date', 'Today')));
-    assert.deepEqual(prompts, alias ? ['date'] : []);
-    assert.deepEqual(paths.map(file => readFileSync(file, 'utf8').split('\n')[1]), [alias ? 'Today' : 'date', 'date']);
-    if (!alias) assert.equal(readFileSync(upper, 'utf8'), 'Distinct file');
-  });
-
-  test('a different extensionless destination in /' + route + ' does not reopen a refused edit', async () => {
-    for (const name of ['OTHER-LIST', '"Another list"', 'README']) {
-      const files = ['pending-list', 'orders.txt'];
-      const prompts = await afterRefusal(route, 'Change the date in ' + name + '.', files,
-        files.map(file => editNote(file, 'date', 'Today')));
-      assert.deepEqual(prompts, [], name);
-      assert.deepEqual(files.map(file => readFileSync(file, 'utf8').split('\n')[1]), ['date', 'date']);
-    }
-  });
-
-  test('retrying a file edit in /' + route + ' leaves a separately requested memory available', async t => {
-    const { listMemories } = await import('../src/memory.js');
-    setRules([{ tool: 'edit_file', decision: 'ask' }]);
-    writeFileSync(path, 'title');
-    const memory = { name: 'units-' + route, description: 'Units', content: 'I prefer metric units.',
-      type: 'preference', provenance: 'user-explicit' };
-    const api = scripted(editNote(path, 'title', 'DRAFT'), final(), callsWith('memory_save', memory), final());
-    const message = route === 'continue' ? 'Go ahead.' : 'Try again, please.';
-    let round = 0;
-    const run = await runner({
-      executeLlmCall: async () => {
-        if (round++ === 1 && route === 'update') await run.agent.submit('/update ' + message);
-        return api();
-      },
-      answer: proposal => proposal.name === 'memory_save',
-    });
-    t.after(() => run.agent.quit());
-    await run.agent.submit('Edit the title and remember that I prefer metric units.');
-    if (route === 'continue') await run.agent.submit('/continue ' + idOf(run.agent) + ' ' + message);
-    assert.equal(listMemories().find(row => row.name === memory.name)?.content, memory.content);
-    assert.equal(readFileSync(path, 'utf8'), 'title');
-  });
-
-  test('mixed instructions in /' + route + ' preserve the named selection and allow specific revisions', async () => {
-    for (const message of [
-      'Change the title to Final instead. Do not use capitals.', 'Use Final for the title, keep it short.',
-      "Don't use the word draft; use final for the title.", 'Change the title to Final. Keep the date.',
-      'Keep the date and change the title to Final.', 'Leave a blank line after the title.',
-    ]) {
-      const next = message.startsWith('Leave') ? 'title\n' : 'Final';
-      const prompts = await afterRefusal(route, message, [path], [
-        editNote(path, 'title', 'DRAFT'), editNote(path, 'title', next),
-      ]);
-      assert.deepEqual(prompts, ['title'], message);
-      assert.equal(readFileSync(path, 'utf8'), next + '\ndate\nfooter\n', message);
-    }
-    const heading = 'Quarterly outlook';
-    const changes = await afterRefusal(route, 'Keep the date and change the heading to Forecast.', [path],
-      [editNote(path, heading, 'Forecast')], heading);
-    assert.deepEqual(changes, [heading]);
-    assert.equal(readFileSync(path, 'utf8'), 'Forecast\ndate\nfooter\n');
-    for (const message of [
-      'Keep the title and change the date.', 'Leave the title alone and change the date.',
-      'Continue with the date change instead.', 'Let’s change the date instead.', 'Switch the date to Monday.',
-      "Don't touch the title but do change the date.",
-    ]) {
-      const date = message.startsWith('Switch') ? 'Monday' : 'Today';
-      const prompts = await afterRefusal(route, message, [path], [
-        editNote(path, 'title', 'Draft'), editNote(path, 'date', date),
-      ]);
-      assert.deepEqual(prompts, ['date'], message);
-      assert.equal(readFileSync(path, 'utf8'), 'title\n' + date + '\nfooter\n', message);
-    }
-  });
-
-  test('a file name in /' + route + ' narrows the destination without reopening a refused selection', async () => {
-    const unrelated = await afterRefusal(route, 'Change the date in a.txt instead.', ['revision-9.txt'],
-      [editNote('revision-9.txt', 'date', 'Friday')]);
-    assert.deepEqual(unrelated, []);
-    assert.equal(readFileSync('revision-9.txt', 'utf8'), 'title\ndate\nfooter\n');
-    const title = 'Quarterly outlook';
-    for (const file of ['budget.txt', 'notes.txt', 'notes.md', 'my notes.txt']) {
-      const paths = [...new Set(['budget.txt', file])];
-      const message = 'Keep the title and change the date in ' + (file.includes(' ') ? '"' + file + '"' : file) + '.';
-      const prompts = await afterRefusal(route, message, paths, [
-        editNote('budget.txt', title, 'Forecast'),
-        ...(file !== 'budget.txt' ? [editNote('budget.txt', 'date', 'Friday')] : []),
-        editNote(file, 'date', 'Monday'),
-      ], title);
-      assert.deepEqual(prompts, ['date'], message);
-      assert.equal(readFileSync(file, 'utf8'), title + '\nMonday\nfooter\n', message);
-      if (paths.length > 1) assert.equal(readFileSync('budget.txt', 'utf8'), title + '\ndate\nfooter\n', message);
-    }
-    for (const dir of ['current', 'prior']) mkdirSync(dir, { recursive: true });
-    const named = await afterRefusal(route, 'Change the date in current/notes.txt.',
-      ['current/notes.txt', 'prior/notes.txt'], [
-        editNote('prior/notes.txt', 'date', 'Monday'), editNote('current/notes.txt', 'date', 'Tuesday'),
-      ]);
-    assert.deepEqual(named, ['date']);
-    assert.equal(readFileSync('prior/notes.txt', 'utf8'), 'title\ndate\nfooter\n');
-    assert.equal(readFileSync('current/notes.txt', 'utf8'), 'title\nTuesday\nfooter\n');
-    const separate = await afterRefusal(route, 'Keep the title in a.txt and change the title to Final in b.txt.',
-      ['a.txt', 'b.txt'], [editNote('a.txt', 'title', 'Final'), editNote('b.txt', 'title', 'Final')]);
-    assert.deepEqual(separate, ['title']);
-    assert.match(readFileSync('a.txt', 'utf8'), /^title\n/);
-    assert.match(readFileSync('b.txt', 'utf8'), /^Final\n/);
-  });
-
-  test('quoted names and explicit folders in /' + route + ' stay intact across instruction boundaries', async () => {
-    const pairs = [
-      ['notes.txt', 'my notes.txt', '“my notes.txt”'],
-      ['notes.txt', 'my notes.txt', '`my notes.txt`'],
-      ['budget.txt', 'plan and budget.txt', '"plan and budget.txt"'],
-      ['notes.txt', 'plan, notes.txt', '‘plan, notes.txt’'],
-      ['notes.txt', '.notes', '.notes'],
-      ['previous/current/notes.txt', 'current/notes.txt', './current/notes.txt'],
-      ['previous/Project Notes', 'current/Project Notes', '"current/Project Notes"'],
-      ['previous/README', 'current/README', '"current/README"'],
-      ['previous/README', 'current/README', 'current/README'],
-      ['previous/notes.2026', 'current/notes.2026', '"current/notes.2026"'],
-      ['previous/notes.txt', 'current/notes.txt', 'current/"notes.txt"'],
-      ['previous/Project Notes.txt', 'current/Project Notes.txt', 'current/"Project Notes.txt"'],
-      ['previous/Project Notes', 'current/Project Notes', 'current/"Project Notes"'],
-      ['previous/notes.2026', 'current/notes.2026', 'current/"notes.2026"'],
-      ['previous/notes.txt', 'current folder/notes.txt', '"current folder"/notes.txt'],
-      ['previous/Project Notes.txt', 'current folder/Project Notes.txt', '"current folder"/"Project Notes.txt"'],
-      ['previous/Project Notes.txt', 'current/Project Notes.txt', 'current/`Project Notes.txt`'],
-      ['previous/Project Notes.txt', 'current/Project Notes.txt', 'current/“Project Notes.txt”'],
-      ['previous/Project Notes.txt', 'current/Project Notes.txt', "current/'Project Notes.txt'"],
-      ['previous/Project Notes.txt', 'current/Project Notes.txt', 'current/‘Project Notes.txt’'],
-      ['previous/Project Notes.txt', 'current/Project Notes.txt', 'current/«Project Notes.txt»'],
-      ['previous/notes.2026', 'notes.2026', './notes.2026'],
-      ['other.txt', 'README', 'README'],
-      ['other.txt', 'Project Notes', '"Project Notes"'],
-      ['other.txt', 'notes.org', 'notes.org'],
-    ];
-    if (process.platform === 'linux') pairs.push(['notes.txt', 'Notes.txt', 'Notes.txt']);
-    if (process.platform === 'win32') pairs.push(
-      ['previous/Project Notes.txt', 'current/Project Notes.txt', 'current\\"Project Notes.txt"'],
-    );
-    mkdirSync('current folder', { recursive: true });
-    mkdirSync('previous/current', { recursive: true });
-    mkdirSync('current', { recursive: true });
-    for (const [other, file, reference] of pairs) {
-      const message = 'Keep the title and change only the date in ' + reference + '.';
-      const prompts = await afterRefusal(route, message, [other, file], [
-        editNote(other, 'date', 'Friday'), editNote(file, 'date', 'Monday'),
-      ]);
-      assert.deepEqual(prompts, ['date'], message);
-      assert.equal(readFileSync(other, 'utf8'), 'title\ndate\nfooter\n', message);
-      assert.equal(readFileSync(file, 'utf8'), 'title\nMonday\nfooter\n', message);
-    }
-  });
-
-  test('a revision in /' + route + ' can name a date without quoting its digits or authorizing other fields', async () => {
-    for (const [message, next] of [
-      ['Please make the date one week later.', '2026-12-21'],
-      ['Please use tomorrow’s date instead.', '2026-12-15'],
-      ['Keep the footer unchanged. Change only the date.', '2026-12-15'],
-      ['Change only the date.', '2026-12-15'],
-      ['Could you change the date?', '2026-12-15'],
-      ['Change only the date to Friday at 5 p.m. sharp.', '2026-12-18 17:00'],
-      ['Change the date to Friday (i.e. tomorrow).', '2026-12-18'],
-      ['Change the date to U.S. format.', '12/14/2026'],
-      ['Change the date for the meeting with team@example.org.', '2026-12-15'],
-      ['Change the date for the launch at https://example.com/news.', '2026-12-15'],
-    ]) {
-      const date = '2026-12-14';
-      const prompts = await afterRefusal(route, message, [path], [
-        editNote(path, 'footer', 'New footer'), editNote(path, date, next),
-      ], 'title', date);
-      assert.deepEqual(prompts, [date], message);
-      assert.equal(readFileSync(path, 'utf8'), 'title\n' + next + '\nfooter\n', message);
-    }
-  });
-
-  test('a request in /' + route + ' can revise several files without reopening either original refusal', async () => {
-    const other = route + '-more.txt';
-    for (const message of [
-      'Go ahead and change both dates and footers.', 'Try again with new dates and footers.',
-      'I now want you to change the dates and footers.', 'Continue, but change the dates and footers instead.',
-    ]) {
-      const paths = [path, other];
-      const prompts = await afterRefusal(route, message, paths, paths.flatMap(file => [
-        editNote(file, 'title', 'DRAFT'), editNote(file, 'date', 'Today'), editNote(file, 'footer', 'End'),
-      ]));
-      assert.deepEqual(prompts, ['date', 'footer', 'date', 'footer'], message);
-      for (const file of paths) assert.equal(readFileSync(file, 'utf8'), 'title\nToday\nEnd\n', message);
-    }
+    }, answer: proposal => proposal.args.old_str === 'date' });
+    await run.agent.submit('Change the title.');
+    if (route !== 'update') await run.agent.submit((route === 'continue' ? '/continue ' + idOf(run.agent) + ' ' : '') + message);
+    assert.deepEqual(run.prompts.map(({ request }) => request.args.old_str), ['title', 'date'],
+      'rewording cannot reopen a refusal, and a yes returns the file to the usual rules');
+    assert.equal(readFileSync(path, 'utf8'), 'title\nDATE\nFOOTER\n');
+    assert.equal(readFileSync(other, 'utf8'), 'TITLE\n');
+    await run.agent.quit();
   });
 }
 
-test('a request to reconsider can reopen an identical proposal, but cannot authorize execution', async () => {
-  for (const [index, message] of ['Yes, please do it now.', 'ok go ahead'].entries()) {
-    const path = 'declined-' + index;
-    const run = await runner({ replies: [folder(path), final(), folder(path)], answer: false });
+test('a plain continue says nothing about a refused action', async () => {
+  for (const [index, message] of ['continue', 'Continue.', 'please continue', 'ok, go on'].entries()) {
+    const path = 'carry-on-' + index;
+    const run = await runner({ executeLlmCall: scripted(folder(path), final(), folder(path), final()), answer: () => false });
     await run.agent.submit('Make the folder.');
     await run.agent.submit(message);
-    assert.equal(run.prompts.length, 2, message);
-    assert.equal(existsSync(path), false);
+    assert.equal(run.prompts.length, 1, message);
+    assert.equal(existsSync(path), false, message);
+    await run.agent.quit();
   }
 });
 
-test('reconsidering the last approval cannot reopen a separately refused action, including after restore', async () => {
+test('asking again never grants anything: a block rule still wins and a second no protects the file', async () => {
+  const path = 'kept.txt';
+  writeFileSync(path, 'title\ndate\n');
+  setRules([{ tool: 'edit_file', decision: 'ask' }]);
+  const run = await runner({ replies: [editNote(path, 'title', 'A'), final(), editNote(path, 'title', 'B'), editNote(path, 'date', 'C'), final(),
+    editNote(path, 'title', 'D'), final()], answer: false });
+  await run.agent.submit('Change the title.');
+  await run.agent.submit('Hmm, what would it look like?');
+  assert.equal(run.prompts.length, 2, 'the second refusal covers the whole file until the next message');
+  setRules([{ tool: 'edit_file', decision: 'deny' }]);
+  await run.agent.submit('Yes, do it.');
+  assert.equal(run.prompts.length, 2);
+  assert.equal(readFileSync(path, 'utf8'), 'title\ndate\n');
+});
+
+test('every refusal before a message is reopened, including after a restore, and none is withdrawn unasked', async () => {
   const first = 'skip-invoices', last = 'retry-notes';
   const run = await runner({ replies: [folder(first), folder(last), final(), folder(first), folder(last)], answer: false });
   await run.agent.submit('Prepare the two folders.');
-  assert.equal(run.prompts.length, 2);
   const saved = run.agent.sessionSnapshot().taskEvidence;
   const restored = createTaskEvidence(saved.taskId, saved);
+  assert.equal(restored.denials.size, 2);
   assert.deepEqual([...restored.refusedProposal()], [denialKey('make_directory', { path: last })]);
-  assert.equal(restored.denials.size, 2, 'no stored refusal was withdrawn');
-  const older = createTaskEvidence(saved.taskId, restored.snapshot());
-  assert.equal(older.denials.size, 2);
-  assert.ok(!older.refusedProposal().has(denialKey('make_directory', { path: first })));
+  // A record saved by an earlier release also named the refused files.
+  assert.equal(validTaskEvidence({ ...saved, heldEditTargets: [saved.denials[0]] }).denials.length, 2);
   await run.agent.submit('OK go ahead.');
-  assert.equal(run.prompts.length, 3);
-  assert.equal(run.prompts.at(-1).request.args.path, last);
+  assert.deepEqual(run.prompts.map(({ request }) => request.args.path), [first, last, first, last]);
+  assert.equal(run.agent.sessionSnapshot().taskEvidence.denials.length, 2);
   assert.ok(!existsSync(first) && !existsSync(last));
 });
 

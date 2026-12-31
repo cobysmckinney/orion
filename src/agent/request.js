@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { readTunables } from "../config.js";
 import { finishReplyRecord } from "./reply-record.js";
 import { taskOutcome } from "../task-evidence.js";
+import { checkWrittenFiles } from "./written-files.js";
 import { reportIncident } from "../incidents.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { partialOutcome, isSuccess } from "../outcomes.js";
@@ -101,7 +102,11 @@ const endedByDeadline = (signal) => signal.reason?.name === "TimeoutError";
 // done: it is Partial at best, unless the wrap-up reply itself marked the
 // request finished (mark_done, #911).
 function taskTurnOutcome(current, evidence) {
-  const outcome = current.needsVerification ? current.evidenceOutcome : taskOutcome(evidence);
+  // A reviewed step ends without a final reply of the model's own.
+  if (evidence && !current.needsVerification) checkWrittenFiles(evidence);
+  // A reply about something else is finished, whatever an earlier one left
+  // open (root-frame.js). The task itself stays open (noteTaskOutcome).
+  const outcome = current.leftOpen ? "Finished" : current.needsVerification ? current.evidenceOutcome : taskOutcome(evidence);
   if ((current.skillSaveBlocked || current.unexecutedRequest) && outcome !== "Unknown") return "Blocked";
   // Internal knowledge maintenance need not create a task effect. An
   // explicitly declined save still needs continuity and cannot be marked
@@ -246,7 +251,7 @@ export function installRequests(ctx) {
       telemetry.requestFinished(outcome, failure);
       if (isCurrent(current)) {
         // Whether the chat's next plain message continues this task.
-        if (request.taskTurn || current.turn) ctx.noteTaskOutcome(outcome);
+        if (request.taskTurn || current.turn) ctx.noteTaskOutcome(current.leftOpen && isSuccess(outcome) ? current.leftOpen : outcome);
         // A host with a follow-up composer hands unread text back when the
         // run ends. Other hosts keep it for /continue, as after a crash.
         if (outcome !== "Paused" && typeof ui.followUp === "function") ctx.cancelUnreadFollowUp(request.linkedTaskId);
@@ -269,7 +274,7 @@ export function installRequests(ctx) {
         const evidence = (request.taskTurn || current.turn) && ctx.activeTaskEvidence;
         const hasActions = evidence && evidence.records().some(record => record.actions.length || record.archived.length);
         ui.endRun?.(outcome, {
-          ...(current.doneSignal === true && isSuccess(outcome) && { done: true }),
+          ...(current.doneSignal === true && isSuccess(outcome) && !current.leftOpen && { done: true }),
           ...(hasActions && { hasActions: true }),
           ...(receipt && typeof ui.replyChanged === "function" && { receipt }),
         });

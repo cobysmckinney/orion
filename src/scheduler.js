@@ -1476,7 +1476,10 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   if (stop && listed && sessionId && !stoppedAtLimit && !reportErrors.length && ENDED_WELL.has(reported) && !(wait && Date.parse(wait.until) <= Date.now())) {
     return pauseRun(job, stop, { started, sessionId, wait, doneSteps, browserSteps, usedTools, answer, evidence, facts, observed, policy, notify, profile });
   }
-  if (doneSteps && observed && causes.some(({ cause }) => isUserCause(cause))) observed.problem ??= STEP_PROBLEM;
+  if (doneSteps && observed && causes.some(({ cause }) => isUserCause(cause))) {
+    observed.problem ??= STEP_PROBLEM;
+    delete observed.lenient;
+  }
   const saved = await saveTaskRun(job, { started, finished: new Date().toISOString(), outcome: executionOutcome({ ...facts, outcome: reported }),
     reply: report, sessionId, workspace: job.workspace, evidence, ...facts, ...(automatic && { automatic: automatic.key }) },
     observed, notes, writeRunRecord, brief?.accountKey);

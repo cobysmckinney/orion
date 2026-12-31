@@ -644,8 +644,8 @@ function wordProblem(source, expanded) {
 // so the checks see what each program receives (find -del''ete is find
 // -delete). Redirections, their targets and descriptor numbers are left out
 // of the words (the caller refuses writing ones). Returns { segments,
-// expanded, redirects } (the names of the variables expanded, the files
-// output goes to), or { problem } for what the check does not follow; the
+// expanded, redirects, inputs } (the names of the variables expanded, the files
+// output goes to and those input comes from, as written), or { problem } for what the check does not follow; the
 // first such problem in the text is the one reported. A segment is the
 // words of one command; its `expansion` is the first of them, as written,
 // that has a $ expansion in it.
@@ -655,8 +655,10 @@ function readBashCommands(text) {
   const problems = [];
   const segments = [];
   const redirects = [];
+  const inputs = [];
   for (const command of commands) {
     redirects.push(...command.redirects);
+    inputs.push(...command.tokens.filter((token) => token.source).map((token) => text.slice(token.start, token.end)));
     if (command.inputs) problems.push({ at: command.tokens[0]?.start ?? 0, problem: "a here-document" });
     const isWord = (token) => !token.source && !token.descriptor;
     let expansion;
@@ -673,7 +675,7 @@ function readBashCommands(text) {
   }
   if (problems.length) return { problem: problems.reduce((first, entry) => (entry.at < first.at ? entry : first)).problem };
   if (commands.incomplete) return { problem: "an unclosed quote" };
-  return { segments, expanded, redirects };
+  return { segments, expanded, redirects, inputs };
 }
 
 // sed: "-i" edits in place and a script file cannot be seen. The script
@@ -927,7 +929,10 @@ function bashArgumentProblem(program, words) {
 // starts with a known read-only program, no redirection to files, no
 // writing modes of programs that have one, and no expansion that can run
 // code or carry text past these checks.
-export function bashReadOnlyProblem(command, suffix = "The command must be read-only.") {
+// looks: the only programs to accept instead, by name, with what is wrong
+// with their arguments (LOCAL_LOOKS). Never pass it for a command that is yet
+// to run.
+export function bashReadOnlyProblem(command, suffix = "The command must be read-only.", looks = null) {
   const text = String(command ?? "");
   if (/`|\$\(|<\(|>\(/.test(text)) return `Refused: command substitution is not allowed here. ${suffix}`;
   // Any descriptor's output to a file (1>file, 2>>file); /dev/null and
@@ -938,6 +943,8 @@ export function bashReadOnlyProblem(command, suffix = "The command must be read-
   // ">&name" writes the file name: bash reads it as one word, the pattern above as a stream.
   if (read.redirects.some((target) => target !== "/dev/null")) return `Refused: the command redirects output to a file. ${suffix}`;
   const blocked = [];
+  // Reading from /dev/tcp opens a connection.
+  if (looks && read.inputs.some((source) => !/^[\w./+-]+$/.test(source) || /dev\/+(?:tcp|udp)/.test(source))) blocked.push("redirected input");
   const assigned = new Set();
   for (const words of read.segments) {
     while (words.length && BASH_ASSIGNMENT.test(words[0])) {
@@ -948,7 +955,13 @@ export function bashReadOnlyProblem(command, suffix = "The command must be read-
     if (!words.length) continue;
     if (words[0].includes("/") && !BASH_SYSTEM_PROGRAM.test(words[0])) { blocked.push(`${words[0]} (a program outside the system folders)`); continue; }
     const program = words[0].replace(/^.*\//, "");
-    if (!BASH_READ_ONLY.has(program)) { blocked.push(program); continue; }
+    if (looks && !Object.hasOwn(looks, program)) { blocked.push(program); continue; }
+    if (looks?.[program]) {
+      const problem = words.expansion !== undefined ? `${program} with an expansion in an argument` : looks[program](words.slice(1));
+      if (problem) blocked.push(problem);
+      continue;
+    }
+    if (!looks && !BASH_READ_ONLY.has(program)) { blocked.push(program); continue; }
     const problem = bashArgumentProblem(program, words);
     if (problem) blocked.push(problem);
   }
@@ -959,4 +972,89 @@ export function bashReadOnlyProblem(command, suffix = "The command must be read-
   }
   const unique = [...new Set(blocked)];
   return unique.length ? `Refused: ${unique.slice(0, 8).join(", ")} ${unique.length === 1 ? "is" : "are"} not known to be read-only. ${suffix}` : null;
+}
+
+// ---------------------------------------------------------------------------
+// Whether a local command that already ran only looked
+
+// The only programs that count, each reading local files or this computer's
+// own state. This list never lets a command run: it only tells a search that
+// found nothing from a change that failed (src/agent/tool-dispatch.js). The
+// checks above, which do decide what may run on a read-only host, do not
+// know it. A program in doubt stays out: its failure is then shown.
+const GIT_LOOKS = new Set(["status", "log", "show", "diff", "grep", "ls-files", "ls-tree", "rev-parse", "blame", "describe", "cat-file", "merge-base", "rev-list", "show-ref", "check-ignore"]);
+const anything = () => null;
+function gitProblem(args) {
+  let index = 0;
+  while (args[index] === "-C" || args[index] === "--no-pager") index += args[index] === "-C" ? 2 : 1;
+  if (!GIT_LOOKS.has(args[index])) return `git ${args[index] ?? ""}`.trim();
+  return args.slice(index).some((word) => longOption(word, ["output", "ext-diff", "open-files-in-pager", "textconv", "filters"]) || /^-[a-zA-Z]*O/.test(word))
+    ? "git writing a file or running a program" : null;
+}
+const LOCAL_LOOKS = {
+  // null: the checks for a read-only host apply (BASH_ARGUMENT_CHECKS).
+  ...Object.fromEntries(["cat", "ls", "df", "du", "grep", "egrep", "head", "tail", "wc", "echo", "stat", "find", "sort", "uniq", "cut", "which",
+    "test", "true", "file", "readlink", "realpath", "basename", "dirname", "tr", "sed", "pwd", "ps", "pgrep"].map((name) => [name, null])),
+  cd: anything, fgrep: anything, cmp: anything, git: gitProblem,
+  // -l and --paginate start pr.
+  diff: (args) => (args.some((word) => longOption(word, ["paginate"]) || /^-[a-zA-Z]*l/.test(word)) ? "diff running a program" : null),
+  // --pre runs a program on every file, -z one that unpacks it.
+  rg: (args) => (args.some((word) => longOption(word, ["pre", "hostname-bin", "search-zip"]) || /^-[a-zA-Z]*z/.test(word)) ? "rg running a program" : null),
+};
+
+const POWERSHELL_LOOKS = new Set(["get-content", "get-childitem", "get-item", "get-itemproperty", "get-itempropertyvalue", "get-location", "get-filehash",
+  "get-acl", "get-date", "get-member", "get-unique", "select-string", "test-path", "resolve-path", "split-path", "select-object",
+  "where-object", "foreach-object", "sort-object", "measure-object", "group-object", "compare-object", "format-table", "format-list", "out-string",
+  "out-null", "write-output", "write-host", "convertto-json", "convertfrom-json", "convertfrom-csv", "findstr", "where", "type", "more", "echo", "hostname", "whoami"]);
+
+// rg, git and findstr are not known to the PowerShell check. One of them
+// alone, with words that reach it exactly as they are written: plain ones, or
+// a whole word in quotes. Whatever PowerShell or the program's own reading of
+// quotes could turn into something else (\", a quote inside a quote, a
+// variable, a comma, --%) is not followed.
+const PLAIN_WORD = /^(?:(?:\/[a-zA-Z]:)?"[^"'\u201c-\u201e\u2018-\u201b`$%\r\n]*(?<!\\)"|'[^"'\u201c-\u201e\u2018-\u201b%\r\n]*(?<!\\)'|[^\s"'\u201c-\u201e\u2018-\u201b`$%@,;|&<>(){}#]+)(?=\s|$)/;
+function plainWords(command) {
+  const words = [];
+  let rest = command.trim();
+  // The next line is another command.
+  if (/[\r\n]/.test(rest)) return null;
+  while (rest) {
+    const word = PLAIN_WORD.exec(rest)?.[0];
+    if (!word) return null;
+    words.push(word.replace(/^["']|["']$/g, ""));
+    rest = rest.slice(word.length).trimStart();
+  }
+  return words;
+}
+
+// A path on another computer (\\server\share, //server/share), also after a
+// provider's name or an option.
+const NETWORK_PATH = /(?:^|[\s"'=:(,;])(?:\\\\|\/\/|\\\/|\/\\)/;
+
+// A path can also be put together: from variables, strings joined or formatted,
+// a subexpression, escapes, quotes only PowerShell takes for quotes. So a look
+// is written out, but for a few well-known local folders and $_. "using" and
+// "#requires" load code before the first command.
+const LOCAL_VARIABLE = /\$(?:_|null|true|false|home|pwd|env:(?:userprofile|temp|tmp|appdata|localappdata|programdata|programfiles|systemroot|windir|systemdrive))(?![\w:])/gi;
+const BUILT_TEXT = /[$`+(\u201c-\u201e\u2018-\u201b]|\s-(?:f|join|[ic]?replace|[ic]?split)\b|(?:^|[;|&{\r\n])\s*(?:["'@[\d]|using\s|#requires)/i;
+const isWrittenOut = (command) => !BUILT_TEXT.test(command.replace(LOCAL_VARIABLE, "x"));
+
+async function powerShellLooked(command, signal, parse = parsePowerShell) {
+  if (NETWORK_PATH.test(command)) return false;
+  const program = /^\s*(rg|git|findstr)(?:\.exe)?\s/i.exec(command)?.[1].toLowerCase();
+  if (program) {
+    const words = plainWords(command);
+    return Boolean(words) && (program === "findstr" || !LOCAL_LOOKS[program](words.slice(1)));
+  }
+  if (!isWrittenOut(command)) return false;
+  let parsed;
+  const problem = await powerShellReadOnlyProblem(command, { signal, parse: async (...args) => (parsed = await parse(...args)) });
+  if (problem || !parsed?.commands?.length || parsed.members?.length || parsed.types?.length) return false;
+  return parsed.commands.every((entry) => POWERSHELL_LOOKS.has(String(entry.resolved ?? entry.name ?? "").toLowerCase().replace(/^.*[\\/]/, "").replace(/\.exe$/, "")));
+}
+
+// parse replaces parsePowerShell.
+export async function onlyLooked(command, { platform = process.platform, signal, parse } = {}) {
+  if (typeof command !== "string" || !command.trim()) return false;
+  return platform === "win32" ? powerShellLooked(command, signal, parse) : !bashReadOnlyProblem(command, "", LOCAL_LOOKS);
 }

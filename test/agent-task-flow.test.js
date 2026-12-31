@@ -1226,7 +1226,10 @@ test("repeating an edit that leaves the file as it is does not hide the real edi
     writeFileSync(path, "old text\n");
     const ui = mockUi();
     const replies = [...steps, final(), final()];
-    const { agent } = await agentWith(async () => replies.shift() ?? final(), { ui });
+    const { agent } = await agentWith(async () => {
+      const reply = replies.shift() ?? final();
+      return typeof reply === "function" ? reply() : reply;
+    }, { ui });
     await agent.submit(name);
     return { agent, ui };
   };
@@ -1235,8 +1238,11 @@ test("repeating an edit that leaves the file as it is does not hide the real edi
   const read = () => call("read_file", { path });
   const unread = await run("Edit and repeat", edit(), noop());
   assert.equal(toolResult(unread.agent).action, "unchanged");
-  assert.deepEqual(endRuns(unread.ui), ["Partial"]);
-  assert(unread.ui.events.some((event) => event[0] === "message" && /Not checked yet: edit_file on noop-647\.txt/.test(String(event[2]))));
+  assert.deepEqual(endRuns(unread.ui), ["Verified"], "Gizmo looked at the file itself");
+  // Something else changed the file after the edit: the edit still shows.
+  const changed = await run("Edit, repeat, then changed elsewhere", edit(), noop(), () => { writeFileSync(path, "other text\n"); return final(); });
+  assert.deepEqual(endRuns(changed.ui), ["Partial"]);
+  assert(changed.ui.events.some((event) => event[0] === "message" && /Not checked yet: edit_file on noop-647\.txt/.test(String(event[2]))));
   const checked = await run("Edit, repeat and read back", edit(), noop(), read());
   assert.deepEqual(endRuns(checked.ui), ["Verified"]);
 });

@@ -15,6 +15,7 @@ import { deleteApprovalChanged, destructiveTarget, moveSourceRevision } from "./
 import { retryBusyFile, retryBusyFileSync } from "./file-destination.js";
 import { finishLinkedMove, moveFileByCopy } from "./file-move.js";
 import { beforeFileChange, rememberFileChange } from "./file-undo.js";
+import { moveToTrash, trashAvailable, TRASH_NAME } from "./trash.js";
 import { join, basename, dirname, relative } from "node:path";
 import {
   MAX_SEARCH_RESULTS, MAX_GLOB_RESULTS, DEFAULT_SEARCH_TIMEOUT_MS,
@@ -538,6 +539,9 @@ export function fileInfoTool(args = {}) {
   return info;
 }
 
+// Puts the item in the Recycle Bin or Trash where the desktop app offers it
+// (src/trash.js), and otherwise deletes it for good, as the result says.
+// Returns a promise only in the first case.
 export function deletePathTool(args = {}, { signal } = {}) {
   let target;
   try { target = destructiveTarget(args.path || "."); }
@@ -560,29 +564,68 @@ export function deletePathTool(args = {}, { signal } = {}) {
     return { path: target, error: "The file or folder changed or could not be checked during approval. Review it again. Nothing was deleted.", not_executed: true };
   }
 
-  if (stats.isDirectory() && !recursive) {
+  let empty = false;
+  if (stats.isDirectory()) {
     let entries = [];
     try {
       entries = readdirSync(target);
+      empty = !entries.length;
     } catch {}
-    if (entries.length > 0) {
+    if (entries.length > 0 && !recursive) {
       return {
         path: target,
         error: `Directory is not empty (${entries.length} entries). Pass recursive: true to delete it and its contents.`,
       };
     }
   }
+  // A link holds nothing to get back, and a trash may follow it.
+  if (trashAvailable() && !stats.isSymbolicLink()) return trashPath(target, stats, empty);
+  return deletePermanently(target, stats, recursive);
+}
 
+const deleted = (target, stats) => ({
+  path: target,
+  action: stats.isDirectory() ? "directory_deleted" : "file_deleted",
+  deleted_type: stats.isDirectory() ? "dir" : "file",
+  size_bytes: stats.isDirectory() ? null : stats.size,
+});
+
+const isGone = (path) => { try { lstatSync(path); return false; } catch (error) { return error.code === "ENOENT"; } };
+
+function sameItem(path, before) {
+  try {
+    const now = lstatSync(path);
+    return now.ino === before.ino && now.size === before.size && now.mtimeMs === before.mtimeMs;
+  } catch { return false; }
+}
+
+async function trashPath(target, stats, empty) {
+  try {
+    await moveToTrash(target);
+    return { ...deleted(target, stats), moved_to: TRASH_NAME };
+  } catch (error) {
+    if (isGone(target)) {
+      return { path: target, error: `The ${TRASH_NAME} reported a problem (${error.message}), but the item is no longer in its folder. Look for it in the ${TRASH_NAME}.` };
+    }
+    // Another program may have saved or replaced it meanwhile.
+    if (!stats.isDirectory() && !sameItem(target, stats)) {
+      return { path: target, error: `The file changed while Gizmo tried to move it to the ${TRASH_NAME}. Nothing was deleted. Look at it again.` };
+    }
+    // One file goes as it always did. A whole folder is too much to lose for
+    // good when the user expects to find it again, so an empty one is removed
+    // only while it still is empty.
+    if (!stats.isDirectory() || empty) return deletePermanently(target, stats, false);
+    return { path: target, error: `The folder could not be moved to the ${TRASH_NAME} (${error.message}). ` +
+      "Look at the folder before anything else. Deleting it for good needs a shell command the user approves.", ...failureField(error) };
+  }
+}
+
+function deletePermanently(target, stats, recursive) {
   try {
     // A link (also a junction) is removed itself, never what it points to.
     if (stats.isDirectory() && !recursive) rmdirSync(target);
     else removeTreeSync(target);
-    return {
-      path: target,
-      action: stats.isDirectory() ? "directory_deleted" : "file_deleted",
-      deleted_type: stats.isDirectory() ? "dir" : "file",
-      size_bytes: stats.isDirectory() ? null : stats.size,
-    };
+    return { ...deleted(target, stats), permanent: true };
   } catch (err) {
     return { path: target, error: err.message };
   }

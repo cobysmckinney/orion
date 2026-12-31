@@ -177,7 +177,7 @@ test("changing the wall clock does not change the working time left after a hold
 for (const denied of [false, true]) {
   test(`/author-skill keeps a ${denied ? "denied" : "failed"} change open despite a marked reply`, async t => {
     if (denied) await askBefore("change");
-    const { agent, events } = await scriptedAgent(t, [callsWith("change", {}), marked("All set."), final("Acknowledged.")], {
+    const { agent, events } = await scriptedAgent(t, [callsWith("change", {}), marked("All set."), final("Acknowledged."), final("Still open.")], {
       approve: !denied, tools: [tool("change", () => ({ error: "disk full" }), "mutating")],
     });
     await agent.submit("/author-skill weekly-check check the totals");
@@ -185,9 +185,13 @@ for (const denied of [false, true]) {
     const { taskEvidence, openTask } = agent.sessionSnapshot();
     assert.equal(taskEvidence.actions[0].state, denied ? "not_executed" : "failed");
     assert.deepEqual(openTask, { taskId: taskEvidence.taskId, outcome: "Blocked" });
-    await agent.submit("Explain what happened");
+    await agent.submit("What happened?");
     assert.equal(agent.sessionSnapshot().taskEvidence.taskId, taskEvidence.taskId);
-    assert.equal(events("endRun").at(-1)[0], "Blocked");
+    // The answer itself is finished. The task it was about stays open.
+    assert.equal(events("endRun").at(-1)[0], "Finished");
+    assert.deepEqual(agent.sessionSnapshot().openTask, { taskId: taskEvidence.taskId, outcome: "Blocked" });
+    await agent.submit("Please fix it now");
+    assert.equal(events("endRun").at(-1)[0], "Blocked", "asked to do it, and nothing was done");
   });
 }
 

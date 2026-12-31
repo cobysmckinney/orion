@@ -419,8 +419,8 @@ export function noteDirection(ctx, turn, message, sentAt, update = false) {
   const held = evidence?.knowledgeHeld || ctx.knowledgeHolds.length > 0;
   if (turn.reviewedDirection?.retry) turn.reviewedDirection = null;
   if (evidence?.knowledgeHeld) turn.reviewedDirection ??= { wrong: false, direction: "", declined: true };
-  const retry = turn.current?.reconsider;
-  if (retry?.matches) {
+  const retry = turn.current?.reconsider?.knowledge;
+  if (retry) {
     // A general retry refers only to the last decision. It never lifts
     // the hold on replacement drafts or an earlier live correction.
     if (evidence.learningRefusal && turn.reviewedDirection?.declined) {

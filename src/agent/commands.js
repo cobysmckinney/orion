@@ -260,7 +260,7 @@ export function installCommands(ctx) {
     return startMessage(offered, {
       kind: "turn", state: "Thinking", taskTurn: true, checkpointAfter: true, userMessage, linkedTaskId,
       run: (current, files) => ctx.runTurn(text, current, { ...files, board: offered.board, quote: offered.quote,
-        direction: direction && !offered.automatic }, linkedTaskId),
+        direction: direction && !offered.automatic, plain: userMessage && !offered.automatic }, linkedTaskId),
     });
   }
 
