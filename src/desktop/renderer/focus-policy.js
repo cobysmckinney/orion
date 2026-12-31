@@ -185,7 +185,9 @@ export function watchTyping(target, { mac = false } = {}) {
   const onClick = (event) => { if (event.isTrusted) keyboard.release(); };
   // Gizmo's window has the keyboard again, after a page or another program.
   const onFocus = (event) => { if (event.target === target) keyboard.windowFocused(); };
-  const listeners = [["focus", onFocus], ["keydown", onKeyDown], ["beforeinput", onInput], ["pointerdown", keyboard.release], ["click", onClick]];
+  // Once the click itself has been handled.
+  const onUp = () => { setTimeout(keyboard.pressed); };
+  const listeners = [["focus", onFocus], ["keydown", onKeyDown], ["beforeinput", onInput], ["pointerdown", keyboard.press], ["pointerup", onUp], ["pointercancel", onUp], ["click", onClick]];
   for (const [name, listener] of listeners) target.addEventListener(name, listener, true);
   return () => { for (const [name, listener] of listeners) target.removeEventListener(name, listener, true); };
 }

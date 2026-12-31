@@ -305,6 +305,23 @@ test("the page is refused the keyboard while anything waits in it, whoever asks"
   } finally { browser.dispose(); }
 });
 
+test("the line about held keys stays in place until the mouse button is up", { skip }, async () => {
+  const browser = openBrowser("pressing");
+  try {
+    for (const end of ["pressed", "key", "pageFocused"]) {
+      const w = await openWindow(browser, WHO[0]);
+      typing(w);
+      w.fail();
+      const told = w.keyboard.notice();
+      assert.match(told, /is gone/);
+      w.keyboard.press();
+      assert.deepEqual([w.keyboard.held(), w.keyboard.notice()], [false, told], "keys work at once, and nothing moves under the mouse");
+      if (end === "key") w.key("x"); else w.keyboard[end]();
+      assert.equal(w.keyboard.notice(), "", end);
+    }
+  } finally { browser.dispose(); }
+});
+
 // While a site takes its time to refuse, a page can send requests of its own to
 // the same address that get another reply: a preflight, HEAD, or GET without the
 // name and password (measured on 44.4.5).

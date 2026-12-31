@@ -48,6 +48,7 @@ export function createPromptKeyboard({ focusPage = (_tab, done) => done(false), 
   let leaving = 0; // until when the user's own shortcut may take the prompt away, unless they go on here
   let facts = NOTHING, isDisplayed = false;
   let notice = "";
+  let pressing = false; // the mouse button is down
   const listeners = new Set();
   let starting = []; // who waits to hear whether the window opens with a prompt; null: it is known
 
@@ -74,7 +75,9 @@ export function createPromptKeyboard({ focusPage = (_tab, done) => done(false), 
       focusPage(mine.tab, (got) => { if (got && wanted === mine) wanted = null; });
     }
     const text = noticeText();
-    if (text === notice) return;
+    // The line stays until the button is up: without it everything below moves,
+    // and the click would miss what the user pressed.
+    if (text === notice || (pressing && !text)) return;
     notice = text;
     for (const listener of listeners) listener();
   }
@@ -133,6 +136,7 @@ export function createPromptKeyboard({ focusPage = (_tab, done) => done(false), 
     pageFocused(on = true) {
       inPage = on;
       if (!on) return;
+      pressing = false;
       free();
       wanted = null;
       leaving = 0;
@@ -190,6 +194,9 @@ export function createPromptKeyboard({ focusPage = (_tab, done) => done(false), 
 
     // A click, or what else shows that the user knows where the keyboard is.
     release() { free(); wanted = null; leaving = 0; inPage = false; settle(); },
+    // The user presses the mouse button: keys work from now on. pressed(): it is up.
+    press() { pressing = true; keyboard.release(); },
+    pressed() { pressing = false; settle(); },
     // A shortcut, pressed here or in a page.
     shortcut(action) {
       free();
@@ -204,6 +211,7 @@ export function createPromptKeyboard({ focusPage = (_tab, done) => done(false), 
     // controls. inControl: something on the page has the focus.
     key(event, { mac = false, inControl = true } = {}) {
       inPage = false;
+      if (pressing) keyboard.pressed();
       if (ALWAYS_PASS.test(event.key)) return "pass";
       const command = (mac ? event.metaKey : event.ctrlKey && !event.metaKey) && !event.altKey;
       const action = shortcutFor(event, { mac })?.id ?? (command ? browserShortcut(String(event.key).toLowerCase(), event.shiftKey) : null);

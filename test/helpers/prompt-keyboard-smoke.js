@@ -70,13 +70,22 @@ export async function checkPromptKeyboard({ app, BrowserWindow, ipcMain, window,
     for (const type of ['keyDown', ...(text ? ['char'] : []), 'keyUp']) target.sendInputEvent({ type, modifiers, keyCode: type === 'char' ? { Enter: '\r' }[keyCode] ?? keyCode : keyCode });
   };
   const write = async text => { for (const key of text) await press(key); };
-  // A real click on something in Gizmo's window.
-  const clickOn = async selector => {
+  // A real click on something in Gizmo's window, scrolled to where it is out of
+  // view. holdMs: how long the button is down.
+  const clickOn = async (selector, holdMs = 0) => {
     await until(`!!document.querySelector(${JSON.stringify(selector)})`);
-    const { x, y } = await js(`(({ x, y, width, height }) => ({ x: Math.round(x + width / 2), y: Math.round(y + height / 2) }))(document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect())`);
+    const { x, y, hit } = await js(`(node => {
+      node.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+      const box = node.getBoundingClientRect(), x = Math.round(box.x + box.width / 2), y = Math.round(box.y + box.height / 2);
+      return { x, y, hit: node.contains(document.elementFromPoint(x, y)) };
+    })(document.querySelector(${JSON.stringify(selector)}))`);
+    assert.equal(hit, true, `${selector} can be clicked`);
     if (osFocus) window.focus();
     window.webContents.focus();
-    for (const type of ['mouseDown', 'mouseUp']) window.webContents.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 });
+    for (const type of ['mouseDown', 'mouseUp']) {
+      window.webContents.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 });
+      if (type === 'mouseDown') await pause(holdMs);
+    }
   };
   const inPage = (page, code) => page.executeJavaScript(`{ ${code}; 1 }`, true);
   const loaded = async url => {
@@ -116,6 +125,9 @@ export async function checkPromptKeyboard({ app, BrowserWindow, ipcMain, window,
     await until(`${prompt}.querySelectorAll('input')[1].value === ${JSON.stringify(password)}`);
   };
 
+  // As small as on a CI runner: a prompt has to be scrolled there.
+  const size = window.getContentSize();
+  window.setContentSize(1008, 681);
   try {
     await openPanel();
     // A name and password are refused, and typed again without a click.
@@ -195,6 +207,22 @@ export async function checkPromptKeyboard({ app, BrowserWindow, ipcMain, window,
       await pause(1_700);
       assert.equal(await js(`!!${prompt}`), false, `${what}: three tries are the limit`);
       assert.equal(owner, null, what);
+    }
+
+    // The first click counts, also while the panel says that keys do nothing.
+    {
+      await site.clearAuthCache();
+      const { page } = await opener();
+      await ask(page, at('basic.sign-in.test'), true);
+      await fill(NAME, 'wrong');
+      await press('Enter');
+      await until(`!!${prompt}?.querySelector('.browser-sign-in-refused')`);
+      await until(`${prompt}.querySelector('button[type=submit]').getAttribute('aria-disabled') === 'false'`);
+      await write('x');
+      assert.match(await notice(), HELD);
+      await clickOn('.browser-sign-in .outline-button', 120);
+      await until(`!${prompt}`);
+      await until("document.getElementById('held-keys').textContent === ''");
     }
 
     // The user's click in the page ends what was held, and what the panel said.
@@ -383,6 +411,7 @@ export async function checkPromptKeyboard({ app, BrowserWindow, ipcMain, window,
     if (process.env.CI) assert.equal(elsewhere, 0);
   } finally {
     if (!osFocus) delete window.isFocused;
+    window.setContentSize(...size);
     app.off('web-contents-created', onCreated);
     for (const contents of watched.keys()) if (!contents.isDestroyed()) delete contents.focus;
     await js('delete document.hasFocus; 1');
