@@ -113,16 +113,21 @@ Chromium keeps the browser's cookies, site data and cache in `~/.orion/browser`,
 
 - **Cleared:** cookies, site storage, service workers and the cache. Names and passwords typed for an HTTP sign-in and certificate choices are only in memory, so they end with Gizmo whether the setting is on or not.
 - **Kept:** bookmarks, downloads and Gizmo's list of visited pages. **Clear browsing data** clears that list too.
-- **When:** as Gizmo quits, also after bots finish in the background or when it restarts for an update. Closing the window to the tray does not quit Gizmo. If Gizmo was ended too soon (a crash, or Windows signing out or shutting down), the sign-ins are cleared after the next start, before that browser opens. Until then they are still on the disk. If they cannot be cleared, that browser stays closed and says so.
+- **When:** as Gizmo quits, also after bots finish in the background or when it restarts for an update. Closing the window to the tray does not quit Gizmo. If Gizmo was ended too soon (a crash, or Windows signing out or shutting down), the sign-ins are cleared after the next start, before that browser opens. Until then they are still on the disk. If they cannot be cleared, that browser stays closed and says so. If Gizmo can no longer read which profiles have the setting on, it is on for all of them until you turn it off.
 - **Scheduled tasks** that need a sign-in stop there until you sign in again. A run that [waits for a sign-in](bots-and-schedules.md#wait-for-a-sign-in) keeps waiting, but its sign-in is cleared too: if you quit before the run goes on, sign in again before you choose **Continue**.
 
 It shortens the time a copied disk or cookie is useful. It does not sign you out at the site itself: a session that was already copied works until the site ends it.
 
-**Who can open the folder.** Gizmo limits a new browser folder to you, administrators and the system. On macOS and Linux it also corrects an existing one (mode 700). On Windows it does not change an existing folder: **Settings, Data** says when other accounts can open it. To close it, quit Gizmo and run these two commands in PowerShell. They replace the folder's permissions:
+**Who can open the folder.** Gizmo limits a new browser folder to you, administrators and the system. **Settings, Data** says when other accounts can open the folder.
+
+On macOS and Linux, Gizmo also corrects an existing folder of yours to mode 700 the next time its browser opens. It goes by the mode only: access lists set with `chmod +a` or `setfacl` are not checked. To close the folder at once, run `chmod 700 ~/.orion/browser`, with the data folder that **Settings, Data** names if yours is another.
+
+On Windows, Gizmo does not change an existing folder. To close it, quit Gizmo and run these commands in PowerShell. They replace the folder's permissions. If **Settings, Data** names another data folder, such as `~/.wingman`, put that in the first line:
 
 ```powershell
-icacls "$HOME\.orion\browser" /reset
-icacls "$HOME\.orion\browser" /inheritance:r /grant:r "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F"
+$folder = (Resolve-Path "~/.orion/browser" -ErrorAction Stop).Path
+icacls $folder /reset
+icacls $folder /inheritance:r /grant:r "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F"
 ```
 
 ## Documents and batches

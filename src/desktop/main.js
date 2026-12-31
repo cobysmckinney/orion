@@ -173,7 +173,12 @@ const noteAlive = () => { try { noteLaunchAlive('desktop', { ...LAUNCHED_RELEASE
 // A clean quit: the next launch does not report this run.
 const closeLaunchRecord = () => { try { closeLaunch('desktop', LAUNCHED_RELEASE); } catch { /* the record is best effort */ } };
 // Teardown on quit, held back while the open window may still cancel it (#499).
+// Website sign-ins set to go at quit are cleared before the process ends,
+// however the quit was asked for (#1607). Not while the system signs out or
+// shuts down: holding that back would cancel it, and the next start clears.
+let sessionEnding = false;
 const onQuit = createQuitTeardown({ app, decided: () => !window || window.isDestroyed() || closing || stopEverything,
+  lastly: () => (sessionEnding ? null : browser?.quit()),
   onError: error => recordDiagnostic('desktop_teardown_failed', { error }) });
 const specialties = createSpecialtyQueue({ changed: () => sendEvent({ type: 'schedule-changed' }) });
 onQuit(specialties.close);
@@ -1578,9 +1583,9 @@ app.whenReady().then(async () => {
   // not an unexpected close, so the launch record says closed now.
   // Website sign-ins set to go at quit are cleared as far as Windows gives
   // time, and before the browser is next used in any case (#1607).
-  window.on('session-end', () => { stopEverything = true; closeLaunchRecord(); browser?.quit(); });
+  window.on('session-end', () => { stopEverything = sessionEnding = true; closeLaunchRecord(); browser?.quit(); });
   // The same on Linux and macOS, where the system announces a shutdown.
-  powerMonitor.on('shutdown', closeLaunchRecord);
+  powerMonitor.on('shutdown', () => { sessionEnding = true; closeLaunchRecord(); });
   // The page starts loading now (#537). Everything it can ask for is
   // registered below in this same tick, before any request of it arrives;
   // the load is awaited at the end.

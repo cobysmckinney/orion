@@ -10,11 +10,16 @@
 //
 // decided(): true once the window is gone, closing, or a quit must stop
 // everything.
-export function createQuitTeardown({ app, decided, onError = () => {} }) {
+// lastly(): work the process must not end before, such as clearing website
+// sign-ins (#1607), or null when there is none. Whoever asked for the quit, it
+// is held back until that work settles, and then asked for again: once, so
+// the work must have a time limit of its own.
+export function createQuitTeardown({ app, decided, lastly = () => null, onError = () => {} }) {
   // All services share the same decision. A cancelled quit leaves every
   // callback in place for the next attempt, in registration order.
   const callbacks = [];
-  app.on("before-quit", () => {
+  let waiting = false, waited = false;
+  app.on("before-quit", event => {
     if (!decided()) return;
     // A forced quit can raise before-quit again after the window closes.
     // Each service gets one chance, even if a previous service failed.
@@ -22,6 +27,13 @@ export function createQuitTeardown({ app, decided, onError = () => {} }) {
       try { Promise.resolve(teardown()).catch(onError); }
       catch (error) { onError(error); }
     }
+    if (waited) return;
+    const work = waiting || lastly();
+    if (!work) return;
+    event.preventDefault();
+    if (waiting) return;
+    waiting = true;
+    work.catch(onError).then(() => { waited = true; app.quit(); });
   });
   return teardown => { callbacks.push(teardown); };
 }

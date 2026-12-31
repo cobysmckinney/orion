@@ -26,14 +26,21 @@ function parseChoices(text) {
   if (!isRecord(data) || (data.profiles !== undefined && !Array.isArray(data.profiles))) throw new Error("Not a list of browser profiles to clear.");
   return data;
 }
-const store = defineStore({ name: "browser-clear-on-quit", path: CLEAR_ON_QUIT_PATH, parse: parseChoices });
-const chosen = () => store.read().profiles ?? [];
+// Damaged, with no copy left: which profiles were to be cleared is not known
+// any more. The setting is then on for every one (choicesLost) until the user
+// turns it off there (kept), never silently off.
+const store = defineStore({ name: "browser-clear-on-quit", path: CLEAR_ON_QUIT_PATH, parse: parseChoices,
+  onDamage: () => ({ version: 1, profiles: [], choicesLost: true, kept: [] }) });
+const listed = (list) => (Array.isArray(list) ? list : []);
+const isOn = (saved, id) => listed(saved.profiles).includes(id) || (saved.choicesLost === true && !listed(saved.kept).includes(id));
 
-export const clearsOnQuit = (key) => chosen().includes(idOf(key));
+export const clearsOnQuit = (key) => isOn(store.read(), idOf(key));
 
 // The keys of the profiles to clear; an entry this release cannot use is left alone.
-export function profilesToClear() {
-  return chosen().flatMap((id) => {
+export function profilesToClear(root) {
+  const saved = store.read();
+  if (saved.choicesLost === true) return profileKeys(root).filter((key) => isOn(saved, idOf(key)));
+  return listed(saved.profiles).flatMap((id) => {
     if (id === SHARED) return [null];
     try { return [checkProfileKey(id)]; } catch { return []; }
   });
@@ -41,10 +48,9 @@ export function profilesToClear() {
 
 export async function setClearsOnQuit(key, on) {
   const id = idOf(key);
-  await store.updateAsync((saved) => {
-    const others = (saved.profiles ?? []).filter((item) => item !== id);
-    return { ...saved, version: 1, profiles: on ? [...others, id] : others };
-  });
+  const change = (list, add) => [...listed(list).filter((item) => item !== id), ...(add ? [id] : [])];
+  await store.updateAsync((saved) => ({ ...saved, version: 1, profiles: change(saved.profiles, on),
+    ...(saved.choicesLost === true && { kept: change(saved.kept, !on) }) }));
 }
 
 // --- A profile's files --------------------------------------------------------

@@ -1,6 +1,8 @@
 // Who can open the browser's folder (#1607). It holds the cookies of every
 // site the user is signed in to, and Gizmo does not encrypt them: only the
-// user, administrators and SYSTEM may read it (mode 700 on macOS and Linux).
+// user, administrators and SYSTEM may read it (mode 700 on macOS and Linux,
+// where nobody gets to a folder inside one they cannot pass; access lists
+// there are not looked at).
 //
 // A folder Gizmo has just made is corrected on the spot, while it is empty.
 // An existing one on Windows is only reported (Settings, Data): its access
@@ -53,7 +55,13 @@ export function othersMayOpen(sddl, userSid) {
 }
 
 const OPTIONS = { windowsHide: true, encoding: "utf8", timeout: 10_000 };
-const sidIn = (output) => /S-1-5-[\d-]+/.exec(String(output))?.[0] ?? null;
+// The user's own number, the last column of whoami's row: S-1-5-21-… for a
+// local or domain account, S-1-12-1-… for a Microsoft Entra one.
+function sidIn(output) {
+  const sid = /"(S-1-(?:5|12)-[\d-]+)"\s*$/.exec(String(output))?.[1];
+  if (!sid) throw new Error("Windows did not say which account this is.");
+  return sid;
+}
 const WHOAMI = ["/user", "/fo", "csv", "/nh"];
 // Every second line of what it saves is an access list; the others are names.
 const listsIn = (file) => readFileSync(file, "utf16le").replace(/^\uFEFF/, "").split(/\r?\n/).filter(Boolean).filter((_line, index) => index % 2 === 1);
@@ -135,7 +143,7 @@ export async function browserFolderAccess(root) {
     const open = process.platform === "win32"
       // One call lists every bot's folder.
       ? await windowsLists([root, ...(folders.length > 1 ? [join(root, "bots")] : []), ...(folders.length > 2 ? [join(root, "bots", "*")] : [])])
-      : folders.map(({ stat }) => (stat.mode & 0o077) !== 0);
+      : [(folders[0].stat.mode & 0o077) !== 0];
     access = open.includes(true) ? "others" : open.includes(null) ? "unknown" : "private";
   } catch (error) { recordDiagnostic("browser_folder_access", { phase: "check", outcome: "failed", error }); }
   if (access === "others") recordDiagnostic("browser_folder_access", { phase: "check", outcome: "others" });

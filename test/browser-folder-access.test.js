@@ -2,9 +2,10 @@
 // the user is signed in to (#1607, src/browser/folder-access.js).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import childProcess, { spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { standInBrowser } from "./helpers/browser-stand-in.js";
 import { fixtureHome } from "./helpers/fixture-home.js";
 import { markup } from "./fixtures/renderer-components.js";
@@ -82,7 +83,7 @@ test("an existing folder is reported on Windows, never changed, and corrected el
   if (!WINDOWS) for (const path of [join(folder, "bots"), bot]) keepPrivate(path, { created: true });
   assert.deepEqual(await browserFolderAccess(folder), { access: "private" });
   shareFolder(bot);
-  assert.deepEqual(await browserFolderAccess(folder), { access: "others" }, "a bot's folder counts too");
+  assert.deepEqual(await browserFolderAccess(folder), { access: WINDOWS ? "others" : "private" }, "on Windows a bot's folder counts too");
   keepPrivate(bot, { created: false });
   assert.deepEqual(await browserFolderAccess(folder), { access: WINDOWS ? "others" : "private" });
   shareFolder(folder);
@@ -90,8 +91,44 @@ test("an existing folder is reported on Windows, never changed, and corrected el
   assert.deepEqual(await browserFolderAccess(folder), { access: WINDOWS ? "others" : "private" });
   if (!WINDOWS) assert.equal(statSync(folder).mode & 0o777, 0o700);
   const seen = JSON.stringify(diagnosticEvents().filter(({ event }) => event === "browser_folder_access"));
-  assert.match(seen, /others/);
+  if (WINDOWS) assert.match(seen, /others/);
   assert.ok(!seen.includes(BOT) && !/S-1-5|existing/.test(seen), "no folder or account");
+});
+
+test("a Microsoft Entra account gets its new folders limited too, and an account Windows does not name is a failure", { skip: !WINDOWS && "Windows access lists" }, t => {
+  const ENTRA = "S-1-12-1-1111111111-2222222222-3333333333-444444444";
+  const folder = place("entra");
+  mkdirSync(folder, { recursive: true });
+  const granted = [];
+  let account = `"azuread\\clerk","${ENTRA}"\r\n`;
+  const mock = t.mock.method(childProcess, "spawnSync", (program, args) => {
+    if (/whoami/i.test(program)) return { status: 0, stdout: account };
+    if (args.includes("/save")) writeFileSync(args[args.indexOf("/save") + 1], `browser\r\n${granted.length ? PRIVATE.replace(ME, ENTRA) : `${PRIVATE}(A;;FA;;;BU)`}\r\n`, "utf16le");
+    if (args.includes("/grant:r")) granted.push(...args);
+    return { status: 0, stdout: "" };
+  });
+  syncBuiltinESMExports();
+  const failures = () => diagnosticEvents().filter(({ event, outcome }) => event === "browser_folder_access" && outcome === "failed").length;
+  try {
+    const before = failures();
+    keepPrivate(folder, { created: true });
+    assert.ok(granted.includes(`*${ENTRA}:(OI)(CI)F`));
+    assert.equal(failures(), before);
+    account = '"clerk",""\r\n';
+    granted.length = 0;
+    keepPrivate(folder, { created: true });
+    assert.deepEqual([granted.length, failures()], [0, before + 1]);
+  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test("outside Windows the browser's own folder decides: nobody gets past it", { skip: WINDOWS && "modes" }, async () => {
+  const folder = place("modes"), bots = join(folder, "bots");
+  mkdirSync(join(bots, BOT), { recursive: true });
+  chmodSync(bots, 0o755);
+  chmodSync(folder, 0o700);
+  assert.deepEqual(await browserFolderAccess(folder), { access: "private" });
+  chmodSync(folder, 0o711);
+  assert.deepEqual(await browserFolderAccess(folder), { access: "others" });
 });
 
 test("a link is reported and what it leads to is neither read nor changed", async () => {

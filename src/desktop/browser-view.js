@@ -150,8 +150,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     return scopeKey({ chat: chatInView });
   }
   const activeIn = (scope) => activeTabs.get(scope) ?? null;
-  // The clearing quit() started.
-  let quitting = null;
+  // The clearing quit() started; null once it is over.
+  let quitting;
   // The window closed while chats keep working: nobody can see or hear a page.
   let windowless = false;
 
@@ -1866,6 +1866,24 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     return { error: error.message, ...details };
   }
 
+  // The system's process ids behind the open pages and their frames, by session.
+  function pageProcesses() {
+    const found = new Map();
+    for (const contents of openPages) {
+      try {
+        if (!found.has(contents.session)) found.set(contents.session, new Set());
+        for (const frame of contents.mainFrame.framesInSubtree) found.get(contents.session).add(frame.osProcessId);
+      } catch { /* the page is going away */ }
+    }
+    return found;
+  }
+
+  // A page that is stuck in a script goes on after its tab was closed, and
+  // could still store a cookie. Electron's own way to end one writes a memory dump.
+  function endProcesses(pids = []) {
+    for (const pid of pids) if (pid > 0 && pid !== process.pid) try { process.kill(pid, "SIGKILL"); } catch { /* it has ended */ }
+  }
+
   function pagesClosed() {
     const gone = [...openPages].map((contents) => new Promise((resolve) => { contents.once("destroyed", resolve); }));
     let timer;
@@ -1933,9 +1951,14 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     // Gizmo is quitting: the browser closes, and the profiles set to clear
     // their sign-ins are cleared, within a few seconds. Never rejects; what is
     // not done then, the next start does (src/desktop/browser-clearing.js).
+    // Null when there is nothing to wait for, or no longer.
     quit() {
+      const processes = quitting === undefined ? pageProcesses() : null;
       try { this.dispose(); } catch (error) { recordDiagnostic("browser_close_failed", { error }); }
-      quitting ??= profiles.clearAtQuit({ pagesClosed: pagesClosed() });
+      if (quitting === undefined) {
+        const work = profiles.clearAtQuit({ stopPages: (session) => endProcesses(processes.get(session)), pagesClosed });
+        quitting = work && work.finally(() => { quitting = null; });
+      }
       return quitting;
     },
     dispose() {

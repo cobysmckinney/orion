@@ -58,6 +58,33 @@ test("a failed teardown is reported without skipping or repeating other cleanup"
   assert.deepEqual(errors, ["cannot clean up", "late failure"]);
 });
 
+test("a quit waits once for the work that must be done first, whoever asks and however often (#1607)", async () => {
+  const app = new EventEmitter(), work = Promise.withResolvers();
+  let decided = false, asked = 0, ended = 0;
+  app.quit = () => {
+    const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    app.emit("before-quit", event);
+    if (!event.defaultPrevented) ended++;
+  };
+  createQuitTeardown({ app, decided: () => decided, lastly: () => { asked++; return work.promise; } });
+  app.quit();
+  assert.deepEqual([asked, ended], [0, 1], "an open window decides for itself");
+  decided = true;
+  app.quit();
+  app.quit();
+  assert.deepEqual([asked, ended], [1, 1]);
+  work.reject(new Error("a failure does not keep Gizmo open"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([asked, ended], [1, 2]);
+  app.quit();
+  assert.deepEqual([asked, ended], [1, 3], "never held twice");
+
+  // Nothing to wait for: the quit goes on, and is asked for once.
+  const idle = Object.assign(new EventEmitter(), { quit: () => assert.fail("asked to quit again") });
+  createQuitTeardown({ app: idle, decided: () => true, lastly: () => null });
+  idle.emit("before-quit", { preventDefault: () => assert.fail("held") });
+});
+
 test("main.js registers no before-quit teardown outside the guard (#499)", () => {
   assert.doesNotMatch(mainSource, /app\.on\('before-quit'/);
   for (const teardown of ["scheduler.stop()", "browser.dispose()", "artifacts.dispose()", "power.dispose()", "startFeatureBackground()"]) {
@@ -343,7 +370,9 @@ test("every way the desktop ends clears the sign-ins set to go at quit, before i
   const clearing = "browser?.quit()).then(exit)";
   const quit = mainSource.slice(mainSource.indexOf("const quitGracefully = ")), forced = mainSource.slice(mainSource.lastIndexOf("stopEverything = true;\n    const exit = () => exitApp(0);"));
   for (const source of [quit, forced]) assert.ok(source.indexOf(clearing) > 0 && source.indexOf(clearing) < 600, "a quit while chats finish in the background, and a forced one");
-  assert.match(mainSource, /window\.on\('session-end', \(\) => \{[^}]*browser\?\.quit\(\);/);
+  assert.match(mainSource, /window\.on\('session-end', \(\) => \{[^}]*sessionEnding = true;[^}]*browser\?\.quit\(\);/);
+  // Any other quit, whoever asks for it, but never against a sign-out.
+  assert.match(mainSource, /lastly: \(\) => \(sessionEnding \? null : browser\?\.quit\(\)\)/);
   const drained = continueSource.slice(continueSource.indexOf("Promise.all([drained.promise, scheduler.idle({ timeoutMs: null }), trayClosed])"));
   const order = ["await browser.quit();", "startNewWindow();"].map(step => drained.indexOf(step));
   assert.ok(order[0] > 0 && order[1] > order[0], `when the background work is done: ${order}`);

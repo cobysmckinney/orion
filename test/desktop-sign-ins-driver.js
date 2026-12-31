@@ -5,7 +5,9 @@
 //   signIn   sign in to the website, and have Chromium write it to the disk
 //   look     load the website once more
 //   end      quit; wait (to be killed); update (Restart to update, which
-//            starts nothing here); background (a chat finishes without the window)
+//            starts nothing here); background (a chat finishes without the
+//            window); quit-again (asked to quit once more before it has)
+//   stuck    open a page and a worker that never stop storing cookies
 import { app, BrowserWindow, session, webContents } from 'electron';
 import childProcess from 'node:child_process';
 import module, { syncBuiltinESMExports } from 'node:module';
@@ -51,6 +53,10 @@ async function drive() {
   if (phase.end === 'update') pretendRelease();
   syncBuiltinESMExports();
   useDesktopFixture(app, fixture);
+  // On macOS Chromium's network process may write only below Electron's own
+  // data folder, so the browser's cookies would never reach the disk and
+  // there would be nothing to clear (so already before #1607).
+  if (process.platform === 'darwin') app.setPath('sessionData', fixture);
   const root = fileURLToPath(new URL('../', import.meta.url));
   const { launchRelease } = await import('../src/update/boot-guard.js');
   await launchRelease(['electron', join(root, 'src', 'main.js'), 'desktop'], { packageRoot: root, start: () => import('../src/desktop/main.js') });
@@ -85,10 +91,14 @@ async function drive() {
   if (phase.look) await look();
   if (phase.end === 'wait') { say('ready-to-kill'); return; }
   if (phase.end === 'update') { await js('window.orion.updates.retry().catch(error => { throw new Error(error.message); })'); return; }
-  if (phase.end === 'background') {
+  if (phase.stuck) { await visit('/stuck', /^Ready$/); await sleep(1_000); }
+  if (phase.end === 'background' || phase.end === 'quit-again') {
     await js(`window.orion.chats.submit(${JSON.stringify(chat)}, 'Take your time')`);
     await until(() => js("!!document.querySelector('.turn-active')"), 'the chat at work');
-    window.once('closed', () => setTimeout(say, 1_000, 'window-closed'));
+    window.once('closed', () => {
+      if (phase.end === 'background') setTimeout(say, 1_000, 'window-closed');
+      else setTimeout(() => app.quit(), 800);
+    });
   }
   app.quit();
 }

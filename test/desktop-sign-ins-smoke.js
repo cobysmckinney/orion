@@ -9,6 +9,9 @@
 //                          the process tree killed           signed out
 //                          Restart to update                 signed out
 //                          a chat finishes without a window  signed out
+//                          quit again before that chat ends  signed out
+//                          a page and a worker that go on    signed out
+//                          storing cookies as Gizmo quits
 //   setting off again      quit                              still signed in
 // It also reads the profile's files: after a kill the session is still
 // there, after every other end it is gone before the next start.
@@ -30,6 +33,12 @@ const PHASE_TIMEOUT_MS = 90_000;
 // Unlike anything Chromium writes, so a search of the profile finds only it.
 const SESSION = 'gizmo-canary-session', STORED = 'gizmo-canary-storage';
 
+// Told to, the worker stores a cookie again and again.
+const WORKER = `self.addEventListener('fetch', () => {});
+self.addEventListener('message', event => event.waitUntil((async () => {
+  for (;;) await cookieStore.set({ name: 'worker', value: '${SESSION}', expires: Date.now() + 86_400_000 });
+})()));`;
+
 // The website and, under /v1, the model. visits: what "/" was asked with.
 function startSite() {
   const visits = [];
@@ -46,7 +55,14 @@ function startSite() {
       };
       return;
     }
-    if (pathname === '/worker.js') { response.writeHead(200, { 'Content-Type': 'text/javascript' }); response.end('self.addEventListener("fetch", () => {});'); return; }
+    if (pathname === '/worker.js') { response.writeHead(200, { 'Content-Type': 'text/javascript' }); response.end(WORKER); return; }
+    if (pathname === '/stuck') {
+      page(response, `<title>Starting</title><script>
+        const worker = navigator.serviceWorker.register('/worker.js').then(() => navigator.serviceWorker.ready);
+        worker.then(({ active }) => { active.postMessage('go on'); document.title = 'Ready'; setTimeout(() => { for (;;) document.cookie = 'page=${SESSION}; Max-Age=86400'; }, 300); });
+      </script>`);
+      return;
+    }
     if (pathname === '/login') {
       page(response, `<title>Signing in</title><script>
         localStorage.setItem('token', '${STORED}');
@@ -123,6 +139,11 @@ function holdsSession(folder, { running = false } = {}) {
   });
 }
 
+// What the app recorded about clearing, oldest first.
+const clearings = dataDir => readdirSync(join(dataDir, 'logs')).sort()
+  .flatMap(name => readFileSync(join(dataDir, 'logs', name), 'utf8').split('\n'))
+  .filter(line => line.includes('browser_sign_ins_cleared')).map(line => { const { phase, outcome } = JSON.parse(line); return `${phase} ${outcome}`; });
+
 async function runSignInsSmoke() {
   const executable = await resolveElectronExecutable({ report: createProgressReporter() });
   const fixture = mkdtempSync(join(tmpdir(), 'orion-sign-ins-smoke-'));
@@ -168,9 +189,18 @@ async function runSignInsSmoke() {
     await background.finished();
     assert.equal(holdsSession(profile), false, 'after the last chat finished');
 
-    await (await start('after a finish in the background', { signedIn: false, set: false, signIn: true, end: 'quit' })).finished();
+    const impatient = await start('after a finish in the background', { signedIn: false, signIn: true, end: 'quit-again' });
+    await impatient.finished();
+    assert.equal(holdsSession(profile), false, 'after a quit while a chat was still at work without a window');
+
+    const stuck = await start('after a second quit', { signedIn: false, signIn: true, stuck: true, end: 'quit' });
+    await stuck.finished();
+    assert.equal(holdsSession(profile), false, 'after a quit with a page and a worker that go on');
+    assert.equal(clearings(dataDir).at(-1), 'quit cleared', 'recorded');
+
+    await (await start('after a quit with a stuck page', { signedIn: false, set: false, signIn: true, end: 'quit' })).finished();
     await (await start('after a quit with the setting off again', { signedIn: true, end: 'quit' })).finished();
-    console.log('Desktop sign-ins smoke passed: kept with the setting off; gone after a quit, a kill, a restart for an update and a finish in the background, before any page loaded.');
+    console.log('Desktop sign-ins smoke passed: kept with the setting off; gone after a quit, a kill, a restart for an update, a finish in the background, a quit before that and a quit with a stuck page, before any page loaded.');
   } finally {
     site.server.closeAllConnections();
     site.server.close();
