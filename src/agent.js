@@ -116,6 +116,8 @@ function connectDiagnostics(ctx) {
 //                           History treats them like the run's saved session
 //   scheduledPrompt         the original assignment for fact retrieval,
 //                           without notebook, chat, task history or run instructions
+//   usedToolGroups          tool groups the task's earlier runs used, loaded
+//                           with its first request if they can be used now
 //   readOnly                offer only built-in reads and read-only subagents,
 //                           checking the actual effect again at dispatch
 //   admitTool(tool)         optional host limit on calls in every frame
