@@ -154,6 +154,16 @@ test("a provider's name does not give away a private host", () => {
   } finally { rmSync(path, { force: true }); }
 });
 
+test("a provider that signs in is said to need no key", () => {
+  const { MODEL_RUNTIME: before } = process.env;
+  try {
+    for (const [runtime, note] of [["claude", /through Claude Code and needs no key/], ["codex", /through Codex and needs no key/], ["api", /^$/]]) {
+      process.env.MODEL_RUNTIME = runtime;
+      assert.match(one("API_KEY").note ?? "", note, runtime);
+    }
+  } finally { if (before === undefined) delete process.env.MODEL_RUNTIME; else process.env.MODEL_RUNTIME = before; }
+});
+
 test("a name for Settings as a whole opens General, and a page's name its page", () => {
   for (const name of ["Settings", "settings", "the settings page", "Gizmo settings", "Settings, General", "General settings"]) assert.equal(settingsTarget(name)?.tab, "general", name);
   assert.equal(settingsTarget("Settings").anchor, undefined);

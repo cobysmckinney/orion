@@ -58,6 +58,12 @@ function originOf(entry, saved, env) {
   return entry.scope === "provider" ? "this session" : `environment variable ${origin.name}`;
 }
 
+// Without this "not configured" reads as something missing.
+function signsIn(saved, env) {
+  const name = { codex: "Codex", claude: "Claude Code" }[env.MODEL_RUNTIME || saved.MODEL_RUNTIME];
+  return name && { note: `The active provider signs in through ${name} and needs no key.` };
+}
+
 function configSetting(entry, saved, env, policy) {
   const warnings = [];
   const secret = entry.type === "secret";
@@ -72,6 +78,7 @@ function configSetting(entry, saved, env, policy) {
     where: placeOf(entry, tab, row),
     about: entry.description,
     ...(managed && { managed }),
+    ...(entry.key === "API_KEY" && signsIn(saved, env)),
     ...(warnings.length && { problem: "The saved value is not valid, so the default is used." }),
     row, tab, anchor: entry.key,
   };
