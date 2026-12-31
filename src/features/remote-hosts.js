@@ -375,6 +375,7 @@ export default {
     title: "Remote hosts and host facts",
     summary: "Load to work on inventory hosts listed in ENVIRONMENT or to add hosts: run_remote (not ad-hoc Invoke-Command), " +
       "host facts/notes, host tests, secure credential prompts (never ask for passwords in chat).",
+    about: "Run commands on your saved remote computers and keep notes about them.",
   },
   session: remoteSession,
   requiredGroups: state => state?.scope ? ["hosts"] : [],

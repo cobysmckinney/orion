@@ -9,7 +9,10 @@ const FILE_OBSERVATIONS = new Set(['read_file', 'file_info']);
 const TRANSFERS = new Set(['move_path', 'copy_path']);
 const PATH_TOOLS = new Set(['edit_file', 'delete_path', 'make_directory', ...TRANSFERS]);
 const FILE_OUTPUTS = new Set([...TRANSFERS, 'write_document', 'create_artifact']);
-const FILE_MUTATIONS = new Set([...PATH_TOOLS, ...FILE_OUTPUTS]);
+// edit_document reads one file and writes another (args.destination). Its
+// receipts have no requestHash: a release that does not know the tool
+// refuses the whole record over one.
+const FILE_MUTATIONS = new Set([...PATH_TOOLS, ...FILE_OUTPUTS, 'edit_document']);
 // Actions of the computer tool (removed in 27.1) and their screen observations
 // (kind computer_state or computer_verified) are only ever restored from a
 // task saved by 6.4 or earlier: nothing records new ones.
@@ -173,6 +176,7 @@ function actionPaths(name, args, result = {}, pending) {
     catch { return { target: null }; } // A malformed request or inaccessible folder.
   }
   if (FILE_OUTPUTS.has(name)) return namedTarget(result.path ?? args.path);
+  if (name === 'edit_document') return namedTarget(result.path ?? args.destination);
   return PATH_TOOLS.has(name) ? namedTarget(args.path ?? args.file_path ?? result.path) : { target: null };
 }
 

@@ -21,6 +21,7 @@ import { boardDirectory, invitationCheck, sameMember } from './board-directory.j
 import { groupRoster } from '../bot-groups.js';
 import { createPreferences } from './preferences.js';
 import { botComputer, botFolderUnavailable, checkBotFolder, computerLocations, computerSettings, checkProfileKey } from '../bot-computer.js';
+import { keepSystemFolder, originalSystemFolder, savedSystemFolder, useHomeFolder } from '../saved-folder.js';
 import { savedSpecialty, savedContributions } from '../bot-profile.js';
 import { inferredSpecialty } from '../bot-specialty.js';
 import { hasBotProfile } from './browser-profiles.js';
@@ -254,11 +255,15 @@ function botView(bot, jobs, history, folders) {
   const contributions = savedContributions(bot.contributions);
   const suggestion = inferredSpecialty(bot);
   const folderUnavailable = botFolderUnavailable(bot, folders);
+  const systemFolder = savedSystemFolder(bot);
   let locations;
-  try { locations = computerLocations(bot, folderUnavailable); }
+  try {
+    const originalSystem = originalSystemFolder(bot);
+    locations = { ...computerLocations(bot, folderUnavailable), ...(originalSystem && { originalSystem }) };
+  }
   catch { /* A bad folder must not hide the rest of the directory. */ }
   return {
-    id: bot.id, name: bot.name, mission: bot.prompt, schedule: bot.schedule ?? null, workspace: bot.workspace,
+    id: bot.id, name: bot.name, mission: bot.prompt, schedule: bot.schedule ?? null, workspace: bot.workspace, ...(systemFolder && { systemFolder }),
     ...(bot.starter === MORNING_BRIEFING && { briefingSkill: hasBriefingSkill(bot.id) }),
     ...(bot.outreach_since !== undefined && { quiet: bot.outreach_since === null }),
     ...(specialty && { specialty }), ...(contributions && { contributions }),
@@ -363,7 +368,7 @@ function notebookRevision(payload) {
   return payload.revision;
 }
 
-export async function botActionFromDesktop(id, action, payload, { checkIdle, waitForDownloads, computerChanged, closeBot, clearBotProfile } = {}) {
+export async function botActionFromDesktop(id, action, payload, { checkIdle, waitForDownloads, computerChanged, folderChanged, closeBot, clearBotProfile } = {}) {
   const mainNotes = id === MAIN_BOT_IDENTITY.id && ['notebook', 'restore-notebook', 'restore-notebook-version'].includes(action);
   const bot = mainNotes ? MAIN_BOT_IDENTITY : validBotId(id) && findBot(id);
   if (!bot) throw new Error('That bot no longer exists.');
@@ -379,6 +384,11 @@ export async function botActionFromDesktop(id, action, payload, { checkIdle, wai
   } else if (action === 'computer') {
     const updated = await changeBotComputer(id, payload, checkIdle, waitForDownloads);
     computerChanged?.(defaultFolder(updated));
+  } else if (action === 'home-folder') {
+    const updated = await useHomeFolder(id, payload, { checkIdle });
+    folderChanged?.(defaultFolder(updated));
+  } else if (action === 'keep-folder') {
+    await keepSystemFolder(id, payload);
   } else if (action === 'timing') {
     if (payload !== null && !shortText(payload, 200)) throw new Error('Invalid schedule.');
     await updateBotAsync(id, { schedule: payload });

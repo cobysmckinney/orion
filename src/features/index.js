@@ -48,6 +48,10 @@
 //                                     and shown like one.
 //                shellCommand: "remote" the `command` argument runs on other hosts:
 //                                     Always allow saves that exact command, on any host.
+//                pathArguments: [name] arguments that are file paths in this tool and
+//                                     may be something else in another, for path rules.
+//                                     path, source, output_path and the like always are
+//                                     (PATH_FIELDS in src/approvals.js).
 //                subagents: false     subagents never get the tool (it changes Gizmo
 //                                     itself: its configuration, hosts, bots).
 //                effect: (args) => "read-only" | "mutating" computes one call's effect
@@ -105,15 +109,18 @@
 //                identifies unattended runs and allows(name, args) checks
 //                host exclusions. Dispatch independently checks each call.
 //   guidance:    one line for the model's WORKFLOW FOCUS list, optional
-//   group:       { id, title, summary }, optional. Puts the feature's tools in an
+//   group:       { id, title, summary, about }, optional. Puts the feature's tools in an
 //                on-demand tool group (src/toolsets.js): requests leave them
 //                out and list one catalog line (title, summary, tool names)
 //                until the model calls load_tools or one of the tools; the
 //                guidance line is sent only while the group is loaded.
 //                id: lowercase letters, digits and -, e.g. "health".
 //                summary: one line saying when to load the group.
+//                about: what the tools are for, in plain words for the
+//                user (Starting tools in a bot's settings). Never sent to
+//                a model.
 //                Several features may share an id; one of them gives the
-//                title and summary. Without a group the tools are core
+//                title, summary and about. Without a group the tools are core
 //                (always sent): to make a new feature on-demand, add a group.
 //   createState({ agentId, ui }): per-chat (per-agent) state, optional; ui is
 //                the agent's UI (read-only use: ui.headless, optional notifications)
@@ -192,8 +199,9 @@
 //                access is { headless(), allows(name, args), offers(name) }.
 //                Loading a group grants nothing. Every call is still checked.
 //   groupReady(state, access): optional. false when the feature's group cannot
-//                be used now (no connected account), so a scheduled task does
-//                not load it because its earlier runs used it.
+//                be used now (no connected account), so it is not loaded
+//                because the user chose it as a starting tool of the bot or
+//                a scheduled task's earlier runs used it.
 //   conversationRestored(state): a saved conversation was restored into the
 //                chat (/resume) and its history is on screen, optional. For
 //                what a feature shows beside the conversation: the session
@@ -275,12 +283,13 @@ import gizmo from "./gizmo.js";
 import gizmoOpen from "./gizmo-open.js";
 import gizmoChange from "./gizmo-change.js";
 import conversations from "./conversations.js";
+import stigChecklists from "./stig-checklists.js";
 import { loadWindowsAdminPack } from "./windows-admin.js";
 import { declareInteractiveWebRoute } from "../web-routing.js";
 import { declareToolPresentations } from "../tool-presentation.js";
 import { declareToolWaits } from "../tool-results.js";
 import { declareApprovalFormats } from "../ui-helpers.js";
-import { declareCommandTools } from "../approvals.js";
+import { declareCommandTools, declarePathArguments } from "../approvals.js";
 import { declareJobKinds } from "../schedule.js";
 import { findLab } from "../labs/rules.js";
 import { isLabOn, onLabsChanged } from "../labs/store.js";
@@ -291,7 +300,7 @@ const admin = await loadWindowsAdminPack();
 // is first: its "batch" group keeps its place at the top of the catalog.
 // New features go last, so the tools before them keep their place.
 const ALL_FEATURES = [batchLedger, shellSession, admin.scriptCheck, admin.health, admin.windowsEvents, learning,
-  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps, optionalSkills, feedback, trackers, gizmo, gizmoOpen, gizmoChange, conversations].filter(Boolean);
+  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps, optionalSkills, feedback, trackers, gizmo, gizmoOpen, gizmoChange, conversations, stigChecklists].filter(Boolean);
 
 // Whether a feature declaration supports a platform (see `platforms` above).
 export function supportsPlatform(feature, platform = process.platform) {
@@ -350,12 +359,13 @@ for (const feature of ALL_FEATURES) {
   declareToolWaits(feature.wait);
 }
 
-// How the approvals of feature tools read and are decided (formatApproval and
-// shellCommand on their definitions), and what list_scheduled_tasks shows of
+// How the approvals of feature tools read and are decided (formatApproval,
+// shellCommand and pathArguments on their definitions), and what list_scheduled_tasks shows of
 // a direct job kind: core modules never name a feature tool or kind.
 for (const feature of ALL_FEATURES) {
   declareApprovalFormats(feature.definitions ?? []);
   declareCommandTools(feature.definitions ?? []);
+  declarePathArguments(feature.definitions ?? []);
 }
 for (const feature of FEATURES) declareJobKinds(feature.jobKinds);
 
@@ -438,17 +448,18 @@ const GROUP_ID = /^[a-z][a-z0-9-]{0,31}$/;
 const text = (value) => typeof value === "string" && value.trim() ? value.trim() : "";
 
 function addFeatureToGroup(groups, feature) {
-  const { id, title, summary } = feature.group;
+  const { id, title, summary, about } = feature.group;
   if (typeof id !== "string" || !GROUP_ID.test(id)) throw new Error(`Feature ${feature.name} has an invalid tool group id.`);
-  const group = groups.get(id) ?? { id, title: "", summary: "", tools: [], guidance: [], ...(feature.lab === undefined ? {} : { lab: feature.lab }) };
+  const group = groups.get(id) ?? { id, title: "", summary: "", about: "", tools: [], guidance: [], ...(feature.lab === undefined ? {} : { lab: feature.lab }) };
   group.title ||= text(title);
   group.summary ||= text(summary);
+  group.about ||= text(about);
   group.tools.push(...(feature.definitions ?? []).map((definition) => definition.function.name));
   if (feature.guidance) group.guidance.push(feature.guidance);
   groups.set(id, group);
 }
 
-// On-demand tool groups declared by features: { id, title, summary, tools, guidance, lab? }.
+// On-demand tool groups declared by features: { id, title, summary, about, tools, guidance, lab? }.
 export function collectFeatureGroups(features = FEATURES) {
   const groups = new Map();
   for (const feature of features) if (feature.group) addFeatureToGroup(groups, feature);
@@ -513,17 +524,18 @@ export function featureRequiredGroups(states = {}, turn = {}, features = activeF
   for (const feature of features) {
     try { ids.push(...(feature.requiredGroups?.(states[feature.name], turn) ?? [])); } catch { /* best effort */ }
   }
-  return [...ids, ...earlierGroups(states, turn, features).filter((id) => !ids.includes(id))];
+  const expected = [...(turn.startingGroups ?? []), ...(turn.usedGroups ?? [])];
+  return [...new Set([...ids, ...expected.filter((id) => groupUsable(id, turn.access, { states, features }))])];
 }
 
-// The groups a scheduled task's earlier runs used (src/used-tool-groups.js)
-// that this run can use as well.
-function earlierGroups(states, { usedGroups = [], access }, features) {
-  return usedGroups.filter((id) => {
-    const owners = features.filter((feature) => feature.group?.id === id);
-    if (!owners.some((feature) => (feature.definitions ?? []).some((definition) => access?.offers(definition.function.name)))) return false;
-    try { return owners.every((feature) => feature.groupReady?.(states[feature.name], access) !== false); } catch { return false; }
-  });
+// Whether a group can be used with this access: one of its tools is offered
+// and its account is connected and open to this bot. The groups the user
+// chose for a bot (src/starting-tools.js) and those a scheduled task's
+// earlier runs used (src/used-tool-groups.js) load only then.
+export function groupUsable(id, access, { states = {}, features = activeFeatures() } = {}) {
+  const owners = features.filter((feature) => feature.group?.id === id);
+  if (!owners.some((feature) => (feature.definitions ?? []).some((definition) => access?.offers(definition.function.name)))) return false;
+  try { return owners.every((feature) => feature.groupReady?.(states[feature.name], access) !== false); } catch { return false; }
 }
 
 // Handlers bound to one agent's feature state. extras: { ui, headless, taskId,

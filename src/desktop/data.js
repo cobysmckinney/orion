@@ -20,6 +20,7 @@ import { readJobs, addJobAsync, setJobEnabledAsync, queueJobRunAsync, findJob, i
 import { botFromScheduledTaskAsync } from '../bots.js';
 import { reportHistory, markResultsSeen, taskHistory } from './run-summaries.js';
 import { reportView } from './run-summary-reader.js';
+import { keepSystemFolder, savedSystemFolder, useHomeFolder } from '../saved-folder.js';
 export { newResultCount } from './run-summaries.js';
 import { schedulerStatus, removeScheduledJobAsync } from '../scheduler.js';
 import { canWaitForSignIn, waitsForSignIn } from '../sign-in-wait.js';
@@ -214,8 +215,9 @@ export function jobTimingView(job, policy = machinePolicy()) {
 
 function jobView(job, history, jobs, waits) {
   const { names, recent, lastSession } = history;
+  const systemFolder = savedSystemFolder(job);
   return {
-    id: job.id, name: job.name, schedule: job.schedule, prompt: job.prompt, workspace: job.workspace,
+    id: job.id, name: job.name, schedule: job.schedule, prompt: job.prompt, workspace: job.workspace, ...(systemFolder && { systemFolder }),
     ...(recurringTask(job) && { notificationMode: notificationMode(job),
       historyRevision: typeof job.continuity?.revision === 'string' ? job.continuity.revision.slice(0, 64) : null }),
     ...(canWaitForSignIn(job) && { waitForSignIn: waitsForSignIn(job) }),
@@ -321,7 +323,8 @@ export async function createJobFromDesktop(fields, workspace) {
 // edit (payload: { name, schedule, prompt }, checked as on
 // creation; a direct job, which runs without a model, takes name and
 // schedule only) | make-bot (the
-// task becomes a bot with the same id; the view's `bot` is its id).
+// task becomes a bot with the same id; the view's `bot` is its id) |
+// home-folder | keep-folder (payload: the system folder the user was shown).
 export async function jobActionFromDesktop(id, action, payload = null, reviewMissed) {
   const job = shortText(id, 40) && findJob(id);
   if (!job || isBotJob(job)) throw new Error('That scheduled task no longer exists.');
@@ -339,6 +342,8 @@ export async function jobActionFromDesktop(id, action, payload = null, reviewMis
           ...(isDailyBrief(job) && { briefSource: payload.briefSource, requiredSources: payload.requiredSources }) });
     return scheduleViewAsync();
   }
+  if (action === 'home-folder') { await useHomeFolder(id, payload); return scheduleViewAsync(); }
+  if (action === 'keep-folder') { await keepSystemFolder(id, payload); return scheduleViewAsync(); }
   if (action === 'make-bot') { await botFromScheduledTaskAsync(id); return { ...await scheduleViewAsync(), bot: id }; }
   if (action === 'seen') { await markResultsSeen(id, payload); return scheduleViewAsync(); }
   if (action === 'pause') await setJobEnabledAsync(id, false);

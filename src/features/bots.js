@@ -457,6 +457,7 @@ export default {
     id: "bots",
     title: "Bots and scheduled tasks",
     summary: "Manage bots, schedules and results. Trigger on new files, emails, Linear status or task results.",
+    about: "Create and change bots, scheduled tasks and event triggers, and read their results.",
   },
   // One-off scheduled tasks share the bots' schedule store and tool group.
   definitions: [...definitions, ...SCHEDULE_TOOL_DEFINITIONS],

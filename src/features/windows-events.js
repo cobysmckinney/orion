@@ -56,6 +56,7 @@ export default {
     title: "Event-log triage",
     summary: "Load to investigate Windows event logs (errors, crashes, failed services or updates) with filtered, " +
       "grouped queries and known fixes instead of raw Get-WinEvent.",
+    about: "Find errors, crashes and failed updates in the Windows event logs.",
   },
   handlers: {
     event_log_query: eventLogQuery,

@@ -9,11 +9,12 @@ import { WatchDetails } from './OutlookWatch.jsx';
 import { eventLabel } from '../../event-task.js';
 import { EventDetails } from './EventTrigger.jsx';
 import { ScheduleHistory } from './ScheduleHistory.jsx';
+import { SystemFolderNotice } from './SystemFolderNotice.jsx';
 import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { isDailyBrief, MAIL_ONLY, requiredBriefSources } from '../../daily-brief.js';
 
 // Expanding the task or editing its schedule never opens a report.
-export function ScheduleRow({ entry, focused, onAction, onEdit, onOpenSession }) {
+export function ScheduleRow({ entry, focused, onAction, onFolder, onEdit, onOpenSession }) {
   const { type, item } = entry;
   const bot = type === 'bot' ? item : null;
   const job = bot ? null : item;
@@ -24,6 +25,7 @@ export function ScheduleRow({ entry, focused, onAction, onEdit, onOpenSession })
   const health = isHealthJob(job);
   const changes = healthChangeLines(job);
   return <ExpandableRow focused={focused} data-task-id={item.id} meta={meta}
+    footer={job?.systemFolder && <SystemFolderNotice item={job} onAction={onFolder}>This task works in</SystemFolderNotice>}
     controls={<div className="row-controls">
       {!job?.watch?.closed && <RunControls item={item} onAction={onAction} onEdit={job?.watch || job?.event ? null : onEdit} />}
     </div>}

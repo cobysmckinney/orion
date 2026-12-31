@@ -71,6 +71,7 @@ export default {
     title: "Administrator commands",
     summary: "Load only after a command fails with \"Access is denied\" or needs elevation: runs commands in this chat's " +
       "elevated PowerShell session (one UAC prompt; every command asks approval). Explain why admin is needed first.",
+    about: "Run commands as an administrator. Each one still asks you first.",
   },
   definitions: [RUN_SHELL_ELEVATED_DEFINITION, ADMIN_SESSION_DEFINITION],
   readOnly: [],

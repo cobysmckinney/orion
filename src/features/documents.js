@@ -9,13 +9,18 @@
 // the document in the approval. Before anything is written, the document is
 // read back with the strict readers extract_document uses; a file they would
 // refuse or read differently is never saved.
-import { lstatSync, readFileSync, existsSync } from "node:fs";
+//
+// edit_document changes part of an existing file and keeps the rest
+// (src/documents/edit.js), under the same rules. It saves to a path of its
+// own; the original is replaced only with overwrite: true. The approval
+// lists each change with the old and the new text.
+import { readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { canonicalPath, resolveAbsPath, describeProtection } from "../paths.js";
+import { canonicalPath, resolveAbsPath, describeProtection, isPrivateConfigFile } from "../paths.js";
 import { fileRevision } from "../file-writes.js";
 import { createWorkerQueue } from "../worker-queue.js";
-import { destinationRefusal, rememberDestination, replaceableFile, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
+import { existingFile, holdDestination, rememberDestination, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
 import { parseDocx } from "../docx-extraction.js";
 import { MAX_ITEMS, MAX_ITEM_CHARS } from "../ooxml-package.js";
 import { parseXlsx } from "../xlsx-extraction.js";
@@ -23,10 +28,15 @@ import { buildDocx, expectedTexts } from "../documents/docx-writer.js";
 import { buildXlsx, normalizeSheets, expectedCells } from "../documents/xlsx-writer.js";
 import { runsText } from "../documents/markdown.js";
 import { unsupportedCharacter } from "../documents/xml.js";
+import { editDocument } from "../documents/edit.js";
+import { isEditableFormat, isWordFormat } from "../documents/package-edit.js";
+import { MAX_DOCUMENT_BYTES } from "../constants.js";
+import { plainLine } from "../approval-wording.js";
 import { offerArtifact } from "../artifacts/store.js";
 import { previewResult } from "../artifacts/host.js";
 
 const TOOL = "write_document";
+const EDIT_TOOL = "edit_document";
 const FORMATS = { ".docx": "docx", ".xlsx": "xlsx" };
 const FORMAT_NAMES = { docx: "a Word document", xlsx: "an Excel workbook" };
 const MAX_MARKDOWN_CHARS = 1_000_000;
@@ -36,6 +46,8 @@ const MAX_PARAGRAPH_CHARS = MAX_ITEM_CHARS;
 const READ_BACK_MS = 10_000;
 const workbook = createWorkerQueue(new URL("../documents/xlsx-worker.js", import.meta.url),
   { label: "Workbook preparation", timeoutMs: READ_BACK_MS, scoped: false });
+const changeDocument = createWorkerQueue(new URL("../documents/xlsx-worker.js", import.meta.url),
+  { label: "Changing the document", timeoutMs: 20_000, scoped: false });
 const MAX_OUTLINE_HEADINGS = 30;
 const MAX_PREVIEW_CELLS = 8;
 
@@ -60,10 +72,13 @@ function docxContent(markdown) {
 // The worker only deals in workbook content. The host keeps the approval,
 // destination and exact bytes to publish. Never clone the 10,000-cell parse
 // tree back to the host, or depend on the worker surviving an approval wait.
-export function workbookJob({ sheets, bytes }, check) {
+// edit: a change to an existing file (edit_document) instead.
+const asBuffer = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+export function workbookJob({ sheets, bytes, edit }, check) {
+  if (edit) return editDocument({ ...edit, bytes: asBuffer(edit.bytes) }, check);
   const normalized = normalizeSheets(sheets);
   if (!bytes) return { bytes: buildXlsx(normalized), outline: xlsxOutline(normalized) };
-  return readBackXlsx(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), expectedCells(normalized), check);
+  return readBackXlsx(asBuffer(bytes), expectedCells(normalized), check);
 }
 
 function docxOutline(blocks, texts) {
@@ -120,17 +135,8 @@ function readBackXlsx(bytes, cells, check) {
 }
 
 // What is at the destination now: null, or where and how to replace it.
-function existingTarget(path, format, overwrite) {
-  let entry;
-  try { entry = lstatSync(path); } catch (error) { if (error.code !== "ENOENT") throw error; }
-  if (!entry) {
-    if (!existsSync(dirname(path))) throw new Error(`The folder ${dirname(path)} does not exist. Create it with make_directory first.`);
-    return null;
-  }
-  if (!overwrite) throw new Error(`${path} already exists. Pass overwrite: true only if the user asked to replace it; otherwise choose another name.`);
-  return replaceableFile(path, { protectionOf: describeProtection, isKind: (writePath) => FORMATS[extname(writePath).toLowerCase()] === format,
-    extension: `.${format}`, refuse: (message) => { throw new Error(message); } });
-}
+const existingDocument = (path, format, overwrite) => existingFile(path, { overwrite: overwrite === true, protectionOf: describeProtection,
+  isKind: (writePath) => extname(writePath).toLowerCase() === `.${format}`, extension: `.${format}` });
 
 // Recheck the destination without rebuilding the document.
 function plan(args = {}) {
@@ -143,8 +149,7 @@ function plan(args = {}) {
   if (args.overwrite !== undefined && typeof args.overwrite !== "boolean") throw new Error("overwrite must be true or false.");
   const protection = describeProtection(path);
   if (protection) throw new Error(protection);
-  const existing = existingTarget(path, format, args.overwrite === true);
-  return { path, format, existing };
+  return { path, format, existing: existingDocument(path, format, args.overwrite) };
 }
 
 // ownToolArgs gives all three stages the same object. Concurrent approvals
@@ -163,7 +168,8 @@ function buildContent(format, args, signal) {
 async function preflight(args = {}, { signal } = {}) {
   prepared.delete(args);
   try {
-    const { format } = plan(args);
+    const planned = plan(args), { format } = planned;
+    rememberDestination(args, destination(planned));
     const { markdown, sheets } = args;
     const content = await buildContent(format, args, signal);
     prepared.set(args, { markdown, sheets, content });
@@ -199,61 +205,202 @@ function writeFailure(error, path, replacing) {
     busy: `Could not replace ${path}: it may be open in Word or Excel. Ask the user to close it, then try again.` });
 }
 
-function recheckDestination(args, originalPath, previous) {
-  // The approval is keyed by the original args, never a worker's copy.
-  // Even a save that needed no prompt must keep its original destination.
-  const current = destination(plan(args));
-  const refusal = destinationRefusal(args, current);
-  if (refusal) throw new Error(refusal);
-  if (canonicalPath(current.writePath) !== originalPath || !isDeepStrictEqual(current.previous, previous)) {
-    throw new Error("The destination changed while the workbook was being checked. Nothing was saved.");
+// Writes the file and looks at what is on the disk: { sha256 }, or an error
+// result.
+async function saveChecked({ target, path, bytes, previous, replacing, signal, sharedAs }) {
+  try { await writeDocumentBytes(target, bytes, previous, signal, sharedAs); }
+  catch (error) {
+    if (signal?.aborted) throw error;
+    return { path, error: writeFailure(error, path, replacing) };
   }
+  const sha256 = fileRevision(bytes);
+  let onDisk = "";
+  try { onDisk = fileRevision(readFileSync(target)); } catch { /* reported below */ }
+  if (onDisk === sha256) return { sha256 };
+  return { path, error: "The document was written, but the file on disk is not what was written. Check it with extract_document.", outcome_unknown: true };
+}
+
+// A workbook opens beside the chat, in the desktop app's Artifacts panel.
+async function showSaved(context, { target, bytes, sha256 }) {
+  const offered = offerArtifact(context.featureStates, { path: target, bytes: bytes.length, revision: sha256 });
+  const { note = "", ...fields } = offered ? await previewResult(offered.preview, offered, context) : {};
+  return { fields, note };
 }
 
 async function writeDocument(args = {}, context = {}) {
   const content = preparedContent(args);
   prepared.delete(args);
-  let planned;
-  try { planned = plan(args); } catch (error) { return { path: args.path, error: error.message }; }
+  let planned, held;
+  try {
+    planned = plan(args);
+    held = holdDestination(args, () => destination(plan(args)));
+  } catch (error) { return { path: planned?.path ?? args.path, error: error.message, not_executed: true }; }
   const { path, format, existing } = planned;
-  const refusal = destinationRefusal(args, destination(planned));
-  if (refusal) return { path, error: refusal, not_executed: true };
   const deadline = Date.now() + READ_BACK_MS;
   const check = () => {
     if (context.signal?.aborted) throw new Error("Cancelled before the document was saved.");
     if (Date.now() > deadline) throw new Error("Reading the document back took too long; nothing was saved.");
   };
-  const { writePath: target, previous } = destination(planned);
+  const { writePath: target, previous } = held.target;
   let bytes, readBack;
   try {
     check();
-    const original = format === "xlsx" && canonicalPath(target);
     const built = content ?? await buildContent(format, args, context.signal);
     bytes = built.bytes;
     if (format === "xlsx") {
       readBack = await workbook({ sheets: args.sheets, bytes }, context.signal);
-      check();
-      recheckDestination(args, original, previous);
     } else readBack = built.readBack(check);
     check();
+    held.recheck();
   } catch (error) { return { path, error: error.message, not_executed: true }; }
-  try { await writeDocumentBytes(target, bytes, previous, context.signal); }
-  catch (error) {
-    if (context.signal?.aborted) throw error;
-    return { path, error: writeFailure(error, path, Boolean(existing)) };
-  }
-  const sha256 = fileRevision(bytes);
-  let onDisk = "";
-  try { onDisk = fileRevision(readFileSync(target)); } catch { /* reported below */ }
-  if (onDisk !== sha256) {
-    return { path, error: "The document was written, but the file on disk is not what was written. Check it with extract_document.", outcome_unknown: true };
-  }
-  // A workbook opens beside the chat, in the desktop app's Artifacts panel.
-  const offered = offerArtifact(context.featureStates, { path: target, bytes: bytes.length, revision: sha256 });
-  const { note, ...preview } = offered ? await previewResult(offered.preview, offered, context) : {};
+  const saved = await saveChecked({ target, path, bytes, previous, replacing: Boolean(existing), signal: context.signal });
+  if (saved.error) return saved;
+  const { sha256 } = saved;
+  const { fields: preview, note } = await showSaved(context, { target, bytes, sha256 });
   return { action: existing ? "document_replaced" : "document_created", path, format, bytes_written: bytes.length, sha256,
     read_back: { ...readBack, same_text: true }, ...preview,
     note: "Gizmo's own reader read the file back with the same text. Formatting was not checked in Word or Excel." + (note ? ` ${note}` : "") };
+}
+
+// --- edit_document ------------------------------------------------------------
+
+const CHANGE_FIELDS = ["cells", "add_rows", "replace_formulas", "replace"];
+const MAX_REVIEW_CHARS = 60_000;
+const MAX_LINE_CHARS = 1_000;
+const MAX_RESULT_CHANGES = 40;
+const MAX_RESULT_CHARS = 200;
+
+const pickChanges = (args) => Object.fromEntries(CHANGE_FIELDS.filter((key) => args[key] !== undefined).map((key) => [key, args[key]]));
+
+function planEdit(args = {}) {
+  for (const key of ["path", "destination"]) {
+    if (typeof args[key] !== "string" || !args[key].trim()) throw new Error(`${EDIT_TOOL} needs ${key}.`);
+  }
+  for (const key of ["overwrite", "replace_formulas"]) {
+    if (args[key] !== undefined && typeof args[key] !== "boolean") throw new Error(`${key} must be true or false.`);
+  }
+  const source = resolveAbsPath(args.path), path = resolveAbsPath(args.destination);
+  const format = extname(source).toLowerCase().slice(1);
+  if (!isEditableFormat(format)) throw new Error("path must be an existing .docx, .docm, .xlsx or .xlsm file.");
+  if (extname(path).toLowerCase() !== `.${format}`) throw new Error(`destination must end in .${format} like the original.`);
+  const word = isWordFormat(format), wrong = (word ? ["cells", "add_rows", "replace_formulas"] : ["replace"]).find((key) => args[key] !== undefined);
+  if (wrong) throw new Error(word ? `A Word document takes replace, not ${wrong}.` : "An Excel workbook takes cells and add_rows, not replace.");
+  if (isPrivateConfigFile(source)) throw new Error("Gizmo private configuration is not exposed to the model.");
+  const protection = describeProtection(path);
+  if (protection) throw new Error(protection);
+  const original = canonicalPath(source) === canonicalPath(path);
+  if (original && !args.overwrite) {
+    throw new Error("destination is the original file. Choose a new name, or pass overwrite: true only if the user asked to change the original itself.");
+  }
+  return { source, path, format, original, existing: existingDocument(path, format, args.overwrite) };
+}
+
+function readOriginal(source) {
+  const stats = statSync(source, { throwIfNoEntry: false });
+  if (!stats) throw new Error(`${source} does not exist.`);
+  if (!stats.isFile()) throw new Error(`${source} is not a regular file.`);
+  if (stats.size > MAX_DOCUMENT_BYTES) throw new Error(`The file is larger than ${MAX_DOCUMENT_BYTES / 1_000_000} MB, more than Gizmo changes.`);
+  const bytes = readFileSync(source);
+  if (bytes.length > MAX_DOCUMENT_BYTES) throw new Error("The file changed while it was read. Try again.");
+  return { bytes, mode: stats.mode };
+}
+
+// The changed file, built once for the checks, the approval and the save.
+// revision: the original it was built from.
+const preparedEdits = new WeakMap();
+async function buildEdit(args, signal) {
+  const { source, format } = planEdit(args);
+  const { bytes } = readOriginal(source), revision = fileRevision(bytes);
+  const content = await changeDocument({ edit: { bytes, format, request: pickChanges(args) } }, signal);
+  return { ...content, revision, request: pickChanges(args) };
+}
+function preparedEdit(args) {
+  const content = preparedEdits.get(args);
+  return content && isDeepStrictEqual(content.request, pickChanges(args)) ? content : null;
+}
+
+async function preflightEdit(args = {}, { signal } = {}) {
+  preparedEdits.delete(args);
+  try {
+    rememberDestination(args, destination(planEdit(args)));
+    preparedEdits.set(args, await buildEdit(args, signal));
+    return null;
+  } catch (error) { return { blocked: true, message: `Not executed: ${error.message}`, errors: [], diagnostic: "edit_document_refused" }; }
+}
+
+// Every change with what was there and what comes. The text is the file's or
+// the model's: it is shown on one line, without characters that hide or
+// reorder it. It is built in the main process, so it reads no more of the
+// text than it can show.
+function editReview({ changes, rows, notes }) {
+  const line = (text) => plainLine(text.length > 4 * MAX_LINE_CHARS ? `${text.slice(0, 4 * MAX_LINE_CHARS)}…` : text, MAX_LINE_CHARS);
+  function* lines() {
+    for (const { where, old, new: now } of changes) yield* [line(where), `- ${line(old)}`, `+ ${line(now)}`, ""];
+    for (const { where, after, rows: added } of rows) {
+      yield `${line(where)}: ${added.length} new row${added.length === 1 ? "" : "s"}, ${line(after)}`;
+      for (const row of added) yield `+ ${line(row)}`;
+      yield "";
+    }
+  }
+  const shown = [];
+  let length = 0;
+  for (const text of lines()) {
+    length += text.length + 1;
+    if (length > MAX_REVIEW_CHARS) { shown.push("… the rest of the changes does not fit here.", ""); break; }
+    shown.push(text);
+  }
+  return [...shown, ...notes.map(line)].join("\n").trimEnd();
+}
+
+async function editApproval(args = {}, { signal } = {}) {
+  rememberDestination(args, null);
+  const planned = planEdit(args), { source, path, format, original, existing } = planned;
+  let content = preparedEdit(args);
+  if (!content) preparedEdits.set(args, content = await buildEdit(args, signal));
+  rememberDestination(args, destination(planned));
+  const saved = original ? `Changes ${source} itself.` : `Saves a changed copy of ${source} to ${path}${existing ? " (replaces the file there)" : ""}. The original stays as it is.`;
+  return { approval_text: `${saved} Everything not listed here is kept.\n\n${editReview(content)}`, effect: editEffect(planned, format) };
+}
+
+function editEffect({ source, path, original, existing }, format) {
+  const kind = "save_document", where = dirname(path), name = `"${basename(path)}"`;
+  const what = original ? `Change part of ${name}` : `${existing ? "Replace" : "Save"} ${name} ${existing ? "with" : "as"} a changed copy of "${basename(source)}"`;
+  return existing ? { kind, what, where, undo: `Not by Gizmo: the ${isWordFormat(format) ? "document" : "workbook"}'s previous content is replaced`, undoable: "no" }
+    : { kind, what, where, undo: "Can be undone: delete the new file", undoable: "yes" };
+}
+
+// The changes for the model, short: it asked for them, and needs what was
+// there before to notice a wrong cell.
+function editSummary({ changes, rows }) {
+  const cut = (text) => clip(text, MAX_RESULT_CHARS);
+  return { changes: changes.slice(0, MAX_RESULT_CHANGES).map(({ where, old, new: now }) => ({ where, old: cut(old), new: cut(now) })),
+    ...(changes.length > MAX_RESULT_CHANGES && { more_changes: changes.length - MAX_RESULT_CHANGES }),
+    ...(rows.length && { rows_added: rows.map(({ where, after, rows: added }) => ({ where, after: cut(after), count: added.length })) }) };
+}
+
+async function editDocumentTool(args = {}, context = {}) {
+  let content = preparedEdit(args);
+  preparedEdits.delete(args);
+  let planned, held, sharedAs;
+  const refused = (error) => ({ path: args.destination, error, not_executed: true });
+  try {
+    planned = planEdit(args);
+    held = holdDestination(args, () => destination(planEdit(args)));
+    content ??= await buildEdit(args, context.signal);
+    const original = readOriginal(planned.source);
+    sharedAs = original.mode;
+    if (fileRevision(original.bytes) !== content.revision) throw new Error("The original changed since the change was prepared. Read it again. Nothing was saved.");
+    if (context.signal?.aborted) throw new Error("Cancelled before the document was saved.");
+    held.recheck();
+  } catch (error) { return refused(error.message); }
+  const { source, path, format, existing } = planned;
+  const bytes = asBuffer(content.bytes), { writePath: target, previous } = held.target;
+  const saved = await saveChecked({ target, path, bytes, previous, replacing: Boolean(existing), signal: context.signal, sharedAs });
+  if (saved.error) return saved;
+  const preview = await showSaved(context, { target, bytes, sha256: saved.sha256 });
+  return { action: existing ? "document_edited" : "document_edited_copy", path, source, format, bytes_written: bytes.length, sha256: saved.sha256,
+    read_back: { same_text: true }, ...editSummary(content), ...preview.fields,
+    note: ["Read back: the changes are in the file and everything else is as it was. It was not opened in Word or Excel.", ...content.notes, preview.note].filter(Boolean).join(" ") };
 }
 
 const definition = {
@@ -265,7 +412,7 @@ const definition = {
       "| pipe | tables |, > quotes, ``` code blocks, ---); a single newline is a line break. .xlsx: pass sheets; " +
       "numbers and booleans stay numbers and booleans, strings stay text (IDs such as 00123 keep their zeros), null is " +
       "an empty cell; no formulas. Never replaces a file unless overwrite is true. The file is read back with " +
-      "extract_document's reader before it is saved.",
+      "extract_document's reader before it is saved. To change part of an existing file use edit_document.",
     parameters: {
       type: "object",
       properties: {
@@ -288,20 +435,58 @@ const definition = {
   approvalDetail,
 };
 
+const editDefinition = {
+  type: "function",
+  function: {
+    name: EDIT_TOOL,
+    description: "Change part of an existing Word (.docx, .docm) or Excel (.xlsx, .xlsm) file and keep the rest: styles, formulas, charts, " +
+      "headers, macros. Read it with extract_document first. Excel takes cells and add_rows; Word takes replace. All changes are made or none. " +
+      "It never writes formulas: text starting with = stays text.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "The existing file." },
+        destination: { type: "string", description: "Where to save the changed copy, with the same extension." },
+        cells: {
+          type: "array", maxItems: 500, items: { type: "object" },
+          description: "Excel: each {sheet, cell, value}. cell: \"B4\" or a name defined in the workbook. value: string, number, boolean, " +
+            "null to empty it, or \"2026-12-30\" in a cell formatted as a date.",
+        },
+        add_rows: {
+          type: "array", items: { type: "object" },
+          description: "Excel: each {table, rows}, or {sheet, rows} for a sheet without a table. rows: arrays of values from the first column; " +
+            "null where the table has a formula.",
+        },
+        replace_formulas: { type: "boolean", description: "Allow a value to replace a formula. Only when the user wants that." },
+        replace: {
+          type: "array", maxItems: 200, items: { type: "object" },
+          description: "Word: each {text} with one of: find (exact text, replaced everywhere, such as \"{{Client}}\"), control (a content " +
+            "control's title or tag), or table, row and cell (numbers from extract_document).",
+        },
+        overwrite: { type: "boolean", description: "Replace the file at destination, which may be path itself. Only when the user asked for it." },
+      },
+      required: ["path", "destination"],
+      additionalProperties: false,
+    },
+  },
+  approvalDetail: editApproval,
+};
+
 // Turns that name a Word or Excel file load the tool with the turn.
-const OFFICE_FILE_CUE = /\b(?:docx|xlsx|word (?:document|doc|file)s?|excel|spreadsheets?|workbooks?)\b/i;
+const OFFICE_FILE_CUE = /\b(?:docx|xlsx|docm|xlsm|word (?:document|doc|file)s?|excel|spreadsheets?|workbooks?)\b/i;
 
 export default {
   name: "documents",
   group: {
     id: "documents",
     title: "Office files",
-    summary: "Load to save a .docx or .xlsx.",
+    summary: "Load to save a .docx or .xlsx or change part of one.",
+    about: "Write Word and Excel files, or change part of one.",
   },
-  definitions: [definition],
-  handlers: { [TOOL]: writeDocument },
+  definitions: [definition, editDefinition],
+  handlers: { [TOOL]: writeDocument, [EDIT_TOOL]: editDocumentTool },
   // How its steps read (src/tool-presentation.js).
-  present: { [TOOL]: { label: "Saving document" } },
-  preflight: { [TOOL]: preflight },
+  present: { [TOOL]: { label: "Saving document" }, [EDIT_TOOL]: { label: "Changing document" } },
+  preflight: { [TOOL]: preflight, [EDIT_TOOL]: preflightEdit },
   requiredGroups: (_state, turn) => (OFFICE_FILE_CUE.test(turn?.userText ?? "") ? ["documents"] : []),
 };

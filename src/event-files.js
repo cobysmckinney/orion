@@ -74,6 +74,7 @@ export function outputStamp(event, tool, result) {
   let path;
   if ((tool.name === "edit_file" && result.action === "file_created") ||
       (tool.name === "write_document" && result.action === "document_created") ||
+      (tool.name === "edit_document" && result.action === "document_edited_copy") ||
       (tool.name === "create_artifact" && result.action === "artifact_created")) path = result.path;
   else if ((tool.name === "copy_path" && result.action === "copied" && result.type === "file") ||
            (tool.name === "move_path" && result.action === "moved")) path = result.destination;

@@ -56,7 +56,7 @@ export const EVERYDAY_WORKFLOWS = {
     documentReads,
     "Match audience and format. Start a report with its conclusion, give each slide one supported point and preserve detail in notes or tables. Check dates, units, totals and source labels. Leave unknowns explicit.",
     "Use create_artifact for HTML, PDF or PowerPoint. Keep HTML self-contained for the offline Files panel. For PDF use print layout and sensible page breaks. For pptx use slides with short titles and one clear visual each. Escape source text before placing it in HTML.",
-    "Use write_document for Word with markdown or Excel with sheets. Preserve identifier strings, numeric types and blank cells. The writer uses values only. Do not replace a workbook whose formulas or formatting must survive with a reconstruction.",
+    "Use write_document for Word with markdown or Excel with sheets. Preserve identifier strings, numeric types and blank cells. The writer uses values only. To fill in a template or change part of an existing Word or Excel file, use edit_document, which keeps its formulas and formatting. Never rebuild such a file.",
     "For revisions read the current file first. Use show_artifact for a slide outline. Use the same path and overwrite: true only when replacement is intended. Check the returned path, warnings and saved contents against the source. State what was created and any preview limits.",
   ],
   "expense-report": [

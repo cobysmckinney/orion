@@ -75,6 +75,20 @@ function includeDigest(decision, previous, last) {
   return previous?.lastDigest ? { lastDigest: previous.lastDigest } : {};
 }
 
+// The task in its new folder, with the notes, results and digest it had. What
+// its checks were compared with stays behind: a file is known by its path from
+// the folder, so an old one could match a different file. History that no
+// longer belonged to the task must not match again in the new folder. The
+// caller saves folder and history together, under the schedule's lock.
+export function withMovedHistory(job, workspace) {
+  const next = { ...job, workspace };
+  if (!job.continuity || workspace === job.workspace) return next;
+  const history = currentHistory(job);
+  if (!history) return { ...next, history_generation: randomUUID() };
+  const { verified, ...kept } = history;
+  return { ...next, continuity: { ...kept, scope: scope(next), revision: randomUUID() } };
+}
+
 export function taskHistory(id) {
   const job = findJob(id);
   if (!keepsTaskHistory(job)) throw new Error("Choose an existing recurring task.");

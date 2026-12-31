@@ -87,7 +87,12 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   file without `overwrite`. Word and Excel files stay write_document's
   (src/features/documents.js): do not add a second writer for them; a
   workbook it saves is offered to the panel (offerArtifact,
-  src/artifacts/store.js). The desktop shows an artifact in the Files
+  src/artifacts/store.js). edit_document there changes part of an existing
+  one (src/documents/edit.js): it splices the affected XML elements, copies
+  every other part's bytes, refuses what it cannot change safely, and
+  compares the result with rules for what each edit means
+  (src/documents/structure.js) before it is saved; a new kind of edit adds
+  its rule. The desktop shows an artifact in the Files
   panel (src/desktop/artifact-view.js): a native view in the offline session
   of src/desktop/artifact-session.js. Keep that session locked down: in
   memory, pages only from the `orion-artifact:` scheme, every other request
@@ -322,6 +327,12 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   in a desktop chat, and save through the writers the user's own buttons use.
   Never add a secret, address, approval rule, account or anything that costs
   more or lets bots act on their own, and never deletion.
+- STIG checklists (src/features/stig-checklists.js, src/stig/, a Lab, #1612)
+  are updated by splicing the original text: never write one from a parsed
+  copy. Decide from the status a rule ends in: Not a Finding (with evidence),
+  Not Applicable (with a reason) and replacing a checklist always ask and are
+  refused unattended. Never put a host, an address or a finding in an error or
+  diagnostics.
 - Self-contained capabilities (shell session, health, remote hosts, the CSV
   batch ledger, ...) are feature modules in src/features/; the contract is in
   src/features/index.js. A feature reaches dispatch, sessions and recovery only

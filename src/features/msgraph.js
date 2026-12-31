@@ -279,6 +279,7 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
       title: "Microsoft 365 (mail, calendar, contacts, tasks, files)",
       summary: "Load for the user's Microsoft 365 account through Microsoft Graph: read and search mail and calendar, draft replies, file and flag " +
         "mail, manage contacts, To Do tasks and OneDrive files, and (with the user's approval each time) send, schedule with others or delete.",
+      about: "Work with your Outlook mail, calendar, contacts, To Do tasks and OneDrive files.",
     },
     definitions,
     readOnly: ["graph_status"],

@@ -496,7 +496,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       }),
       activate: guarded(activate),
       snapshot: guarded(snapshot),
-      openSession: refuse,
+      openSession: refuse, savedSystemFolder: value(() => null),
       submit: guarded(submit),
       cancel: guarded(stop),
       closeAdmin: value(() => false),
@@ -550,6 +550,8 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
           (botId ? data.bots.bots.find(bot => bot.id === botId)?.workspace : data.bots.workspace);
         return { limits: {}, ...(includeFolder && { folder, unavailable: !folder }) };
       }),
+      // The demo's tools are the recorded runs' own.
+      startingTools: value(() => ({ groups: [] })), setStartingTool: refuse,
       chat: guarded(openBotChat), notebookHistory: value(() => []),
       instructionHistory: guarded(id => {
         const bot = data.bots?.bots.find(bot => bot.id === id);
