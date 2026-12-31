@@ -55,6 +55,7 @@ import { createVisitStore, visitUrl, MAX_LISTED_VISITS } from "../browser/visits
 import { writeOutputFile } from "../output-files.js";
 import { notExecuted, outcomeUnknown } from "../tool-results.js";
 import { abortableSleep, waitOrAbort } from "../abortable-sleep.js";
+import { choicesLostNow } from "../browser/clear-on-quit.js";
 import { keepPrivate } from "../browser/folder-access.js";
 
 const HOLDER_SIZE = Object.freeze({ width: 1280, height: 800 });
@@ -120,10 +121,13 @@ const scopeKey = ({ run = null, chat = null } = {}) => (run ? `run:${run}` : typ
 // visits (Gizmo's own list of visited pages: src/browser/visits.js, #848),
 // onHandBackNote({ chat, tab, note }) when the user hands a chat's tab back
 // with a note and no operation of Gizmo's waits there for it: the note is
-// then the user's message in that chat (src/desktop/chats.js handBackNote).
+// then the user's message in that chat (src/desktop/chats.js handBackNote),
+// onClearChoicesLost() once, when this process found that the choices to clear
+// sign-ins at quit could not be read (src/browser/clear-on-quit.js).
 export function createBrowserManager({ profilePath, send = () => {}, screenshots = createScreenshotStore(), onHandoff = () => {}, handoffLimitMs = HANDOFF_LIMIT_MS,
   bookmarks = createBookmarkStore(), chatWorking = () => false, maxChatTabs = MAX_CHAT_TABS, maxLoadedTabs = MAX_LOADED_TABS, restoreTimeoutMs, visits = createVisitStore(),
-  onHandBackNote = () => {}, computerForChat = () => null, onTabsChanged = () => {}, chats } = {}) {
+  onHandBackNote = () => {}, computerForChat = () => null, onTabsChanged = () => {}, chats,
+  onClearChoicesLost = () => {}, tidyAfterMs = 3_000 } = {}) {
   const tabs = new Map();
   const downloads = [];
   let nextFinishOrder = 1;
@@ -156,7 +160,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   let windowless = false;
 
   const profiles = createBrowserProfiles({ root: profilePath, visits, computerForChat, open: openProfile, claim: claimRoot,
-    borrow: (work) => (existsSync(profilePath) ? borrowProfile(profilePath, work) : undefined) });
+    borrow: (work) => (existsSync(profilePath) ? borrowProfile(profilePath, work) : work()) });
   function claimRoot() {
     if (claimed) return;
     try {
@@ -1898,7 +1902,11 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   const pruneTimer = setTimeout(() => { try { screenshots.prune(); } catch { /* the next start tries again */ } }, 5_000);
   pruneTimer.unref?.();
   // Sign-ins a killed run left, where they are to go at quit (#1607).
-  const tidyTimer = setTimeout(() => { if (!disposed) profiles.tidy().catch(() => { /* cleared before the browser opens */ }); }, 3_000);
+  const tidyTimer = setTimeout(() => {
+    if (disposed) return;
+    profiles.tidy().catch(() => { /* cleared before the browser opens */ });
+    if (choicesLostNow()) onClearChoicesLost();
+  }, tidyAfterMs);
   tidyTimer.unref?.();
   const disposeScreenshots = () => screenshots.dispose();
   process.once("exit", disposeScreenshots);

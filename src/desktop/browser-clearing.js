@@ -25,7 +25,7 @@
 // sign-ins and certificate choices are only in Chromium's memory and end with
 // the process in any case. Bookmarks, downloads and Gizmo's list of visited
 // pages stay.
-import { clearsOnQuit, profileFolder, profileHoldsData, profileKeys, profilesToClear, removeSetAside, setClearsOnQuit, setProfileAside } from "../browser/clear-on-quit.js";
+import { choiceWasLost, clearsOnQuit, profileFolder, profileHoldsData, profileKeys, profilesToClear, removeSetAside, setClearsOnQuit, setProfileAside } from "../browser/clear-on-quit.js";
 import { setTimeout as wait } from "node:timers/promises";
 import { recordDiagnostic } from "../diagnostics.js";
 import { PageRefusal } from "./browser-driver.js";
@@ -88,7 +88,7 @@ export function createProfileClearing({ root, claim, borrow }) {
 
   async function tidy() {
     let keys = [];
-    try { keys = profilesToClear(root); } catch (error) { record("start", "failed", error); }
+    try { keys = profilesToClear(); } catch (error) { record("start", "failed", error); }
     for (const key of keys) tidyOne(key);
     for (const key of profileKeys(root)) await removeSoon(key);
   }
@@ -118,6 +118,7 @@ export function createProfileClearing({ root, claim, borrow }) {
 
   // on: the choice. pending: data that should be gone is still on the disk,
   // although this tried: another process has the browser, or it failed.
+  // lost: it is on because the saved choices could not be read.
   async function view(key) {
     const on = clearsOnQuit(key);
     if (on && !stateOf(key)) {
@@ -126,7 +127,7 @@ export function createProfileClearing({ root, claim, borrow }) {
     }
     let pending;
     try { pending = profileHoldsData(root, key, { opened: !on || Boolean(stateOf(key)) }); } catch { pending = on; }
-    return { on, pending };
+    return { on, pending, lost: on && choiceWasLost(key) };
   }
 
   async function clearSession(session, limit) {
@@ -146,10 +147,12 @@ export function createProfileClearing({ root, claim, borrow }) {
     await session.cookies.flushStore();
   }
 
+  // False: another process has the profile, and clears it when it quits.
   async function clearAtQuit(key, sessions, limit) {
-    if (sessions.has(key)) { await clearSession(sessions.get(key), limit); return; }
-    clearUnopened(key);
+    if (sessions.has(key)) { await clearSession(sessions.get(key), limit); return true; }
+    if (!clearUnopened(key)) return false;
     await removeSetAside(root, key);
+    return true;
   }
 
   // sessions: the profiles this process opened, by key. stopPages(session)
@@ -158,7 +161,7 @@ export function createProfileClearing({ root, claim, borrow }) {
   // rejects and never outlasts limitMs.
   function atQuit(sessions, { stopPages = () => {}, pagesClosed = () => null, limitMs = CLEAR_LIMIT_MS } = {}) {
     let keys;
-    try { keys = profilesToClear(root); } catch (error) { record("quit", "failed", error); return null; }
+    try { keys = profilesToClear(); } catch (error) { record("quit", "failed", error); return null; }
     if (!keys.length) return null;
     for (const key of keys) if (sessions.has(key)) stopPages(sessions.get(key));
     return clearAll(keys, sessions, pagesClosed(), limitMs);
@@ -172,7 +175,8 @@ export function createProfileClearing({ root, claim, borrow }) {
     const results = await Promise.race([work, tooLate]);
     clearTimeout(timer);
     const failed = results?.find((result) => result.status === "rejected");
-    record("quit", !results ? "late" : failed ? "failed" : "cleared", failed?.reason);
+    const inUse = results?.some((result) => result.value === false);
+    record("quit", !results ? "late" : failed ? "failed" : inUse ? "in_use" : "cleared", failed?.reason);
   }
 
   return { beforeOpen, tidy, set, view, atQuit };

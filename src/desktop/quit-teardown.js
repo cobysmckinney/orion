@@ -38,6 +38,14 @@ export function createQuitTeardown({ app, decided, lastly = () => null, onError 
   return teardown => { callbacks.push(teardown); };
 }
 
+// Whether the system is signing out or shutting down. That can be cancelled
+// without a word to anyone, so it counts for a while only.
+const SESSION_ENDS_MS = 2 * 60_000;
+export function createSessionEnd({ now = () => performance.now() } = {}) {
+  let since = -Infinity;
+  return { begin: () => { since = now(); }, ending: () => now() - since < SESSION_ENDS_MS };
+}
+
 // Whether a quit was asked for from outside the window (the macOS Dock's
 // Quit, logging out): closing the window then quits instead of keeping
 // Gizmo in the tray (src/desktop/tray-host.js). reset(): the close it

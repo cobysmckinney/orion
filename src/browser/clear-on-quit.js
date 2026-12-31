@@ -9,8 +9,8 @@ import { lstatSync, mkdirSync, readdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { checkProfileKey } from "../bot-computer.js";
-import { CONFIG_DIR } from "../constants.js";
-import { defineStore } from "../core/store.js";
+import { BROWSER_PROFILE_DIR, CONFIG_DIR } from "../constants.js";
+import { defineStore, storeIncidents } from "../core/store.js";
 import { removeTree } from "../core/remove-tree.js";
 import { isRecord } from "../is-record.js";
 import { retryWhileBusy } from "../store-file.js";
@@ -27,20 +27,24 @@ function parseChoices(text) {
   return data;
 }
 // Damaged, with no copy left: which profiles were to be cleared is not known
-// any more. The setting is then on for every one (choicesLost) until the user
-// turns it off there (kept), never silently off.
-const store = defineStore({ name: "browser-clear-on-quit", path: CLEAR_ON_QUIT_PATH, parse: parseChoices,
-  onDamage: () => ({ version: 1, profiles: [], choicesLost: true, kept: [] }) });
+// any more. The setting is then on for every profile there is, never silently
+// off. `lost` names those until the user chooses for them; one made later
+// starts with the setting off, as always.
+const NAME = "browser-clear-on-quit";
+const everyProfile = () => profileKeys(BROWSER_PROFILE_DIR).map(idOf);
+const store = defineStore({ name: NAME, path: CLEAR_ON_QUIT_PATH, parse: parseChoices,
+  onDamage: () => ({ version: 1, profiles: everyProfile(), lost: everyProfile() }) });
 const listed = (list) => (Array.isArray(list) ? list : []);
-const isOn = (saved, id) => listed(saved.profiles).includes(id) || (saved.choicesLost === true && !listed(saved.kept).includes(id));
 
-export const clearsOnQuit = (key) => isOn(store.read(), idOf(key));
+export const clearsOnQuit = (key) => listed(store.read().profiles).includes(idOf(key));
+// Whether the setting is on only because the user's choice was lost.
+export const choiceWasLost = (key) => listed(store.read().lost).includes(idOf(key));
+// Whether that happened in this process, for a notice.
+export const choicesLostNow = () => storeIncidents().some(({ store: name, outcome }) => name === NAME && outcome === "set_aside");
 
 // The keys of the profiles to clear; an entry this release cannot use is left alone.
-export function profilesToClear(root) {
-  const saved = store.read();
-  if (saved.choicesLost === true) return profileKeys(root).filter((key) => isOn(saved, idOf(key)));
-  return listed(saved.profiles).flatMap((id) => {
+export function profilesToClear() {
+  return listed(store.read().profiles).flatMap((id) => {
     if (id === SHARED) return [null];
     try { return [checkProfileKey(id)]; } catch { return []; }
   });
@@ -50,7 +54,7 @@ export async function setClearsOnQuit(key, on) {
   const id = idOf(key);
   const change = (list, add) => [...listed(list).filter((item) => item !== id), ...(add ? [id] : [])];
   await store.updateAsync((saved) => ({ ...saved, version: 1, profiles: change(saved.profiles, on),
-    ...(saved.choicesLost === true && { kept: change(saved.kept, !on) }) }));
+    ...(saved.lost !== undefined && { lost: change(saved.lost, false) }) }));
 }
 
 // --- A profile's files --------------------------------------------------------

@@ -117,7 +117,7 @@ export function createBrowserProfiles({ root, visits, computerForChat, open, cla
         await profile.visits.clear();
       } finally { profile.clearing = false; }
     },
-    // Whether the profile clears its sign-ins at quit: { ownBrowser, on, pending }.
+    // Whether the profile clears its sign-ins at quit: { ownBrowser, on, pending, lost }.
     async clearOnQuit(scope) {
       const key = keyOf(scope);
       return { ownBrowser: key !== null, ...await clearing.view(key) };

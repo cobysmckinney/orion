@@ -595,7 +595,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     // Gizmo's browser is part of the desktop app: the demo's panel stays empty.
     browser: { state: value(() => ({ tabs: [], activeTabId: null, downloads: [] })), bookmarks: value(() => []), setBounds: value(() => true),
       history: value(() => []), timeline: value(() => []), clearHistory: value(() => true),
-      clearOnQuit: value(() => ({ ownBrowser: false, on: false, pending: false })) },
+      clearOnQuit: value(() => ({ ownBrowser: false, on: false, pending: false, lost: false })) },
     browserFolderAccess: value(() => ({ access: 'none' })),
     // Artifacts are shown in a page of the desktop app: the demo has none.
     artifacts: { setBounds: value(() => true), clear: value(() => true) },

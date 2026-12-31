@@ -110,7 +110,7 @@ import { APP_USER_MODEL_ID, ICON_ICO, ICON_PNG, STABLE_PNG_NAME, stableIconPath,
 import { readEnv } from '../env-names.js';
 import { isElectronExecutable } from '../launcher-executable.js';
 import { notifyExecute } from '../notify.js';
-import { createQuitTeardown, trackQuitRequests } from './quit-teardown.js';
+import { createQuitTeardown, createSessionEnd, trackQuitRequests } from './quit-teardown.js';
 import { HOST_CHECK_MS, closeOutcome, createHostCheck, createTrayIcon, firstCloseToTray, hasScheduledWork, hasTray, quitPromptOptions,
   createResidentClaim, startsHidden, startsResident, trayExplanation, trayMenuTemplate, trayPlace } from './tray-host.js';
 import { holdDaemon } from '../scheduler-daemon.js';
@@ -176,9 +176,9 @@ const closeLaunchRecord = () => { try { closeLaunch('desktop', LAUNCHED_RELEASE)
 // Website sign-ins set to go at quit are cleared before the process ends,
 // however the quit was asked for (#1607). Not while the system signs out or
 // shuts down: holding that back would cancel it, and the next start clears.
-let sessionEnding = false;
+const sessionEnd = createSessionEnd();
 const onQuit = createQuitTeardown({ app, decided: () => !window || window.isDestroyed() || closing || stopEverything,
-  lastly: () => (sessionEnding ? null : browser?.quit()),
+  lastly: () => (sessionEnd.ending() ? null : browser?.quit()),
   onError: error => recordDiagnostic('desktop_teardown_failed', { error }) });
 const specialties = createSpecialtyQueue({ changed: () => sendEvent({ type: 'schedule-changed' }) });
 onQuit(specialties.close);
@@ -1013,7 +1013,9 @@ function installBrowserHandlers() {
     chatWorking: chatId => chats.busy(chatId),
     // A tab handed back with a note nothing waited for (#848): the note is
     // the user's message in the tab's own chat. Never logged.
-    onHandBackNote: ({ chat, note }) => chats.handBackNote(chat, note) });
+    onHandBackNote: ({ chat, note }) => chats.handBackNote(chat, note),
+    onClearChoicesLost: () => globalActivity('Gizmo could not read which browsers clear their website sign-ins when it quits, so that is now on for all of them. '
+      + 'Choose the bot’s name at the top of Browser to turn it off.', 'warning') });
   browser.attachWindow(window);
   browser.showChat(chats.list().activeChatId);
   setBrowserHost({ run: browser.run, describe: browser.describe, pageSite: browser.pageSite, endRun: browser.endRun });
@@ -1583,9 +1585,9 @@ app.whenReady().then(async () => {
   // not an unexpected close, so the launch record says closed now.
   // Website sign-ins set to go at quit are cleared as far as Windows gives
   // time, and before the browser is next used in any case (#1607).
-  window.on('session-end', () => { stopEverything = sessionEnding = true; closeLaunchRecord(); browser?.quit(); });
+  window.on('session-end', () => { stopEverything = true; sessionEnd.begin(); closeLaunchRecord(); browser?.quit(); });
   // The same on Linux and macOS, where the system announces a shutdown.
-  powerMonitor.on('shutdown', () => { sessionEnding = true; closeLaunchRecord(); });
+  powerMonitor.on('shutdown', () => { sessionEnd.begin(); closeLaunchRecord(); });
   // The page starts loading now (#537). Everything it can ask for is
   // registered below in this same tick, before any request of it arrives;
   // the load is awaited at the end.

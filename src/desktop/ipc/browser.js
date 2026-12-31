@@ -176,8 +176,8 @@ export default [
   // Whether the profile in view clears its website sign-ins when Gizmo quits (#1607).
   browser('clearOnQuit', 'browser:clear-on-quit', {
     params: [inView],
-    returns: '`{ ownBrowser, on, pending }`',
-    notes: '`on`: the setting, one per profile and off by default. `pending`: data that should be cleared is still on the disk; it goes before that browser next opens. Asking first deletes what a run that was killed left, unless another Gizmo process has the browser.',
+    returns: '`{ ownBrowser, on, pending, lost }`',
+    notes: '`on`: the setting, one per profile and off by default. `pending`: data that should be cleared is still on the disk; it goes before that browser next opens. Asking first deletes what a run that was killed left, unless another Gizmo process has the browser. `lost`: it is on because the saved choices could not be read, and the user has not chosen since.',
   }),
   browser('setClearOnQuit', 'browser:set-clear-on-quit', {
     params: [arg('on', v.boolean()), inView, arg('ownBrowser', v.boolean())],

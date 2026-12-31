@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { createQuitTeardown } from "../src/desktop/quit-teardown.js";
+import { createQuitTeardown, createSessionEnd } from "../src/desktop/quit-teardown.js";
 import { crashLoop } from "../src/desktop/renderer-errors.js";
 import { createDesktopUI } from "../src/desktop/ui.js";
 import { combineFollowUps, validateTaskCorrection } from "../src/desktop/task-update.js";
@@ -83,6 +83,19 @@ test("a quit waits once for the work that must be done first, whoever asks and h
   const idle = Object.assign(new EventEmitter(), { quit: () => assert.fail("asked to quit again") });
   createQuitTeardown({ app: idle, decided: () => true, lastly: () => null });
   idle.emit("before-quit", { preventDefault: () => assert.fail("held") });
+});
+
+test("a sign-out that was cancelled is forgotten after two minutes (#1607)", () => {
+  let at = 5;
+  const session = createSessionEnd({ now: () => at });
+  assert.equal(session.ending(), false);
+  session.begin();
+  at += 119_000;
+  assert.equal(session.ending(), true);
+  at += 2_000;
+  assert.equal(session.ending(), false, "a later quit waits for the clearing again");
+  session.begin();
+  assert.equal(session.ending(), true);
 });
 
 test("main.js registers no before-quit teardown outside the guard (#499)", () => {
@@ -370,9 +383,9 @@ test("every way the desktop ends clears the sign-ins set to go at quit, before i
   const clearing = "browser?.quit()).then(exit)";
   const quit = mainSource.slice(mainSource.indexOf("const quitGracefully = ")), forced = mainSource.slice(mainSource.lastIndexOf("stopEverything = true;\n    const exit = () => exitApp(0);"));
   for (const source of [quit, forced]) assert.ok(source.indexOf(clearing) > 0 && source.indexOf(clearing) < 600, "a quit while chats finish in the background, and a forced one");
-  assert.match(mainSource, /window\.on\('session-end', \(\) => \{[^}]*sessionEnding = true;[^}]*browser\?\.quit\(\);/);
+  assert.match(mainSource, /window\.on\('session-end', \(\) => \{[^}]*sessionEnd\.begin\(\);[^}]*browser\?\.quit\(\);/);
   // Any other quit, whoever asks for it, but never against a sign-out.
-  assert.match(mainSource, /lastly: \(\) => \(sessionEnding \? null : browser\?\.quit\(\)\)/);
+  assert.match(mainSource, /lastly: \(\) => \(sessionEnd\.ending\(\) \? null : browser\?\.quit\(\)\)/);
   const drained = continueSource.slice(continueSource.indexOf("Promise.all([drained.promise, scheduler.idle({ timeoutMs: null }), trayClosed])"));
   const order = ["await browser.quit();", "startNewWindow();"].map(step => drained.indexOf(step));
   assert.ok(order[0] > 0 && order[1] > order[0], `when the background work is done: ${order}`);

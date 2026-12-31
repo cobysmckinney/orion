@@ -18,6 +18,7 @@ const { skip } = standIn;
 const { CLEAR_ON_QUIT_PATH, clearsOnQuit, profileFolder, profilesToClear, setClearsOnQuit } = await import("../src/browser/clear-on-quit.js");
 const { CLEAR_LIMIT_MS } = skip ? {} : await import("../src/desktop/browser-clearing.js");
 const { createBrowserProfiles } = skip ? {} : await import("../src/desktop/browser-profiles.js");
+const { BROWSER_PROFILE_DIR } = await import("../src/constants.js");
 const { borrowProfile, claimProfile, holdProfile, profileOwnerPath } = await import("../src/browser/profile-owner.js");
 const { createVisitStore } = await import("../src/browser/visits.js");
 const { diagnosticEvents } = await import("../src/diagnostics.js");
@@ -74,8 +75,8 @@ const another = root => claimProfile(root, { pid: process.ppid, startedAt: Date.
 test("the setting is off at first: nothing is cleared before the browser opens, by tidying up or at quit", { skip }, async () => {
   const root = leftBehind();
   const { profiles, opened, calls } = profilesOf(root);
-  assert.deepEqual(await profiles.clearOnQuit("chat:main"), { ownBrowser: false, on: false, pending: false });
-  assert.deepEqual(await profiles.clearOnQuit(`chat:${BOT}`), { ownBrowser: true, on: false, pending: false });
+  assert.deepEqual(await profiles.clearOnQuit("chat:main"), { ownBrowser: false, on: false, pending: false, lost: false });
+  assert.deepEqual(await profiles.clearOnQuit(`chat:${BOT}`), { ownBrowser: true, on: false, pending: false, lost: false });
   assert.equal(existsSync(profileOwnerPath(root)), false, "looking claims nothing");
   await profiles.tidy();
   profiles.session("chat:main");
@@ -146,6 +147,7 @@ test("tidying up clears what a killed run left, unless another Gizmo process has
   const waiting = profilesOf(busy);
   await waiting.profiles.tidy();
   await waiting.profiles.clearAtQuit();
+  assert.equal(events().at(-1).outcome, "in_use", "not said to be cleared");
   assert.throws(() => waiting.profiles.session("chat:main"), /held by another/);
   assert.ok(holds(busy) && holds(profileFolder(busy, BOT)), "that process still needs its sign-ins");
   assert.equal((await waiting.profiles.clearOnQuit("chat:main")).pending, true);
@@ -235,35 +237,54 @@ test("the panel deletes what is left before it says that something is", { skip }
   mkdirSync(root, { recursive: true });
   writeFileSync(join(root, "Preferences"), "{}");
   await setClearsOnQuit(null, true);
-  assert.deepEqual(await profilesOf(root).profiles.clearOnQuit("chat:main"), { ownBrowser: false, on: true, pending: false });
+  assert.deepEqual(await profilesOf(root).profiles.clearOnQuit("chat:main"), { ownBrowser: false, on: true, pending: false, lost: false });
   assert.deepEqual(stored(root), []);
 });
 
-test("when the saved choices are damaged beyond repair, every profile is cleared until the user says otherwise", { skip }, async () => {
-  const root = leftBehind();
+test("when the saved choices are damaged beyond repair, every profile there is is cleared, and the user is told until they choose", { skip }, async t => {
+  const notices = [];
+  const start = () => {
+    const browser = standIn.createBrowserManager({ profilePath: join(fixture, "notices"), tidyAfterMs: 1, onClearChoicesLost: () => notices.push("lost") });
+    t.after(() => browser.dispose());
+    return wait(40);
+  };
+  await start();
+  assert.deepEqual(notices, []);
+
+  const root = BROWSER_PROFILE_DIR;
+  t.after(() => removeTree(root));
+  for (const key of [null, BOT]) signedIn(profileFolder(root, key));
+  // On once and off again: the file is there although nothing is to be cleared.
   await setClearsOnQuit(BOT, true);
+  await setClearsOnQuit(BOT, false);
   for (const path of [CLEAR_ON_QUIT_PATH, `${CLEAR_ON_QUIT_PATH}.bak`]) writeFileSync(path, "{damaged");
-  assert.deepEqual([clearsOnQuit(null), clearsOnQuit(BOT)], [true, true]);
-  assert.deepEqual(profilesToClear(root).length, 3, "also in the next process, which finds the repaired file");
+  assert.deepEqual(profilesToClear(), [null, BOT]);
+  await start();
+  assert.deepEqual(notices, ["lost"], "said once");
+
   const { profiles, opened } = profilesOf(root);
+  assert.deepEqual(await profiles.clearOnQuit(`chat:${BOT}`), { ownBrowser: true, on: true, pending: false, lost: true });
   profiles.session(`chat:${BOT}`);
   assert.deepEqual(opened[0].stored, []);
-  await setClearsOnQuit(null, false);
-  assert.deepEqual([clearsOnQuit(null), clearsOnQuit(OTHER)], [false, true]);
-  assert.ok(!profilesToClear(root).includes(null));
-  await setClearsOnQuit(null, true);
-  assert.equal(clearsOnQuit(null), true);
+  assert.deepEqual(await profiles.clearOnQuit(`chat:${OTHER}`), { ownBrowser: true, on: false, pending: false, lost: false }, "a profile made later");
+
+  await profiles.setClearOnQuit(`chat:${BOT}`, false, true);
+  await profiles.setClearOnQuit(`chat:${BOT}`, true, true);
+  assert.equal((await profiles.clearOnQuit(`chat:${BOT}`)).lost, false, "now it is the user's choice");
+  assert.equal((await profiles.clearOnQuit("chat:main")).lost, true, "still not chosen here");
+  await profiles.setClearOnQuit("chat:main", false, false);
+  assert.deepEqual(await profiles.clearOnQuit("chat:main"), { ownBrowser: false, on: false, pending: false, lost: false });
 });
 
 test("turning it on keeps the sign-ins until Gizmo quits", { skip }, async () => {
   const root = leftBehind();
   const { profiles, opened } = profilesOf(root);
   await profiles.setClearOnQuit("chat:main", true, false);
-  assert.deepEqual(await profiles.clearOnQuit("chat:main"), { ownBrowser: false, on: true, pending: false });
+  assert.deepEqual(await profiles.clearOnQuit("chat:main"), { ownBrowser: false, on: true, pending: false, lost: false });
   await profiles.tidy();
   profiles.session("chat:main");
   assert.equal(opened[0].stored.length, 3);
-  assert.deepEqual(profilesToClear(fixture), [null]);
+  assert.deepEqual(profilesToClear(), [null]);
   // Changed their mind: nothing was lost.
   await profiles.setClearOnQuit("chat:main", false, false);
   await profiles.clearAtQuit();
@@ -300,7 +321,7 @@ test("the choice belongs to the profile the user was looking at", { skip }, asyn
   const { profiles } = profilesOf(leftBehind());
   await assert.rejects(profiles.setClearOnQuit(`chat:${BOT}`, true, false), /profile has changed/);
   await assert.rejects(profiles.setClearOnQuit("chat:main", true, true), /profile has changed/);
-  assert.deepEqual(profilesToClear(fixture), []);
+  assert.deepEqual(profilesToClear(), []);
   await profiles.setClearOnQuit(`chat:${BOT}`, true, true);
   assert.deepEqual([clearsOnQuit(BOT), clearsOnQuit(OTHER), clearsOnQuit(null)], [true, false, false]);
 });
@@ -332,7 +353,7 @@ test("a link is never followed: nothing behind it is cleared", { skip }, async (
 test("the saved choices keep what a newer release adds", async () => {
   mkdirSync(join(CLEAR_ON_QUIT_PATH, ".."), { recursive: true });
   writeFileSync(CLEAR_ON_QUIT_PATH, JSON.stringify({ version: 2, profiles: ["shared", "../../elsewhere", 7], later: { kept: true } }));
-  assert.deepEqual(profilesToClear(fixture), [null], "an entry that names no profile is not a folder to clear");
+  assert.deepEqual(profilesToClear(), [null], "an entry that names no profile is not a folder to clear");
   await setClearsOnQuit(BOT, true);
   await setClearsOnQuit(null, false);
   const saved = JSON.parse(readFileSync(CLEAR_ON_QUIT_PATH, "utf8"));
@@ -355,6 +376,11 @@ test("the browser's own quit closes its pages, clears once, and does so after it
   assert.equal(browser.quit(), null, "nothing is left to wait for");
   assert.throws(() => browser.user.open("https://portal.example/"), /./, "no page loads after it");
 
+  // Set, but the browser was never used: nothing is there, and nobody has it.
+  await standIn.createBrowserManager({ profilePath: join(fixture, "never-used") }).quit();
+  assert.equal(events().at(-1).outcome, "cleared");
+  assert.equal(existsSync(join(fixture, "never-used")), false);
+
   const off = standIn.createBrowserManager({ profilePath: join(fixture, "manager-off") });
   await setClearsOnQuit(null, false);
   off.user.open("");
@@ -374,5 +400,7 @@ test("the setting says whom it affects, what stays and what it does not protect 
   assert.match(off, /How sign-ins are stored/);
   assert.doesNotMatch(off, /After a crash|still on this computer/);
   assert.match(page({ ownBrowser: false }), /Signs Gizmo and every bot that shares this profile out/);
+  assert.doesNotMatch(off, /could not read this setting/);
+  assert.match(page({ view: { on: true, pending: false, lost: true } }), /could not read this setting, so it is on for every profile until you turn it off there/);
   assert.match(page({ view: { on: true, pending: true } }), /Tasks that need a sign-in stop until you sign in.*Some earlier sign-in data is still on this computer/s);
 });
