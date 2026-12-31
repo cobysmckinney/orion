@@ -168,6 +168,10 @@ export async function checkSignIn({ app, window, webContents, osFocus, session, 
     }
     throw new Error(`Not loaded: ${url}`);
   };
+  // As a scheduled run opens a page: in a tab of its own, with nobody there.
+  const openInRun = async (run, url) => {
+    try { return await browserHost().run('open', { url }, { run, unattended: true }); } finally { browserHost().endRun(run); }
+  };
   const site1 = host => `${host}:${server.port}`;
 
   try {
@@ -214,6 +218,17 @@ export async function checkSignIn({ app, window, webContents, osFocus, session, 
     const after = [told, JSON.stringify(await host.run('snapshot', { tab }, chat)), JSON.stringify(await host.run('tabs', {}, chat)), JSON.stringify(await browserState()),
       JSON.stringify(diagnosticEvents()), await js('document.documentElement.outerHTML')];
     for (const place of after) assert.doesNotMatch(place, PRIVATE, 'the name and password went only to the site');
+    // A scheduled run that stopped at the prompt goes on after the user signed
+    // in: in a tab of its own, the site takes it without asking (#1609).
+    await site.clearAuthCache();
+    const stopped = await openInRun('run-1606-a', at('basic.sign-in.test'));
+    assert.deepEqual([stopped.sign_in_request?.site, stopped.sign_in_request?.origin], [site1('basic.sign-in.test'), new URL(at('basic.sign-in.test')).origin]);
+    await call('navigate', tab, stopped.sign_in_request.origin);
+    await until(`!!${prompt}`);
+    await answer(NAME, PASSWORD);
+    await titled('Basic in');
+    const continued = await openInRun('run-1606-b', at('basic.sign-in.test'));
+    assert.deepEqual([continued.sign_in_request, continued.title], [undefined, 'Basic in'], 'the run is signed in');
     // Clearing browsing data signs out here too.
     await call('clearData');
     await call('reload', tab);
@@ -523,11 +538,14 @@ export async function checkSignIn({ app, window, webContents, osFocus, session, 
     } finally { await js('delete document.hasFocus; 1'); }
 
     await site.setProxy({ mode: 'fixed_servers', proxyRules: `http://127.0.0.1:${server.port}` });
+    assert.equal((await openInRun('run-1606-c', 'http://behind.sign-in.test/')).sign_in_request?.proxy, `127.0.0.1:${server.port}`);
     assert.deepEqual(await visit('http://behind.sign-in.test/'), { prompt: `127.0.0.1:${server.port}` });
     assert.match(await text('.browser-sign-in-asks'), /^The proxy 127\.0\.0\.1:\d+ asks/);
     await answer(NAME, PASSWORD);
     await titled('Through the proxy');
     assert.deepEqual(seen, [{ host: 'proxy', kind: 'Basic' }]);
+    const through = await openInRun('run-1606-d', 'http://behind.sign-in.test/');
+    assert.deepEqual([through.sign_in_request, through.title], [undefined, 'Through the proxy'], 'a run goes through it too');
   } finally {
     await site.setProxy({ mode: 'direct' }).catch(() => {});
     server.close();

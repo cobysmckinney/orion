@@ -22,6 +22,7 @@ import { createPstackImporter, pstackCatalog } from './pstack.js';
 import { createTrackerLibrary } from './trackers.js';
 import * as bots from './bots-data.js';
 import { hasTaskThread, ownerOf } from '../bot-tasks.js';
+import { createRunNotices } from './run-notice.js';
 import { runNotificationEvent } from './run-summaries.js';
 import * as subagents from './subagents-data.js';
 import { createSignInStart } from './autostart.js';
@@ -30,6 +31,7 @@ import { stagedView } from './chats/draft-files.js';
 import { listSessions, groupSessionsByConversation } from '../sessions.js';
 import { createSpecialtyQueue } from './bot-specialties.js';
 import { installAutomationHandlers } from './automation-handlers.js';
+import { waitingEvent } from './waiting-runs.js';
 import { reviewMissedItems } from './missed-items.js';
 import { installReplyHandlers } from './replies.js';
 import { installHistoryHandlers } from './history.js';
@@ -226,22 +228,10 @@ async function withBackground(view) {
 // (the 'open-run' event). Where the system cannot show it, the run's own
 // kind of notification is shown instead, without the click: also on Windows
 // while no Start Menu shortcut carries Gizmo's ID (nativeNotifications).
-const shownNotices = new Set();
+const runNotices = createRunNotices({ Notification, fallback: sendRunNotification, onClick: event => { if (bringWindowForward()) sendEvent(event); } });
 async function notifyRun({ title, message, job, result }) {
   if (!nativeNotifications || !Notification.isSupported()) return sendRunNotification({ title, message });
-  const event = runNotificationEvent(job, result);
-  const notice = new Notification({ title, body: message });
-  shownNotices.add(notice);
-  const forget = () => shownNotices.delete(notice);
-  notice.on('click', () => {
-    forget();
-    if (!bringWindowForward()) return;
-    sendEvent(event);
-  });
-  notice.on('close', forget);
-  notice.on('failed', () => { forget(); sendRunNotification({ title, message }).catch(() => {}); });
-  notice.show();
-  return { ok: true };
+  return runNotices.show({ title, message }, result?.waiting ? waitingEvent(job, result.waiting) : runNotificationEvent(job, result));
 }
 
 // Gizmo's own name and Electron profile (./profile.js, #763), before the
@@ -1138,7 +1128,8 @@ function installDataHandlers(scheduler) {
     });
     return canceled ? null : filePaths[0];
   }
-  installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, chooseEventFolder, reviewMissed, withBackground });
+  installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, chooseEventFolder, reviewMissed, withBackground,
+    runWaiting: () => { scheduler.tick().catch(error => recordDiagnostic('scheduled_run_wait_failed', { phase: 'desktop', error })); } });
   handle('skills', data.forBot(data.skillsView));
   handle('optional-skills', data.forBot(data.optionalSkills));
   handle('optional-skill-set', data.forBot(data.changeOptionalSkill));

@@ -40,6 +40,7 @@ export const PROCESS_LANE = Object.freeze([
   "steering-kill-recovery.test.js",
   "uninstall.test.js",
   "update-elevate.test.js",
+  "waiting-runs-process.test.js",
   "windows-events-tool.test.js",
   "windows-system.test.js",
 ]);

@@ -144,6 +144,12 @@ function useUncleanExitNotice(onDetails) {
   return { notice, dismiss, details };
 }
 
+// The site a scheduled run waits for. A tab already on it is shown again.
+function showSite(origin, view, chatId) {
+  const tab = view.tabs.find(({ url }) => URL.canParse(url) && new URL(url).origin === origin);
+  return tab ? api.browser.activate(tab.id) : api.browser.open(origin, chatId);
+}
+
 // Undo brings completed work back into the conversation.
 function DoneNotice({ notice, onUndo, onDismiss }) {
   if (!notice) return null;
@@ -189,7 +195,7 @@ export function App() {
   const review = useLoader(() => api.review.list(), reviewKey);
   const reports = useMemo(() => ({ profiles: directory.profiles, onSchedule: changeSchedule, lastSkips: review.data?.lastSkips }),
     [directory.profiles, changeSchedule, review.data?.lastSkips]);
-  const reviewCount = useMemo(() => reviewRunCount(review.data?.items), [review.data]);
+  const reviewCount = useMemo(() => reviewRunCount(review.data?.items) + (review.data?.waiting?.length ?? 0), [review.data]);
   const requests = usePageRequests({ page, report, openPage: layout.openPage, closeSidebarIfNarrow: layout.closeSidebarIfNarrow,
     storeRef, scheduleVersion: store.scheduleVersion });
   const { navigate } = requests;
@@ -220,6 +226,22 @@ export function App() {
     layout.followBrowser(true);
     if (row.tab) setTabRequest(row);
   });
+  // The site a scheduled run waits for, in the browser of the bot that ran it.
+  const openSite = useStableCallback(async ({ owner, origin }) => {
+    const chatId = await handlers.openBot(owner);
+    if (!chatId) return;
+    layout.followBrowser(true);
+    setTabRequest({ chatId, origin });
+  });
+  const openWaitingRun = useStableCallback(async ({ jobId, ticket }) => {
+    const { waiting: runs = [] } = await api.review.list();
+    const row = runs.find(item => item.id === jobId && item.ticket === ticket);
+    if (row) await openSite(row);
+    else requests.navigate('review');
+  });
+  useEffect(() => api.chats.onEvent(event => {
+    if (event?.type === 'open-waiting') openWaitingRun(event).catch(report);
+  }), []);
   const dialog = dialogPage(page, requests.botFocus);
   const showChat = page === 'chat' || dialog;
   const atHome = Boolean(showChat && summary && !summary.botId && chat?.hydrated && chatActivity(chat, summary).empty);
@@ -227,10 +249,11 @@ export function App() {
     [atHome, list, directory.profiles, selectedId, waiting, handlers.savedDraft]);
   useEffect(() => {
     if (!tabRequest) return;
-    const { chatId, tab } = tabRequest;
+    const { chatId, tab, origin } = tabRequest;
     if (page !== 'chat' || selectedId !== chatId) { setTabRequest(null); return; }
     if (browser.view.chatId !== chatId) return;
     setTabRequest(null);
+    if (origin) { showSite(origin, browser.view, chatId).catch(report); return; }
     if (waiting.some(row => row.key === tabRequest.key) && browser.view.activeTabId !== tab) {
       api.browser.activate(tab).catch(report);
     }
@@ -477,7 +500,7 @@ export function App() {
                 : <p className="page-note">Starting Gizmo…</p>}
             </main>)}
           <ErrorBoundary area="page" resetKey={page}>
-          <SectionPage notices={dialog && notices} review={{ ...review, waiting, openWaiting }} chatId={selectedId} page={page} onBack={layout.back} refresh={refresh} onLibraryChanged={reloadOverview}
+          <SectionPage notices={dialog && notices} review={{ ...review, waiting, openWaiting, openSite }} chatId={selectedId} page={page} onBack={layout.back} refresh={refresh} onLibraryChanged={reloadOverview}
             requests={requests} handlers={handlers} onError={report} directory={directory} timetable={timetable} list={list}
             providers={providers} onProvidersChanged={setProviders} update={update} onStartTour={startTour}
             unknownWindows={windowsUnknown} />

@@ -11,6 +11,7 @@ const LABELS = Object.freeze({
   sign_in_needed: "Sign-in needed", sign_in_expired: "Sign-in expired", access_denied: "Access denied",
   not_found: "Not found", timed_out: "Timed out", network: "Network unavailable",
   blocked: "Blocked by approval or policy", page_changed: "Page changed",
+  needs_user: "Needs you",
 });
 export const OTHER_CAUSE = "other";
 export const GENERAL_CAUSE_TEXT = "A step failed or returned incomplete information.";
@@ -23,20 +24,27 @@ const TOOLS = Object.freeze({
   search_files: "Text search", extract_document: "Document", read_document_excerpt: "Document",
   web_search: "Web search", web_fetch: "Web page", app_read: "Connected app", delegate_task: "Subagent",
 });
-// Host names and IP addresses only: no port, sign-in, path or query.
-const HOST = /^(?:[a-z0-9_.-]{1,253}|\[[0-9a-f:.]{2,45}\])$/;
+// Host names and IP addresses only, with odd characters escaped and the port
+// of a sign-in prompt (src/browser/http-sign-in.js): no sign-in, path or query.
+export const HOST = /^(?=.{1,262}$)(?:(?:[a-z0-9_.-]|%[0-9A-F]{2})+|\[[0-9a-f:.]{2,45}\])(?::\d{1,5})?$/;
 
 export const isKnownCause = value => typeof value === "string" && Object.hasOwn(LABELS, value);
 export const isSignInCause = value => value === "sign_in_needed" || value === "sign_in_expired";
+// What only the user can settle: a sign-in, or a step on a site (a check that
+// a person is there, a review) that Gizmo handed over.
+export const isUserCause = value => isSignInCause(value) || value === "needs_user";
 const isAccount = id => typeof id === "string" && (id === "microsoft" || Object.hasOwn(APP_INFO, id));
 export const accountName = id => id === "microsoft" ? "Microsoft 365" : APP_INFO[id]?.name;
 
-// One cause with what it concerns: { cause, account? | site? | tool? }.
+// A site as texts name it. proxy: it is the network's proxy that asks.
+export const siteName = ({ site, proxy }) => proxy ? `the proxy ${site}` : site;
+
+// One cause with what it concerns: { cause, account? | site?, proxy? | tool? }.
 function causeOf(value) {
   if (!isKnownCause(value?.cause)) return { cause: OTHER_CAUSE };
-  const { cause, account, site, tool } = value;
+  const { cause, account, site, proxy, tool } = value;
   if (isAccount(account)) return { cause, account };
-  if (typeof site === "string" && HOST.test(site)) return { cause, site };
+  if (typeof site === "string" && HOST.test(site)) return { cause, site, ...(proxy === true && { proxy }) };
   if (typeof tool === "string" && Object.hasOwn(TOOLS, tool)) return { cause, tool };
   return { cause };
 }
@@ -62,9 +70,9 @@ export function causesKey(value) {
   return runCauses(value).filter(item => item.cause !== OTHER_CAUSE).map(causeText).sort().join("|");
 }
 
-export function causeText({ cause, account, site, tool }) {
+export function causeText({ cause, account, site, proxy, tool }) {
   if (!isKnownCause(cause)) return GENERAL_CAUSE_TEXT;
-  const target = accountName(account) ?? site ?? TOOLS[tool];
+  const target = accountName(account) ?? siteName({ site, proxy }) ?? TOOLS[tool];
   return LABELS[cause] + (target ? `: ${target}` : "");
 }
 
@@ -94,6 +102,7 @@ export function reportWithoutCauses({ causes, report }) {
 export function causeStep({ cause, account, site }) {
   if (isSignInCause(cause)) return account ? { label: "Sign in", tab: "connections" }
     : site ? { hint: "Sign in to it in this bot’s Browser panel before the next run." } : null;
+  if (cause === "needs_user") return site ? { hint: "Do what it asks in this bot’s Browser panel before the next run." } : null;
   if (cause === "access_denied" && account) return { label: "Check access", tab: "connections" };
   // A site is named only for an address web_fetch never reads. A refused step names its tool.
   if (cause === "blocked") return site ? { hint: "Web reads cover only public addresses. No setting changes this." } : { label: "Check permissions", tab: "permissions" };

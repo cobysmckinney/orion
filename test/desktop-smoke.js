@@ -2873,7 +2873,7 @@ try {
       // The deliberate requests for a foreign tab and unattended handoff
       // fail, so the run must not become a successful recurring baseline.
       assert.equal(run.outcome, 'Partial');
-      assert.equal(run.reply, `A step failed or returned incomplete information.\n\nRun report: Signed in as ${expected}; tabs 1; other tab hidden; show refused.`, JSON.stringify(run));
+      assert.equal(run.reply, `Needs you: 127.0.0.1.\n\nRun report: Signed in as ${expected}; tabs 1; other tab hidden; show refused.`, JSON.stringify(run));
       assert.deepEqual((await browserState()).tabs.map(tab => tab.id), tabsBefore, 'only the task’s tab closed');
     } finally { removeJob(job.id); }
   }
@@ -5895,6 +5895,42 @@ try {
   await clickBot(tea + ' button[type=submit]');
   await until(`document.querySelector('${tea} .row-title').textContent.includes('Valid through 2099-03-12')`);
   assert.ok(await js("orion.memories(null).then(rows => rows.some(row => row.name === 'prefers-tea' && !row.expired && row.validThrough === '2099-03-12'))"));
+  // A run that waits for a sign-in (#1609): its notification opens the site
+  // in the browser of the bot's chat, and Needs review can end the wait.
+  async function waitingRunSmoke() {
+    const { newEntry, startWaiting, taskBasis, botBasis } = await import('../src/waiting-runs.js');
+    const { addJob, findJob, removeJob, updateJobs } = await import('../src/schedule.js');
+    const { writeRunRecord, runStem } = await import('../src/run-records.js');
+    const { waitingEntry } = await import('../src/waiting-store.js');
+    const began = new Date().toISOString(), stem = runStem(began), site = new URL(endpoint);
+    const { id } = addJob({ name: 'Portal check', prompt: 'Check the portal.', schedule: 'at 2099-01-01 09:00', workspace: fixture, waitForSignIn: true });
+    updateJobs(jobs => jobs.map(job => job.id === id ? { ...job, last_status: 'Paused', last_run_at: began, last_run_stem: stem } : job));
+    const task = findJob(id);
+    writeRunRecord(task, { started: began, finished: began, outcome: 'Paused', reply: 'Signed out.', errors: [], causes: [{ cause: 'sign_in_needed', site: site.hostname }] });
+    await startWaiting(task, newEntry({ stem, ran: began, started: began, site: site.hostname, origin: site.origin, session: 'none',
+      used: { tools: [], accounts: [] }, basis: { task: taskBasis(task), bot: botBasis(null) }, done: [], earlier: {} }));
+    const { ticket } = waitingEntry(task.id);
+    window.webContents.send('orion:event', { type: 'open-waiting', jobId: task.id, ticket });
+    const siteTab = `window.orion.browser.state().then(view => view.tabs.find(tab => tab.url.startsWith('${site.origin}')) ?? null)`;
+    await until(`${siteTab}.then(tab => !!tab && !!document.getElementById('browser-panel'))`);
+    await shot('waiting-run-browser');
+    await js(`${siteTab}.then(tab => window.orion.browser.close(tab.id))`);
+    // Leave the panel closed, as the following checks expect it.
+    await clickBot('#browser-toggle');
+    await until("!document.getElementById('browser-panel')");
+    await clickBot('#nav-review');
+    const row = `[data-waiting-run="${task.id}"]`;
+    await until(`document.querySelector('${row}')?.textContent.includes('Sign-in needed: ${site.hostname}')`);
+    await shot('waiting-run');
+    await js(`{ const cancel = [...document.querySelectorAll('${row} button')].find(button => button.textContent === 'Cancel run'); cancel.focus(); cancel.click(); }`);
+    await until(`!document.querySelector('${row}') && document.querySelector('.review-page').textContent.includes('Cancelled ${task.name}')`);
+    assert.match(await js('document.activeElement.textContent'), /^Cancelled Portal check/, 'the focus does not go with the row');
+    assert.equal(waitingEntry(task.id), null);
+    assert.equal(findJob(id).last_status, 'Partial');
+    removeJob(id);
+    await clickBot('#place-back');
+    await until("!document.querySelector('.review-page')");
+  }
   await checkMemoryReviews();
   // Four current memories, including the newly accepted suggestion. The
   // earlier version is retained but is no longer a separate active memory.
@@ -5918,6 +5954,7 @@ try {
     await clickBot('#place-back');
     await until("!document.querySelector('.bots-page')");
   }
+  await waitingRunSmoke();
   await botOptions('main', 'Scheduled tasks');
   await until(`${rowNames} === 'Morning inbox summary'`);
   await clickBot(botsPage + ' .row[data-task-id=f1f1f1f1] .row-head');

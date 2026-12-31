@@ -505,7 +505,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       const signIn = tab.signInRequests[0];
       if (!signIn) return {};
       const { shown } = signIn, kind = shown.proxy ? "proxy" : "site";
-      return { sign_in_request: { [kind]: shown.site, answered_by: "the user" },
+      return { sign_in_request: { [kind]: shown.site, ...(signIn.origin && { origin: signIn.origin }), answered_by: "the user" },
         note: unattended || windowless ? nobodyThereNote(signInAskerName(shown), SIGN_IN_NEED, unattended, kind) : signInWaitNote(shown) };
     }
     const note = unattended || windowless ? nobodyThereNote(request.site || "This site", "asks for the user's client certificate (a smart card or a certificate on this computer)", unattended)
@@ -1849,7 +1849,11 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     }
     if (operation === "show") {
       // Nobody can take the tab over: not in an unattended run, nor once the window has closed.
-      if (unattended || windowless) return notExecuted(`Not executed: ${nobodyThereNote(hostOf(tab.driver.location().url), "needs the user to take over this tab", unattended)}`, { tab: tab.id });
+      // needs_user: the site only the user can get past (a sign-in, a code), not a tab merely shown.
+      if (unattended || windowless) {
+        const site = hostOf(tab.driver.location().url);
+        return notExecuted(`Not executed: ${nobodyThereNote(site, "needs the user to take over this tab", unattended)}`, { tab: tab.id, ...(args.wait === true && { needs_user: { site } }), ...requestWait(tab, unattended) });
+      }
       return showTab(tab, args, signal, holdDeadline);
     }
     if (tab.crashed) {

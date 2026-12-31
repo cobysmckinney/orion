@@ -71,6 +71,10 @@ export function archiveIssue(job, stem, run) {
   }, { waitMs: 0 });
 }
 
+// A result the user need not look at any more: a later one replaced it.
+export const markReviewed = (job, stem) => reviewed.updateAsync(current => current.ids.includes(reviewId(job, stem)) ? undefined
+  : { ...current, ids: [...current.ids, reviewId(job, stem)] });
+
 function addGroup(group, added) {
   return { stem: group?.stem > added.stem ? group.stem : added.stem, count: (group?.count ?? 0) + added.count };
 }

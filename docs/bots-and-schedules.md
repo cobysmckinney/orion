@@ -303,6 +303,20 @@ As a run starts, Gizmo also checks that the accounts it knows the task uses are 
 
 Any run that finds an account’s sign-in expired ends as **Partial** and says so in its notification, including one-time tasks, on-demand bots and tasks started by an event.
 
+### Wait for a sign-in
+
+Turn on **Wait when a site needs me to sign in** in a task’s editor to have its run wait for you instead of ending. It is off unless you turn it on. When a site asks for a sign-in, a certificate, a code or a check only you can do, the run saves its conversation and stops. Other tasks and the bot’s chats go on.
+
+You get one notification that names the site. It says **Needs you** instead of **Sign-in needed** when the site asks for something else, such as a check that you are a person. Choose it to open the site in that bot’s browser, or choose **Open browser** under **Needs review → Waiting now**. Sign in or do what the site asks, then choose **Continue** there. The run never goes on by itself, and Gizmo never chooses a certificate or enters a PIN or a code for you.
+
+A site or proxy may ask through the browser instead of on a page ([sign-in prompts](desktop.md#sign-in-prompts-and-windows-sign-in)). The run waits for that too, and the notification names who asks. **Open browser** shows the same request in the Browser panel. Answer it, then choose **Continue** before you close Gizmo: that sign-in is not saved, so after a restart or an update the run asks again and waits for the rest of its time. A site on your Windows sign-in list doesn’t need this.
+
+Before the run goes on, Gizmo checks that the task, its bot, folder, permissions, tools and accounts are as they were. If something changed, the run ends as **Partial** and says what. A change the run already made isn’t made again. For steps on a website, Gizmo keeps count of what the run and its subagents did on each site. A step that ended at the sign-in may not have gone through, so the run is told to check it first. If the list gets too long to keep, the run ends instead of waiting. The rest of the work has its own report.
+
+A run waits up to 24 hours, and the time is shown beside it. Restarting or updating Gizmo doesn’t end the wait. Runs of the same task that come due meanwhile are skipped, and the report counts them. **Cancel run**, editing the task, moving it to another folder or changing its bot ends the wait, and the run is then **Partial**. So does choosing **Continue** when Gizmo can’t start the run within the time left, or within an hour if that is longer. A wait that ended this way no longer keeps the site’s next notification back. Deleting the task or the bot also removes the run.
+
+This works only while the Gizmo desktop app runs your tasks, also from the tray. The terminal and the Linux background scheduler have no browser, so their runs end as before. Daily briefs, inbox checks, follow-ups, health checks, event triggers, mail watches and a bot’s own instructions can’t wait.
+
 ### Set up a daily brief
 
 Choose **Tasks → Check my inbox** on any bot. Leave **Include calendar** off for mail only, or turn it on for a daily brief. Under **Required sources**, choose Microsoft 365 or Google Workspace. Check whether this bot can use the selected account on a schedule, then review the next run before saving. A one-time check suggests a time a few minutes ahead and moves it forward if it passes before you save. If you choose the time yourself, it must still be ahead. For Google, [connect Gmail](connected-apps.md#google-workspace) and turn on **Allow scheduled reads**. Include Calendar access if you want meetings too. Both sources use the same account.

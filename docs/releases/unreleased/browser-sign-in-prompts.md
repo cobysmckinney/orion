@@ -4,4 +4,5 @@ never see what you type. On Windows you can list the exact sites that may use
 your Windows account, under the bot's name at the top of Browser. The list
 starts empty. Single-word intranet addresses used to sign you in without
 asking and no longer do, so add the ones you need. Administrators can set the
-list for everyone.
+list for everyone. A scheduled task that may wait for a sign-in waits for these
+requests too.

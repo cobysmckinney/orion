@@ -14,6 +14,9 @@ export const MAX_SIGN_IN_TRIES = 3;
 // Loads that one prompt may answer (a page's images from the same place).
 const MAX_JOINED = 100;
 
+// The address to open to be asked again. A proxy's is of a site behind it.
+const originOf = (url) => (URL.canParse(url) && /^https?:$/.test(new URL(url).protocol) ? new URL(url).origin : null);
+
 // liveTabs(): the tabs with a page.
 // asked(tab): a tab has its first request. changed(): the panel is redrawn.
 export function createSignInRequests({ app, liveTabs, asked, changed, record }) {
@@ -64,7 +67,7 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
     if (waiting && waiting.loads.length < MAX_JOINED) { waiting.loads.push(load); return; }
     if (waiting || tab.signInRequests.length >= MAX_SIGN_IN_REQUESTS) { callback(); return; }
     record("browser_sign_in", { kind: "asked" });
-    tab.signInRequests.push({ id: `s${nextRequest++}`, key, triesKey, loads: [load], shown });
+    tab.signInRequests.push({ id: `s${nextRequest++}`, key, triesKey, loads: [load], shown, origin: originOf(details?.url) });
     if (tab.signInRequests.length === 1) asked(tab);
     changed();
   }

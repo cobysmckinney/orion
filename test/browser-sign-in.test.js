@@ -148,7 +148,7 @@ test("a sign-in waits for the user, and what they type reaches only the site", {
 
   // What the model gets: that the site asks, and that only the user can answer.
   const result = await browser.run("press", { tab: tab.id, key: "Tab" }, {});
-  assert.deepEqual(result.sign_in_request, { site: "portal.example:8080", answered_by: "the user" });
+  assert.deepEqual(result.sign_in_request, { site: "portal.example:8080", origin: "http://portal.example:8080", answered_by: "the user" });
   assert.match(result.note, /^portal\.example:8080 asks the user to sign in\. Only the user can, in the Browser panel/);
   assert.equal((await browser.run("tabs", {}, {})).tabs[0].waiting_for_user, "sign-in");
   seen.push(result);
@@ -467,7 +467,9 @@ test("nobody is there to sign in: an unattended run, or a closed window, reports
   const behind = await browser.run("open", { url: "https://behind.example/" }, { run: "run-2", unattended: true });
   challenge(contentsOf("https://behind.example/"), { url: "https://behind.example/", info: { isProxy: true, host: "proxy.example", port: 8080 } });
   const proxied = await browser.run("press", { tab: behind.tab, key: "Tab" }, { run: "run-2", unattended: true });
-  assert.deepEqual(proxied.sign_in_request, { proxy: "proxy.example:8080", answered_by: "the user" });
+  assert.deepEqual(proxied.sign_in_request, { proxy: "proxy.example:8080", origin: "https://behind.example", answered_by: "the user" });
+  const handed = await browser.run("show", { tab: behind.tab, reason: "Sign in", wait: true }, { run: "run-2", unattended: true });
+  assert.deepEqual(handed.sign_in_request, proxied.sign_in_request, "handing the tab over names who asks too");
   assert.match(proxied.note, /^The network's proxy proxy\.example:8080 asks the user to sign in.*report which proxy needs the user/);
   assert.doesNotMatch(proxied.note, /\bsite\b/);
 

@@ -38,6 +38,7 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `subagents/` | Personal subagents and `settings.json`; see [Skills and subagents](skills-and-subagents.md#subagents). |
 | `schedule.json`, `schedule-runs/`, `scheduler.lock` | Scheduled tasks, bots, recurring task history, run reports, review decisions and the runner lock. Treat exports containing these as private. |
 | `sign-in-notices.json` | Which expired or missing sign-ins you have already been told about, by account type, so each is reported once. Not in a data export. |
+| `waiting-runs.json` | Scheduled runs that [wait for you to sign in](bots-and-schedules.md#wait-for-a-sign-in): the site, the times, how often the run clicked or typed on which site and what must stay the same for the run to go on. No page content, passwords or full addresses. Not in a data export. |
 | `reviewed-runs.json` | Which task results you reviewed, and short records of older issues whose reports are gone. A data export includes it with the reports. |
 | `run/` | On macOS and Linux, the sockets of the scheduler's leases: one is connectable only while the process holding it runs. On Windows they are named pipes and leave no files. |
 | `bots/<id>.md`, `<id>.previous.md`, `<id>.history` | Standing instructions, the previous notebook and up to 30 versions. Gizmo uses `main` in place of a specialist id. |

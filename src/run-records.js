@@ -446,3 +446,13 @@ export function writeRunRecord(job, record) {
   rememberSummary(job.id, stem, fileVersion(base + ".json"), summaryToKeep(job.id, stem, run));
   return `${base}.md`;
 }
+
+// Writes a run's record again with some fields changed: change(record) gets
+// the record as it was saved. Returns its path, or null when it is gone.
+export function amendRunRecord(job, stem, change) {
+  if (!validJobId(job?.id) || !runStartedOf(stem)) return null;
+  let record;
+  try { record = JSON.parse(readFileSync(join(runsDirectory(job.id), `${stem}.json`), "utf8")); } catch { return null; }
+  if (typeof record?.outcome !== "string") return null;
+  return writeRunRecord(job, { ...record, ...change(record) });
+}
