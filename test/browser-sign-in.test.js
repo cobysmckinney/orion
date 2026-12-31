@@ -265,8 +265,9 @@ test("one answer never reaches another host, port or proxy", { skip }, () => wit
 
 // Reproduced in Electron: http://host:443 joined the prompt of https://host.
 test("requests the prompt would show differently never share an answer", { skip }, () => withBrowser("shown", async (browser) => {
-  const secure = { url: "https://def.example/ok/a", details: frame };
-  const plain = { url: "http://def.example:443/ok/b", details: frame };
+  // Not port 443: the prompt leaves it out for https only, which would differ too.
+  const secure = { url: "https://def.example:8443/ok/a", details: frame };
+  const plain = { url: "http://def.example:8443/ok/b", details: frame };
   for (const [first, second, warned] of [[secure, plain, [false, true]], [plain, secure, [true, false]]]) {
     const tab = await openTab(browser, "https://news.example/");
     const asked = [first, second].map((each) => challenge(tab.contents, each));

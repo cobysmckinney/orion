@@ -294,7 +294,7 @@ export async function checkSignIn({ app, window, webContents, osFocus, session, 
     const both = await twoProtocolServer();
     site.setCertificateVerifyProc((request, done) => done(request.hostname === 'both.sign-in.test' ? 0 : -3));
     try {
-      const onPage = async (url, code, where = tab) => { await call('navigate', where, url); return (await loaded(url)).executeJavaScript(`{ ${code}; 1 }`); };
+      const onPage = async (url, code, where = tab) => { await call('navigate', where, url); const page = await loaded(url); await page.executeJavaScript(`{ ${code}; 1 }`); return page; };
       for (const order of [['https', 'http'], ['http', 'https']]) {
         await site.clearAuthCache();
         both.seen.length = 0;
@@ -320,11 +320,15 @@ export async function checkSignIn({ app, window, webContents, osFocus, session, 
       await cancel();
       // Two tabs wait at one address: closing one leaves the other's prompt.
       // Uncached, as Chromium's cache would let the second load wait for the first.
-      const load = `fetch(${JSON.stringify(both.at('https', '/twin'))}, { mode: 'no-cors', credentials: 'include', cache: 'no-store' }).catch(() => {})`;
-      await onPage(at('plain-a.sign-in.test'), load);
+      const addTwinFrame = async (host, where) => {
+        const page = await onPage(at(host), '', where);
+        await page.debugger.sendCommand('Network.setCacheDisabled', { cacheDisabled: true });
+        await page.executeJavaScript(`{ const f = document.createElement('iframe'); f.src = ${JSON.stringify(both.at('https', '/twin'))}; document.body.append(f); 1 }`);
+      };
+      await addTwinFrame('plain-a.sign-in.test', tab);
       await until(`!!${prompt}`);
       const twin = await call('open', '');
-      await onPage(at('plain-b.sign-in.test'), load, twin);
+      await addTwinFrame('plain-b.sign-in.test', twin);
       await until(`!!${prompt}`);
       await call('close', twin);
       await pause(500);
