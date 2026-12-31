@@ -48,7 +48,9 @@ A setting Gizmo does not know always makes the whole policy invalid, in this and
 
 ## Pilot checks
 
-Before broad deployment, use a managed test computer and a disposable account with your organization's usual policies. Record the build, policy, runtime and result for each check. Keep credentials, conversation content and card details out of test reports.
+Before broad deployment, use a managed test computer and a disposable account with your organization's usual policies. Record the build, policy, runtime and result for each check. Use test data. Keep credentials, account names, conversation content, card details, checklist findings, host names and screenshots of internal sites out of test reports. File each failure as its own issue.
+
+**Not yet tested on a real managed computer:** the rows from Start folder to Files behind links. Security keys, Windows Hello and sites that require a managed device have not been tested at all, so it is not known whether they work in Gizmo's browser. Until you have checked them, finish such a sign-in in your usual browser. The other rows have been checked only with stand-ins. Never type a PIN for someone else, and never make Gizmo's browser report itself as a different one to pass a check.
 
 | Check | Passing result |
 | --- | --- |
@@ -56,6 +58,14 @@ Before broad deployment, use a managed test computer and a disposable account wi
 | Restrictions | A blocked tool stays unavailable. A required approval still appears with Auto and an allow rule. An unattended call is refused. Removing a restriction takes effect after restart. |
 | Microsoft 365 | Use a test tenant to check the configured cloud and permissions. Verify the recipient list and file before any share and confirm that denying it leaves the item private. |
 | Recovery | Stop an in-progress task, reopen the app and inspect uncertain effects before continuing. Exercise signed rollback and verify the older build can open the same data. |
+| Start folder | Sign out and in, then open a chat from the tray. It works in the home folder, also after an update restart. |
+| Security keys and Windows Hello | In Gizmo's browser, register and sign in with a USB security key with a PIN, with Windows Hello (PIN, then fingerprint or face) and with a passkey on a phone. Try a site that requires a managed device and one that accepts only certain browsers. Cancel a prompt, and let one appear in a scheduled run. Each works or fails with a clear message; nothing hangs. |
+| Runs that wait for a sign-in | Let a scheduled run stop at a sign-in, a smart card PIN and an MFA prompt, then continue it. It goes on once and repeats nothing. |
+| Expired Microsoft 365 sign-in | Let the sign-in of a scheduled task expire. The report and the run's notification name the cause, and the report offers **Sign in**. A separate notice appears at most once until you sign in again. |
+| Mail and calendar requests | With a test account connected, ask in a new chat to send a mail to a test address, and in another to create a calendar event. Gizmo uses the right tools on the first request, without being told which, and asks before it sends the mail. |
+| Several bots together | Ask three bots together with a real provider. The steps on screen match what each bot did. |
+| Office and STIG files | Open documents and workbooks Gizmo changed in Word and Excel: no repair prompt. Open updated `.ckl` and `.cklb` files in STIG Viewer 2 and 3. |
+| Files behind links | Use memory sources behind a junction, on a mapped drive and in OneDrive. Changes to the source are noticed. |
 | Support | Verify accessibility with the assistive technologies in use, review local diagnostic contents and confirm how to collect a report with the user's consent. |
 
 ## Hosts to allow
