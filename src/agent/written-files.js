@@ -8,7 +8,8 @@
 // Anything else stays open: a file that changed since, one that cannot be
 // read, and every action whose effect is unknown.
 import { lstatSync, readFileSync } from "node:fs";
-import { editArrived, squash, stillWaiting, waitForEdit } from "../edit-intent.js";
+import { decodeText } from "../binary.js";
+import { editArrived, laterEdit, newInstructions, squash, stillWaiting, waitForEdit } from "../edit-intent.js";
 import { fileRevisionOnDisk } from "../file-writes.js";
 import { isVerifiable, openActions } from "../task-evidence.js";
 
@@ -37,23 +38,35 @@ const couldNotEdit = (action) => action.name === "edit_file" && action.target &&
 function contentOf(path) {
   const stats = isLocal(path) && look(path);
   if (!stats || stats.size > MAX_CHECKED_BYTES) return null;
-  try { return squash(readFileSync(path, "utf8")); } catch { return null; }
+  try { return squash(decodeText(readFileSync(path)).text); } catch { return null; }
 }
 
-// After an edit_file call that did not work out.
-export function noteFailedEdit(action, args) {
-  const content = action && couldNotEdit(action) ? contentOf(action.target) : null;
-  if (content !== null) waitForEdit(action.id, args, content);
-}
+const waitingEdits = (evidence) => openActions(evidence).filter((action) => couldNotEdit(action) && stillWaiting(action.id));
 
-// Settles the failed edits whose text a later step put in the file after all.
-export function settleEdits(evidence) {
-  let settled = false;
-  for (const action of openActions(evidence)) {
-    if (!couldNotEdit(action) || !stillWaiting(action.id)) continue;
+// After every edit_file call: what a failed one was to do, and which failed
+// ones a successful one put right.
+export function noteEdit(evidence, action, args) {
+  if (couldNotEdit(action)) {
     const content = contentOf(action.target);
-    if (content === null || !editArrived(action.id, content)) continue;
-    evidence.settle(action.id);
+    if (content !== null) waitForEdit(action.id, args, content);
+  } else if (action.state === "submitted") {
+    for (const failed of waitingEdits(evidence)) if (failed.target === action.target) laterEdit(failed.id, args);
+  }
+}
+
+export function noteInstructions(evidence) {
+  for (const action of waitingEdits(evidence)) newInstructions(action.id);
+}
+
+// Settles the failed edits whose text a script or another tool put in the
+// file after all. Reads each file once.
+function settleEdits(evidence) {
+  const contents = new Map();
+  let settled = false;
+  for (const { id, target } of waitingEdits(evidence)) {
+    if (!contents.has(target)) contents.set(target, contentOf(target));
+    if (contents.get(target) === null || !editArrived(id, contents.get(target))) continue;
+    evidence.settle(id);
     settled = true;
   }
   return settled;

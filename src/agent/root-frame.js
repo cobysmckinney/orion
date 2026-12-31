@@ -37,7 +37,7 @@ import { TaskPaused } from "./request.js";
 import { reconsideration } from "./refusal-review.js";
 import { dispatchReviewAction } from "./review-action.js";
 import { dispatchComparison } from "./research-comparison.js";
-import { checkWrittenFiles } from "./written-files.js";
+import { checkWrittenFiles, noteInstructions } from "./written-files.js";
 import { frameState, repetitionState } from "./turn-loop.js";
 import { startBotBoard } from "./bot-board.js";
 import { endsTurnWithDone, withoutDoneCalls } from "./mark-done.js";
@@ -186,6 +186,7 @@ export function installRootFrame(ctx) {
 
   async function runTurn(text, current, { attachments, attachmentText, accepted, board, independent, direction, quote, authoring, plain }, linkedTaskId = null) {
     if (linkedTaskId && plain && !ctx.isHeadless() && asksQuestion(text) && !isContinuation(text)) current.earlier = openBefore();
+    if (linkedTaskId && plain && !isContinuation(text)) noteInstructions(ctx.activeTaskEvidence);
     // Only an explicit host-validated link carries obligations across turns.
     // New tasks retain conversation history, but never inherit prior effects.
     if (linkedTaskId && direction) current.reconsider = reconsideration(ctx.activeTaskEvidence, text);

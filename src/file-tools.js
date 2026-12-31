@@ -590,11 +590,22 @@ const deleted = (target, stats) => ({
   size_bytes: stats.isDirectory() ? null : stats.size,
 });
 
+function sameItem(path, before) {
+  try {
+    const now = lstatSync(path);
+    return now.ino === before.ino && now.size === before.size && now.mtimeMs === before.mtimeMs;
+  } catch { return false; }
+}
+
 async function trashPath(target, stats, empty) {
   try {
     await moveToTrash(target);
     return { ...deleted(target, stats), moved_to: TRASH_NAME };
   } catch (error) {
+    // Another program may have saved or replaced it meanwhile.
+    if (!stats.isDirectory() && !sameItem(target, stats)) {
+      return { path: target, error: `The file changed while Gizmo tried to move it to the ${TRASH_NAME}. Nothing was deleted. Look at it again.` };
+    }
     // One file goes as it always did. A whole folder is too much to lose for
     // good when the user expects to find it again, so an empty one is removed
     // only while it still is empty.

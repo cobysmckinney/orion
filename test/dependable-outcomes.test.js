@@ -136,6 +136,33 @@ test("a failed edit that a corrected edit carried out is settled", async t => {
   assert.deepEqual(outcomes(), ["Verified"]);
 });
 
+for (const [what, failed, corrected, before, encoding = "utf8"] of [
+  ["prose", ["It costs 9 euros today.", "It costs 10 euros today."], ["It costs **9** euros today.", "It costs **10** euros today."], "It costs **9** euros today.\n"],
+  ["an argument it left out", ["run(a, b)", "load(a, b)"], ["run(a, b, opts)", "load(a, b, opts)"], "run(a, b, opts)\n"],
+  ["other quotes", ['name = "old"', 'name = "fresh"'], ["name = 'old'", "name = 'fresh'"], "name = 'old'\n"],
+  ["UTF-16", ["price: 1", "price = 2"], ["price = 1", "price = 2"], "\ufeffprice = 1\n", "utf16le"],
+]) {
+  test(`a corrected edit with other words settles the failed one: ${what}`, async t => {
+    const path = join(workspace, "reworded.txt");
+    writeFileSync(path, before, encoding);
+    const edit = ([old_str, new_str]) => callsWith("edit_file", { path, old_str, new_str });
+    const { agent, outcomes } = await start(t, [edit(failed), edit(corrected), final("Done."), final("Done.")]);
+    await agent.submit("Update the line");
+    assert.ok(readFileSync(path, encoding).includes(corrected[1]));
+    assert.deepEqual(outcomes(), ["Verified"]);
+  });
+}
+
+test("new instructions can replace an edit that failed", async t => {
+  const path = join(workspace, "changed-mind.txt");
+  writeFileSync(path, "price = 1\ntitle = Old\n");
+  const { agent, outcomes } = await start(t, [callsWith("edit_file", { path, old_str: "price: 1", new_str: "price = 2" }), final("It failed."),
+    callsWith("edit_file", { path, old_str: "title = Old", new_str: "title = New" }), final("Done.")]);
+  await agent.submit("Set the price to 2");
+  await agent.submit("Leave the price and change the title to New");
+  assert.deepEqual(outcomes(), ["Blocked", "Verified"]);
+});
+
 test("a failed edit stays open when nothing changed the file", async t => {
   const path = join(workspace, "untouched.txt");
   writeFileSync(path, "size = 1\n");

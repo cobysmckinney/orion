@@ -61,6 +61,14 @@ test("a file that turns up in an empty folder while the trash fails is kept", as
   assert.equal(readFileSync(join(folder, "new.txt"), "utf8"), "just saved");
 });
 
+test("a file saved again while the trash fails is kept", async () => {
+  const file = join(workspace, "saved-again.txt");
+  writeFileSync(file, "old");
+  useTrash({ trashItem: async () => { writeFileSync(file, "newer text"); throw new Error("busy"); } });
+  assert.match((await deletePathTool({ path: file })).error, /changed while/);
+  assert.equal(readFileSync(file, "utf8"), "newer text");
+});
+
 test("an item the trash left in place is not reported as deleted", async () => {
   useTrash({ trashItem: async () => {} });
   const folder = tree("still-there");

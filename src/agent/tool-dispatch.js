@@ -31,12 +31,18 @@ import { featurePreflight, featureToolLocation, assessFeatureTool, prepareFeatur
   FEATURE_UNRECORDED_TOOLS, ownToolArgs } from "../features/index.js";
 import { imageMessageForFile } from "../agent-tools.js";
 import { onlyLooked } from "../read-only-commands.js";
-import { noteFailedEdit, settleEdits } from "./written-files.js";
+import { noteEdit } from "./written-files.js";
 import { isFailedLook, noteFailedLook } from "../failed-looks.js";
 
 export const DELEGATE_TOOL_NAME = "delegate_task";
 // Subagents started by one reply that run at the same time.
 export const MAX_PARALLEL_AGENTS = 4;
+
+// Whether a command whose exit code 1 means "no match" or "different" would
+// still have printed an error: its error stream is not redirected or silenced.
+const NO_MATCH_PROGRAM = /(?:^|[\s;|&(\/])(?:e|f)?(?:grep|rg|diff|cmp|test|findstr|select-string)(?:\.exe)?\s/i;
+const SILENCED = /[\d*]\s*>|&>|>&|\|&|silentlycontinue|\s-(?:ea|erroraction|erroractionpreference)\b|\s--no-messages\b|\s-[a-z]*s/i;
+const saysWhatWentWrong = (command) => NO_MATCH_PROGRAM.test(command) && !SILENCED.test(command);
 
 export function toolLocation(args = {}) {
   if (args.path || args.filename) return args.path || args.filename;
@@ -926,7 +932,7 @@ export function installToolDispatch(ctx) {
   // permission denied) is a source the report does not have.
   async function failedWhileLooking(tool, result, signal) {
     if (tool.name !== "run_shell" || result?.error || typeof result?.exit_code !== "number" || toolResultState(result, tool) !== "failed") return false;
-    if (isHeadless() && (result.exit_code !== 1 || result.stderr?.trim())) return false;
+    if (isHeadless() && (result.exit_code !== 1 || result.stderr?.trim() || !saysWhatWentWrong(tool.args?.command))) return false;
     try { return await onlyLooked(tool.args?.command, { signal }); } catch { return false; }
   }
   const onlyRead = (turn, tool) => isFailedLook(tool) || readOnly(turn, tool);
@@ -949,8 +955,7 @@ export function installToolDispatch(ctx) {
       if (!reading && !result.not_executed && !failedToolState(toolResultState(result, tool))) ctx.dependencies?.doneSteps?.note(tool);
       const action = turn.taskEvidence.record(tool.name, tool.args, result, reading ? "read-only" : "mutating", actionIds.get(tool), tool.id,
         reading ? inspectionKey(turn, tool) : null);
-      if (tool.name === "edit_file") noteFailedEdit(action, tool.args);
-      if (!reading) settleEdits(ctx.activeTaskEvidence ?? turn.taskEvidence);
+      if (tool.name === "edit_file" && action) noteEdit(ctx.activeTaskEvidence ?? turn.taskEvidence, action, tool.args);
       // A subagent's read can verify an action in the parent record. Notify
       // task-wide features from the root as soon as the observation lands.
       notifyFeatureEvidence(ctx.featureStates, ctx.activeTaskEvidence ?? turn.taskEvidence, hookContext({ signal: turn.signal }));

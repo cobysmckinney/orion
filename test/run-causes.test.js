@@ -184,6 +184,10 @@ test("a source a command could not read is not a look that found nothing", async
   if (windows) return;
   writeFileSync(join(workspace, "log.txt"), "all quiet\n");
   assert.equal(await run("grep error log.txt", "No errors."), "Finished");
+  for (const command of ["cat sales-missing.csv 2>&1", "cat sales-missing.csv 2>/dev/null", "find reports-missing 2>&1", "cat sales-missing.csv 2>/dev/null | grep total",
+    "head -5 sales-missing.csv 2>&1"]) {
+    assert.ok(["Blocked", "Partial"].includes(await run(command, "Sales are fine.")), command);
+  }
 });
 
 test("an ordinary page whose address mentions a sign-in is not one that asks for it", async () => {
