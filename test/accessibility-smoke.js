@@ -16,6 +16,9 @@
 // the sidebar (Usage, Help and each Settings tab), bot menus and their
 // settings, tasks, memory and skills, Browser and first-run setup.
 //
+// npm run test:a11y -- --editors checks only the editors' unsaved text and
+// focus (test/helpers/editor-smoke.js), in under a minute.
+//
 // The offline demo starts from local files in a fresh, sandboxed window.
 // The same fixtures drive the design gallery.
 import { nativeTheme } from 'electron';
@@ -23,6 +26,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { runDemo } from './helpers/demo-window.js';
+import { checkEditors } from './helpers/editor-smoke.js';
 import { checkAccountRetry } from './helpers/account-retry-smoke.js';
 import { checkSuggestionChoice, checkUnknownHistory } from './helpers/address-bar-smoke.js';
 
@@ -3910,6 +3914,8 @@ async function run() {
   await media(false);
   await until("!!document.getElementById('input') && !document.getElementById('input').disabled && !document.querySelector('.splash')", 'the demo starts');
   await js(`${AXE}\n;true`);
+  const editors = () => checkEditors({ window, js, until, press, click, nextPaint, botAction, selectBotTab, failures });
+  if (process.argv.includes('--editors')) { await editors(); return; }
   await checkSkillSources();
   await checkQuestionDescriptions();
   await checkNewChat();
@@ -4143,6 +4149,7 @@ async function run() {
 
   await checkReleaseGuide();
   await checkSettingsSearch();
+  await editors();
 
   // First-run setup: its screens, as a new install shows them.
   await window.webContents.executeJavaScript("window.a11yDemo.deliver({ type: 'setup-required' }); true");

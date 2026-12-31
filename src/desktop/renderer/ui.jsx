@@ -406,8 +406,9 @@ export function RowBody({ children }) {
 // each new one opens the row and brings it into view. icon: shown before the
 // title, such as what kind of thing the row is. Other props (data-*) go to
 // the row. With a primary action, a separate button expands the details.
-export function ExpandableRow({ title, sub, meta, icon, controls, onSelect, detailsLabel, children, footer, onOpen, focused, ...rest }) {
-  const [open, setOpen] = useState(false);
+// startOpen: open when the row first appears, as with an unsaved edit in it.
+export function ExpandableRow({ title, sub, meta, icon, controls, onSelect, detailsLabel, children, footer, onOpen, focused, startOpen = false, ...rest }) {
+  const [open, setOpen] = useState(startOpen);
   const row = useRef(null);
   useEffect(() => {
     if (!focused) return;

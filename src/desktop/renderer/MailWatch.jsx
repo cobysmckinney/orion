@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MAX_BATCH, MAX_INBOX_MESSAGES } from '../../event-task.js';
 import { EditorDialog } from './EditorForm.jsx';
 import { Button, Destination } from './ui.jsx';
@@ -26,9 +26,32 @@ const replyNotice = {
   both: 'Alert once, whichever happens first.',
 };
 
+// One short line for a screen reader: only what the last change altered.
+export function mailWatchChange(before, after) {
+  const { account, minutes, mode, deadline, run } = after;
+  if (minutes !== before.minutes) return `Checks every ${minutes === 60 ? 'hour' : intervalName(minutes)}.`;
+  if (mode !== before.mode) return replyNotice[mode] ?? '';
+  if (deadline !== before.deadline) return `Ends by ${deadline}.`;
+  if (run !== before.run) return run ? 'Starts a task on new matches.' : 'Alerts you on new matches.';
+  return account !== before.account ? `Watches ${account}.` : '';
+}
+
+function useMailWatchChange(details) {
+  const previous = useRef(details);
+  const [change, setChange] = useState('');
+  useEffect(() => {
+    const next = mailWatchChange(previous.current, details);
+    previous.current = details;
+    if (next) setChange(next);
+  }, Object.values(details));
+  return change;
+}
+
 export function MailWatchPreview({ account, minutes, mode, deadline, run, children }) {
   const conversation = Boolean(mode);
-  return <section className="schedule-preview mail-watch-preview" aria-label="Mail watch details" aria-live="polite">
+  const change = useMailWatchChange({ account, minutes, mode, deadline, run });
+  return <section className="schedule-preview mail-watch-preview" aria-label="Mail watch details">
+    <p className="sr-only" role="status">{change}</p>
     <h3>{account} · Every {minutes === 60 ? 'hour' : intervalName(minutes)}</h3>
     {children}
     <dl className="schedule-preview-facts">
