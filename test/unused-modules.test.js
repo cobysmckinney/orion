@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { removeUnusedFiles, removeUnusedModules, trimPdfDistribution, unusedModuleNames } from "../src/update/unused-modules.js";
+import { removeUnusedFiles, removeUnusedModules, trimOcrDistribution, trimPdfDistribution, unusedModuleNames } from "../src/update/unused-modules.js";
 import { installModules } from "../src/update/updater.js";
 import { temporaryFolder } from "./helpers/fixture-home.js";
 
@@ -44,6 +44,7 @@ test("the reviewed PDF.js distribution keeps its text reader, worker and license
   const build = join(pdf, "legacy", "build");
   mkdirSync(build, { recursive: true });
   mkdirSync(join(pdf, "web"));
+  mkdirSync(join(pdf, "wasm"));
   writeFileSync(join(pdf, "LICENSE"), "Apache");
   for (const name of ["pdf.mjs", "pdf.worker.mjs", "pdf.min.mjs"]) writeFileSync(join(build, name), name);
   trimPdfDistribution(modules);
@@ -51,8 +52,51 @@ test("the reviewed PDF.js distribution keeps its text reader, worker and license
   writeFileSync(join(pdf, "package.json"), JSON.stringify({ name: "pdfjs-dist", version: "6.5.438" }));
   trimPdfDistribution(modules);
   assert.ok(!existsSync(join(pdf, "web")));
+  assert.ok(!existsSync(join(pdf, "wasm")));
   assert.ok(!existsSync(join(build, "pdf.min.mjs")));
   for (const file of ["LICENSE", "legacy/build/pdf.mjs", "legacy/build/pdf.worker.mjs"]) assert.ok(existsSync(join(pdf, file)));
+});
+
+test("the reviewed OCR packages keep one engine and one English model", t => {
+  const folder = nodeModulesWith(t, ["tesseract-wasm", "@tesseract.js-data/eng"]);
+  const modules = join(folder, "node_modules"), engine = join(modules, "tesseract-wasm"), language = join(modules, "@tesseract.js-data", "eng");
+  mkdirSync(join(engine, "dist"));
+  for (const name of ["lib.js", "tesseract-core.wasm", "tesseract-core-fallback.wasm", "tesseract-worker.js"]) writeFileSync(join(engine, "dist", name), name);
+  for (const name of ["4.0.0", "4.0.0_best_int"]) { mkdirSync(join(language, name)); writeFileSync(join(language, name, "eng.traineddata.gz"), name); }
+  trimOcrDistribution(modules);
+  assert.equal(readdirSync(join(engine, "dist")).length, 4, "unknown versions stay complete");
+  assert.ok(existsSync(join(language, "4.0.0")));
+  writeFileSync(join(engine, "package.json"), JSON.stringify({ name: "tesseract-wasm", version: "0.11.0" }));
+  writeFileSync(join(language, "package.json"), JSON.stringify({ name: "@tesseract.js-data/eng", version: "1.0.0" }));
+  trimOcrDistribution(modules);
+  assert.deepEqual(readdirSync(join(engine, "dist")).sort(), ["lib.js", "tesseract-core.wasm"]);
+  assert.deepEqual(readdirSync(language).sort(), ["4.0.0_best_int", "package.json"]);
+  trimOcrDistribution(join(folder, "missing"));
+});
+
+// The versions trimmed above are the ones installed, and none of the OCR
+// packages runs a script or a native module when it is installed.
+test("the OCR packages are the reviewed versions, without install scripts or native code", () => {
+  const { packages } = JSON.parse(readFileSync(new URL("package-lock.json", root), "utf8"));
+  const versions = { "tesseract-wasm": "0.11.0", "@tesseract.js-data/eng": "1.0.0", comlink: "4.4.2" };
+  for (const [name, version] of Object.entries(versions)) {
+    const entry = packages[`node_modules/${name}`];
+    assert.equal(entry.version, version);
+    assert.match(entry.integrity, /^sha512-/);
+    assert.equal(entry.hasInstallScript, undefined);
+    const files = readdirSync(new URL(`node_modules/${name}/`, root), { recursive: true }).map(String);
+    assert.deepEqual(files.filter(file => /\.(node|exe|dll|so|dylib)$/.test(file)), []);
+  }
+});
+
+// PDF.js's decoders for scanned pictures ship with Gizmo, because the updater
+// up to 6.4 trims them from an install. An upgrade of PDF.js copies its own.
+test("the OCR decoders are the pinned PDF.js's own files, with their licenses", () => {
+  const files = readdirSync(new URL("src/ocr/decoders/", root)).sort();
+  assert.deepEqual(files, ["LICENSE_JBIG2", "LICENSE_OPENJPEG", "LICENSE_PDFJS_JBIG2", "LICENSE_PDFJS_OPENJPEG", "jbig2.wasm", "openjpeg.wasm"]);
+  for (const name of files) {
+    assert.ok(readFileSync(new URL(`src/ocr/decoders/${name}`, root)).equals(readFileSync(new URL(`node_modules/pdfjs-dist/wasm/${name}`, root))), name);
+  }
 });
 
 test("dependency cleanup leaves a shared node_modules and linked package scopes alone", t => {

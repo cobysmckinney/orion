@@ -18,6 +18,8 @@ import { createWorkerQueue } from './worker-queue.js';
 import { failureField } from './run-causes.js';
 import { workspaceConversation, workspaceDirectory } from './workspace.js';
 import { botKnowledge } from './bot-knowledge.js';
+import { isLabOn } from './labs/store.js';
+import { pageRanges } from './core/page-ranges.js';
 
 const MAX_RECORDS = MAX_ITEMS;
 // A page of items is at most this much JSON, like read_file's and web_fetch's
@@ -386,10 +388,22 @@ export function itemPage(data, start, count, offset = 0, budget = MAX_PAGE_CHARS
 }
 // max_items is an optional cap; without it a page holds whatever fits.
 function itemCap(value) { return bound(value, MAX_RECORDS, MAX_RECORDS, 'max_items'); }
+// A PDF's pages without a text layer can be read by OCR while the Lab "Read
+// scanned pages" is on (src/features/scans.js). The parsed document is kept,
+// so this is decided for each result.
+// A page with hardly any text can be a scan with a stamp or a page number on
+// it. Only read_scanned_pages looks for the picture.
+const FEW_CHARS = 200;
+function documentWarnings(format, { items, warnings }) {
+  if (format !== 'pdf' || !isLabOn('read-scans')) return warnings;
+  const few = items.filter(({ text }) => text.length < FEW_CHARS).map(({ page }) => page);
+  return [...(warnings ?? []).map(warning => warning.replace('OCR unavailable.', 'read_scanned_pages can read scanned pages.')),
+    ...(few.length ? [`Little text on page ${pageRanges(few)}. If more is expected there, it may be a scan with a stamp or page number: read_scanned_pages says whether it has a large picture.`] : [])];
+}
 // The first page describes the extraction: its method and its warnings.
 function firstPage(handle, path, sha, format, parsed, count) {
   return { handle, path, source_sha256: sha, format, method: methods[format], header: parsed.header ?? null,
-    complete: parsed.complete ?? true, warnings: parsed.warnings ?? (parsed.items.length || parsed.header?.some(Boolean) ? [] : ['No extractable content.']),
+    complete: parsed.complete ?? true, warnings: documentWarnings(format, parsed) ?? (parsed.items.length || parsed.header?.some(Boolean) ? [] : ['No extractable content.']),
     ...itemPage(parsed, 1, count) };
 }
 // Later pages do not repeat the method and warnings: the source hash is
@@ -415,7 +429,7 @@ function searchPage(handle, path, sha, format, parsed, query, limit, checkTime) 
   const { matches, total } = searchItems(parsed, query, { limit, pageChars: MAX_PAGE_CHARS, check: checkTime });
   const complete = parsed.complete ?? true;
   return { handle, path, source_sha256: sha, format, method: methods[format], ...(parsed.header ? { header: parsed.header } : {}),
-    query: query.text, complete, warnings: parsed.warnings ?? [], total_items: parsed.items.length,
+    query: query.text, complete, warnings: documentWarnings(format, parsed) ?? [], total_items: parsed.items.length,
     matches, total_matches: total, note: searchNote(query.text, { shown: matches.length, total, complete }) };
 }
 // Checks a call's arguments before the file is read.

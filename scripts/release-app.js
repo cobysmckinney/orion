@@ -22,9 +22,11 @@ const portable = (path) => path.split(sep).join("/");
 // load, these files can still find and run the previous copy. The application
 // imports the very same modules, including the settled data folder.
 const BOOT = new Set(["main.js", "data-dir.js", "entry-point.js", "update/versions.js", "update/boot-guard.js"]);
-// These three workers have no application imports. Loading the entire app
-// for every session save, dictation or PDF read would make them slower.
-const INDEPENDENT = new Set(["session-writer.js", "dictation/worker.js", "pdf-worker.js"]);
+// These workers have no application imports. Loading the entire app for
+// every session save, dictation or PDF read would make them slower. The OCR
+// worker brings its own modules, which import only each other and packages.
+const INDEPENDENT = new Set(["session-writer.js", "dictation/worker.js", "pdf-worker.js",
+  ...["worker", "engine", "jpeg", "limits", "page-images", "png", "raster"].map((name) => "ocr/" + name + ".js")]);
 
 // Files opened by an old launcher, the website installer, a worker or a
 // separate Electron process must still exist. Each adapter starts only its
@@ -106,6 +108,12 @@ function applicationPlugin(sources) {
   };
 }
 
+// The OCR packages on disk carry their own licenses, except for what they
+// were built from.
+const OCR_NOTICE = `tesseract-wasm and @tesseract.js-data/eng contain:
+Tesseract OCR and its English data (tesseract-ocr/tesseract, tesseract-ocr/tessdata_best), Apache-2.0
+Leptonica (DanBloomberg/leptonica), BSD-2-Clause`;
+
 // Carry packages' license files with their bundled code, including notices
 // which previously came from node_modules. Only include packages we used.
 function dependencyNotices(ids) {
@@ -124,6 +132,7 @@ function dependencyNotices(ids) {
     const texts = licenses.map((file) => readFileSync(join(directory, file), "utf8").replace(/\r\n/g, "\n").trim());
     sections.push([info.name + " " + info.version, info.license, ...texts].join("\n"));
   }
+  sections.push(OCR_NOTICE);
   return Buffer.from(sections.join("\n\n") + "\n");
 }
 
@@ -160,7 +169,7 @@ export async function compileApplication(files) {
 // Only these packages are needed on disk. Compute a runtime lock from the
 // committed v3 lock. That gives installed copies a distinct module cache key,
 // and the npm fallback installs the same set as the prebuilt archive.
-const ON_DISK = ["pdfjs-dist", "sherpa-onnx-node"];
+const ON_DISK = ["@tesseract.js-data/eng", "pdfjs-dist", "sherpa-onnx-node", "tesseract-wasm"];
 
 export function runtimeMetadata(files) {
   const read = (name) => JSON.parse(files.find(({ path }) => path === name).content);
@@ -202,7 +211,7 @@ function retain(path) {
   if (!path.startsWith("src/")) return false;
   const name = path.slice(4);
   return BOOT.has(name) || INDEPENDENT.has(name) || name.startsWith("desktop/dist/") ||
-    name.startsWith("desktop/icons/") || name.startsWith("skills/") ||
+    name.startsWith("desktop/icons/") || name.startsWith("ocr/decoders/") || name.startsWith("skills/") ||
     ["desktop/crashed.html", "desktop/preload.cjs", "desktop/electron-runtime.json",
       "dictation/parakeet-model.json", "script-check-worker.ps1"].includes(name);
 }

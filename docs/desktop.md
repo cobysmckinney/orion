@@ -286,6 +286,12 @@ To set a rule to Not a Finding, give the evidence: what was checked and what it 
 
 What Gizmo reads goes to your AI provider, including host names, addresses and findings. Check that your provider is approved for them first. Open an updated checklist in STIG Viewer before you submit it.
 
+### Read scanned pages
+
+With this Lab on, Gizmo can read printed English text from scanned PDFs and from PNG and JPEG pictures. The pictures and their text are read on this computer. Nothing is downloaded or uploaded for it. As with any file Gizmo reads, the text it finds goes to your model as part of the conversation.
+
+This kind of reading (OCR) makes mistakes, also when it reports high confidence: a poor scan can turn "$18,450" into "18.450", and a clear one can lose a digit. It can also miss pale print, stamps, handwriting and text on colored backgrounds without noticing, so text that Gizmo did not find may still be on the page. Gizmo says which text came from OCR, how sure it is and which pages, or parts of a page, it could not read or left out. Check names, amounts and dates that matter against the page. Handwriting and other languages are not supported. The limits are in [Tools](tools.md#read_scanned_pagespath-pages).
+
 ### Shared results
 
 With this Lab on, one bot can publish a result that other bots use, such as weekly figures that your report bot needs. You choose [who publishes and who reads](bots-and-schedules.md#share-a-result-between-bots) under **Bot settings → Shared results**. Nothing is shared until you do. A published result goes to the AI provider of each bot that reads it.
