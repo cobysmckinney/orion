@@ -159,19 +159,19 @@ test("an app this bot may not use, or not when nobody is there, is left out", as
 });
 
 test("a group this release does not have, or whose Lab is off, is skipped and stays saved", async t => {
-  const bot = await withTools("documents", "fax-machine", "checklists");
-  const lab = collectFeatureGroups().find(group => group.lab === "stig-checklists");
-  assert.equal(lab.id, "checklists", "the group this test names");
+  const bot = await withTools("documents", "fax-machine", "scans");
+  const lab = collectFeatureGroups().find(group => group.lab === "read-scans");
+  assert.equal(lab.id, "scans", "the group this test names");
   const request = await firstRequest(t, bot);
   assert.ok(has(request, "write_document"));
   assert.ok(!request.names.some(name => lab.tools.includes(name)));
   assert.equal((await runOnce(bot)).result.outcome, "Finished");
-  assert.deepEqual(startingTools(bot.id), ["documents", "fax-machine", "checklists"]);
+  assert.deepEqual(startingTools(bot.id), ["documents", "fax-machine", "scans"]);
   const page = markup(StartingToolsList, { groups: startingToolsView(bot.id).groups });
   assert.match(page, /fax-machine.*Not available to this bot now, so it’s skipped\. Your choice stays saved\./s);
   // It can still be taken off the list.
   assert.equal(rowOf(await setStartingTool(bot.id, "fax-machine", false), "fax-machine"), undefined);
-  await setLab("stig-checklists", true);
+  await setLab("read-scans", true);
   assert.ok((await firstRequest(t, bot)).names.some(name => lab.tools.includes(name)));
 });
 
@@ -271,7 +271,7 @@ test("the settings list only what the bot may use, off, with sizes measured from
   assert.ok(view.groups.length > 3);
   assert.ok(view.groups.every(group => !group.chosen && group.title && group.about && group.tokens >= 0));
   assert.equal(rowOf(view, "graph"), undefined, "no account, nothing to offer");
-  assert.equal(rowOf(view, "checklists"), undefined, "a Lab that is off");
+  assert.equal(rowOf(view, "scans"), undefined, "a Lab that is off");
   await assert.rejects(setStartingTool(bot.id, "graph", true), /Check its accounts/);
   now.microsoft = true;
   assert.ok(rowOf(startingToolsView(bot.id), "graph"));

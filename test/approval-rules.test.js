@@ -760,11 +760,7 @@ test("a deny or ask path rule applies when any path the call names is inside it 
     ["graph", { method: "POST", path: "/me/messages/1/attachments", attachment_file: inside }],
     ["graph", { method: "PUT", path: "/me/drive/root:/a.txt:/content", body_file: inside }],
     ["browser", { operation: "upload", files: [outside, inside] }],
-    // Files a call saves or compares.
-    ["checklist_update", { path: outside, output_path: inside }],
-    ["checklist_export", { path: outside, output_path: inside }],
-    ["checklist_compare", { before: inside, after: outside }],
-    ["checklist_compare", { before: outside, after: inside }],
+    // Files a call saves.
     ["tracker_export", { tracker_id: "x", output_path: inside }],
     ["batch_export", { revision: "r", output_path: inside }],
   ];
@@ -797,15 +793,11 @@ test("an allow path rule still needs every path the call names to be inside it (
   assert.equal(decide({ name: "move_path", args: { source: inside, destination: join(allowed, "b.txt") } }, rules).decision, "allow");
   assert.equal(decide({ name: "move_path", args: { source: inside, destination: outside } }, rules).decision, "ask");
   assert.equal(decide({ name: "copy_path", args: { source: outside, destination: inside } }, rules).decision, "ask");
-  for (const [name, one, two] of [["checklist_update", "path", "output_path"], ["checklist_export", "path", "output_path"], ["checklist_compare", "before", "after"]]) {
-    assert.equal(decide({ name, args: { [one]: inside, [two]: join(allowed, "b.txt") } }, rules).decision, "allow", name);
-    for (const args of [{ [one]: inside, [two]: outside }, { [one]: outside, [two]: inside }]) assert.equal(decide({ name, args }, rules).decision, "ask", `${name} ${JSON.stringify(args)}`);
-  }
   for (const name of ["tracker_export", "batch_export"]) {
     assert.equal(decide({ name, args: { output_path: inside } }, rules).decision, "allow", name);
     assert.equal(decide({ name, args: { output_path: outside } }, rules).decision, "ask", name);
   }
-  // Only a tool that declares them has paths in before and after (test/stig-checklists.test.js runs a custom tool).
+  // Arguments such as before and after can hold dates, so they are not paths.
   assert.equal(decide({ name: "purge_mail", args: { before: inside, after: inside } }, rules).decision, "ask");
   // A file a call only reads is not a path an allow rule is about: the rule does not start to cover uploads.
   assert.equal(decide({ name: "browser", args: { operation: "upload", files: [inside] } }, rules).decision, "ask");
