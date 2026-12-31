@@ -37,3 +37,5 @@ site/demo-inputs.json linguist-generated -diff
 /site/worker export-ignore
 # The issue relay runs on Cloudflare only. Gizmo ships the shared report schema.
 /site/feedback export-ignore
+# PDF.js decoders, byte for byte (src/ocr/decoders).
+*.wasm binary

@@ -15,11 +15,12 @@ import { flatPicture, pngFile, scanPdf } from "./fixtures/ocr/scan-pdf.js";
 import { readPng } from "../src/ocr/png.js";
 import { jpegAsPdf, readJpegHeader } from "../src/ocr/jpeg.js";
 import { cleanPage, createRaster, rotateRaster } from "../src/ocr/raster.js";
+import { pageRanges } from "../src/core/page-ranges.js";
 import { looksTabular } from "../src/ocr/engine.js";
 
 const { workspace } = fixtureHome("ocr", { workspace: true, env: { ...modelEnv, GIZMO_LOG: "1" } });
 const { LIMITS, pageList, readScan } = await import("../src/ocr/host.js");
-const { default: scans, pageRanges, scanResult } = await import("../src/features/scans.js");
+const { default: scans, scanResult } = await import("../src/features/scans.js");
 const { TOOL_REGISTRY } = await import("../src/tools.js");
 const { setLab } = await import("../src/labs/store.js");
 const features = await import("../src/features/index.js");
@@ -323,7 +324,7 @@ test("with the Lab off there is no tool and PDFs read exactly as before", async 
   try {
     const on = await TOOL_REGISTRY.extract_document({ path });
     assert.deepEqual(on.items, off.items);
-    assert.deepEqual(on.warnings, ["Page 2 has no extractable text layer (possibly image-only); read_scanned_pages can read scanned pages."]);
+    assert.equal(on.warnings[0], "Page 2 has no extractable text layer (possibly image-only); read_scanned_pages can read scanned pages.");
     assert.ok(names([...ALL_TOOL_DEFINITIONS]).includes("read_scanned_pages"));
   } finally { await setLab("read-scans", false); }
   assert.deepEqual((await TOOL_REGISTRY.extract_document({ path })).warnings, off.warnings);

@@ -4,14 +4,14 @@
 // nothing here uses the network. Runs in the OCR worker (src/ocr/worker.js).
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
-import { cleanPage, rotateRaster } from "./raster.js";
+import { cleanPage, hasInk, rotateRaster, unreadLetters, wordMarks } from "./raster.js";
 
 const PROGRAM = new URL("tesseract-core.wasm", import.meta.resolve("tesseract-wasm"));
 const LANGUAGE = new URL(import.meta.resolve("@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz"));
 const MAX_LANGUAGE_BYTES = 20_000_000;
 
-// Tesseract's page layouts: found by itself, or one block of lines.
-const AUTOMATIC = "3", ONE_BLOCK = "6";
+// Tesseract's page layouts: found by itself, one block of lines, or one line.
+const AUTOMATIC = "3", ONE_BLOCK = "6", ONE_LINE = "7";
 const LINE_END = 2;
 // Under this, a page may be sideways or upside down, and is turned to check.
 const DOUBTFUL = 0.7;
@@ -35,14 +35,46 @@ function recognize(engine, raster, layout) {
   load(engine, raster);
   // The engine resets the layout with each image.
   engine.setVariable("tessedit_pageseg_mode", layout);
-  const lines = [];
+  const lines = [], empty = [];
   let line = [];
   for (const { text, confidence, rect, flags } of engine.getTextBoxes("word")) {
     if (text.trim()) line.push({ text: text.trim(), confidence, ...rect });
+    else empty.push(rect);
     if (flags & LINE_END && line.length) { lines.push(line); line = []; }
   }
   if (line.length) lines.push(line);
-  return { lines, confidence: meanConfidence(lines.flat()), words: lines.flat().length };
+  joinPieces(lines);
+  return { lines, empty, confidence: meanConfidence(lines.flat()), words: lines.flat().length };
+}
+
+const height = ({ top, bottom }) => bottom - top;
+const box = (words) => ({ left: Math.min(...words.map(({ left }) => left)), right: Math.max(...words.map(({ right }) => right)),
+  top: Math.min(...words.map(({ top }) => top)), bottom: Math.max(...words.map(({ bottom }) => bottom)) });
+
+// The automatic layout can cut a line in pieces and list them apart. Pieces
+// on one line with no more than a word's space between them are put together;
+// columns stand further apart.
+export function joinPieces(lines) {
+  const boxes = lines.map(box);
+  for (let index = 0; index < lines.length; index++) for (let other = 0; other < lines.length; other++) {
+    if (other === index || !lines[index].length || !lines[other].length) continue;
+    const a = boxes[index], b = boxes[other], tall = Math.min(height(a), height(b)), gap = b.left - a.right;
+    const together = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > tall * 0.6 && Math.max(height(a), height(b)) < tall * 2;
+    if (!together || gap < -tall * 0.5 || gap > tall * 0.8) continue;
+    const joined = [...lines[index], ...lines[other]], at = Math.min(index, other);
+    // Cut inside a word.
+    if (gap < tall * 0.08) {
+      const [before, after] = joined.splice(lines[index].length - 1, 2);
+      joined.splice(lines[index].length - 1, 0, { ...before, ...box([before, after]), text: before.text + after.text, confidence: Math.min(before.confidence, after.confidence) });
+    }
+    lines[Math.max(index, other)] = [];
+    lines[at] = joined;
+    boxes[at] = box(joined);
+    // Look for the next piece from the start.
+    index = at - 1;
+    break;
+  }
+  for (let index = lines.length - 1; index >= 0; index--) if (!lines[index].length) lines.splice(index, 1);
 }
 
 // Longer words count for more.
@@ -66,14 +98,43 @@ export function looksTabular(lines) {
   return rows.filter((row) => row.length > 1 && row.reduce((sum, { words }) => sum + words, 0) / row.length <= 3).length >= 3;
 }
 
-function read(engine, { raster, grid }) {
-  const first = recognize(engine, raster, grid ? ONE_BLOCK : AUTOMATIC);
-  if (grid || !looksTabular(first.lines)) return first;
-  const second = recognize(engine, raster, ONE_BLOCK);
-  return second.words >= first.words && second.confidence > first.confidence - 0.1 ? second : first;
+const letters = ({ lines }) => lines.flat().reduce((sum, { text }) => sum + text.length, 0);
+// What the engine left out: rows of marks outside the words, when there are
+// enough to matter, and pieces of a line it cut off and returned without text.
+function missedLetters(raster, result) {
+  const words = result.lines.flat(), missed = unreadLetters(raster, words);
+  const holes = result.empty.filter((rect) => words.some((word) => {
+    const tall = Math.min(height(word), height(rect) * 2);
+    return height(rect) < height(word) * 2 && Math.min(word.bottom, rect.bottom) - Math.max(word.top, rect.top) > height(rect) * 0.6 &&
+      word.left - rect.right < tall && rect.left - word.right < tall;
+  }) && hasInk(raster, rect, words)).length;
+  return (missed >= Math.min(20, Math.max(8, letters(result) * 0.02)) ? missed : 0) + holes;
 }
 
-const height = ({ top, bottom }) => bottom - top;
+const layoutFor = (grid) => (grid ? ONE_BLOCK : AUTOMATIC);
+
+// Reads a page again in the other layout when the first left something out or
+// took a table for columns, and keeps the better result.
+function settle(engine, { raster, grid }, first) {
+  first.missed = missedLetters(raster, first);
+  if (!first.missed && (grid || !looksTabular(first.lines))) return first;
+  const second = recognize(engine, raster, layoutFor(!grid));
+  second.missed = missedLetters(raster, second);
+  second.across = !grid;
+  if (first.missed !== second.missed) return second.missed < first.missed && second.confidence > first.confidence - 0.2 ? second : first;
+  return !grid && second.words >= first.words * 0.97 && second.confidence > first.confidence - 0.1 ? second : first;
+}
+
+// Whether several pieces of text stand beside each other, as columns, a table
+// or a form do. The engine cannot tell which, so their order is a guess.
+export function sideBySide(lines) {
+  const pieces = lines.flatMap((words) => {
+    const tall = Math.max(...words.map(height)), parts = [[words[0]]];
+    for (const word of words.slice(1)) { if (word.left - parts.at(-1).at(-1).right > tall * 1.5) parts.push([word]); else parts.at(-1).push(word); }
+    return parts.map(box);
+  });
+  return pieces.filter((a) => pieces.some((b) => b.left - a.right > height(a) * 0.8 && Math.abs(a.top + a.bottom - b.top - b.bottom) / 2 < Math.max(height(a), height(b)) * 1.3)).length >= 3;
+}
 
 // Lines as read, a tab for a wide gap (a table's columns) and an empty line
 // for a wide space between lines.
@@ -91,19 +152,54 @@ function pageText(lines) {
   return text;
 }
 
-// Reads one page: { blank: true } or { text, confidence, words, turned }.
+// The engine can read lines that run up or down the page, but their words then
+// come in the wrong order. Such words are taller than they are wide.
+const sideways = ({ lines }) => {
+  const long = lines.flat().filter(({ text }) => text.length >= 4);
+  return long.length > 0 && long.filter((word) => height(word) > word.right - word.left).length > long.length / 2;
+};
+
+// The engine sometimes gives a digit twice ("1563.60" for 153.60) and is sure
+// of it. A number with more characters than there are on the page is read again
+// by itself, and called unsure when that does not settle it.
+const NUMBER = /^[$€£(-]{0,2}\d[\d.,/-]*\d[)]?$/;
+const MAX_READ_AGAIN = 60;
+function checkNumbers(engine, raster, words) {
+  let again = 0;
+  for (const word of words) {
+    if (!NUMBER.test(word.text)) continue;
+    const { raster: alone, count } = wordMarks(raster, word);
+    if (word.text.length <= count) continue;
+    const text = ++again > MAX_READ_AGAIN ? "" : recognize(engine, alone, ONE_LINE).lines.flat().map((part) => part.text).join("");
+    if (text.length === count && NUMBER.test(text)) word.text = text;
+    else word.confidence = Math.min(word.confidence, 0.5);
+  }
+}
+
+// Several long words read with confidence: the page is the right way up,
+// however poor the rest is.
+const upright = ({ lines }) => lines.flat().filter(({ text, confidence }) => confidence > 0.85 && /^[a-z]{4,}$/i.test(text)).length >= 6;
+
+// Reads one page: { blank: true } or { text, confidence, words, turned,
+// missed, columns, letter }. missed is set when marks that look like letters
+// were not read; columns is "across" or "down" when text stands side by side
+// and was read that way; letter is the usual height of a word in pixels.
 export function readPage(engine, page) {
   const clean = cleanPage(page);
-  if (clean.blank) return { blank: true };
-  let best = { ...read(engine, clean), turned: 0 };
-  if (best.confidence < DOUBTFUL) {
-    for (const turned of [90, 180, 270]) {
-      const result = read(engine, { grid: clean.grid, raster: rotateRaster(clean.raster, turned) });
-      if (result.confidence > best.confidence + 0.1) best = { ...result, turned };
-      if (best.confidence >= DOUBTFUL) break;
-    }
+  if (clean.blank && !clean.unread) return { blank: true };
+  const layout = layoutFor(clean.grid);
+  let best = { ...recognize(engine, clean.raster, layout), turned: 0, raster: clean.raster };
+  const turns = sideways(best) ? [90, 270] : best.confidence < DOUBTFUL && !upright(best) ? [180, 90, 270] : [];
+  for (const turned of turns) {
+    const raster = rotateRaster(clean.raster, turned), result = recognize(engine, raster, layout);
+    if (sideways(result)) continue;
+    if (result.confidence > best.confidence + (sideways(best) ? -0.1 : 0.1)) best = { ...result, turned, raster };
+    if (!sideways(best) && (best.confidence >= DOUBTFUL || upright(best))) break;
   }
-  const words = best.lines.flat();
-  return { text: pageText(best.lines), confidence: best.confidence, turned: best.turned,
-    words: words.map(({ text, confidence }) => ({ text, confidence })) };
+  const { turned, raster } = best, result = settle(engine, { raster, grid: clean.grid }, { ...best, across: clean.grid });
+  checkNumbers(engine, raster, result.lines.flat());
+  const heights = result.lines.flat().map(height).sort((a, b) => a - b);
+  return { text: pageText(result.lines), letter: heights[heights.length >> 1], confidence: result.confidence, turned, missed: result.missed > 0 || clean.unread,
+    columns: sideBySide(result.lines) ? (result.across ? "across" : "down") : null,
+    words: result.lines.flat().map(({ text, confidence }) => ({ text, confidence })) };
 }

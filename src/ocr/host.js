@@ -136,8 +136,8 @@ export async function readScan({ path, pages }, { signal, limits = LIMITS, worke
     const options = { signal, deadline: Date.now() + limits.callMs, limits, workerUrl };
     let remaining = asked;
     for (let failures = 0; ;) {
-      const limit = MAX_OCR_PAGES - found.pages.filter(({ hasText }) => !hasText).length;
-      const result = await runWorker({ path: full, expected: found.document?.sha ?? null, pages: remaining, limit }, found, options);
+      const limit = MAX_OCR_PAGES - found.pages.filter(({ hasText, text, unread }) => !hasText || text || unread).length;
+      const result = await runWorker({ path: full, expected: found.document?.sha ?? null, pages: remaining, named: asked !== null, limit }, found, options);
       if (result.finished) return found;
       if (result.reason === "call") { found.leftOutFrom = result.page; found.outOfTime = true; return found; }
       found.pages.push({ page: result.page, unread: REASONS[result.reason] });

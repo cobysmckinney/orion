@@ -52,7 +52,7 @@ test("the source archive contains one application bundle, its launcher, worker e
     "src/result-store-worker.js",
     "src/script-check-worker.ps1", "src/skills/ask_bot.md", "src/dictation/parakeet-model.json", "src/dictation/worker.js",
     "src/desktop/pdf-print-main.js", "src/pdf-worker.js", "src/ocr/worker.js", "src/ocr/engine.js",
-    "src/ocr/jpeg.js", "src/ocr/limits.js", "src/ocr/page-images.js", "src/ocr/png.js", "src/ocr/raster.js", "src/artifacts/preview-worker.js", "src/session-writer.js", "scripts/install-orion.ps1", "README.md"];
+    "src/ocr/jpeg.js", "src/ocr/limits.js", "src/ocr/page-images.js", "src/ocr/png.js", "src/ocr/raster.js", "src/ocr/decoders/jbig2.wasm", "src/ocr/decoders/openjpeg.wasm", "src/ocr/decoders/LICENSE_OPENJPEG", "src/artifacts/preview-worker.js", "src/session-writer.js", "scripts/install-orion.ps1", "README.md"];
   for (const path of required) assert.ok(paths.includes(path), path);
   assert.ok(!paths.some((path) => /^(?:site\/|eval\/|src\/desktop\/renderer\/|src\/agent\/|node_modules\/)/.test(path)));
   // New workers need their own entry. Check the exact set, so an extra

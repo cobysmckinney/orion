@@ -2,6 +2,7 @@
 // before anything is unpacked, and unpacking stops at the bytes that size
 // needs, so a small file cannot expand without bound.
 import { inflateSync } from "node:zlib";
+import { onPlainGround } from "./raster.js";
 
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
@@ -71,7 +72,8 @@ function pixelReader({ depth, color, palette, transparency }) {
   return (row, x) => [luma(sample(row, x * step), sample(row, x * step + 1), sample(row, x * step + 2)), step === 4 ? sample(row, x * 4 + 3) : 255];
 }
 
-// Returns { width, height, gray } drawn on white.
+// Returns { width, height, gray, pale }, clear parts drawn on white, or on
+// black behind light marks. pale: some marks cannot be seen on either.
 export function readPng(bytes, maxPixels) {
   const found = chunks(bytes), header = readHeader(found.header);
   const { width, height, bits, interlace } = header;
@@ -86,7 +88,7 @@ export function readPng(bytes, maxPixels) {
   if (data.length !== expected) throw damaged();
   const read = pixelReader({ ...header, ...found }), step = Math.max(1, bits >> 3);
   const gray = new Uint8Array(width * height);
-  let at = 0;
+  let at = 0, alpha = null;
   for (const pass of passes) {
     let before = null;
     for (let line = 0; line < pass.rows; line++) {
@@ -94,11 +96,13 @@ export function readPng(bytes, maxPixels) {
       unfilter(data[at], row, before, step);
       for (let column = 0; column < pass.columns; column++) {
         const [value, opacity] = read(row, column);
-        gray[(pass.y + line * pass.dy) * width + pass.x + column * pass.dx] = opacity === 255 ? value : (value * opacity + 255 * (255 - opacity)) / 255;
+        const to = (pass.y + line * pass.dy) * width + pass.x + column * pass.dx;
+        gray[to] = value;
+        if (opacity !== 255) (alpha ??= new Uint8Array(gray.length).fill(255))[to] = opacity;
       }
       before = row;
       at += pass.stride + 1;
     }
   }
-  return { width, height, gray };
+  return { width, height, pale: onPlainGround({ gray, alpha }), gray };
 }

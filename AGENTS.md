@@ -315,7 +315,10 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   lockfile: no canvas or other native module, no program, no download and no
   network. The host (src/ocr/host.js) stops the worker for time, memory and
   Cancel. OCR text is always labeled as OCR, with its confidence and the pages
-  left out, and is never joined with text extract_document returns.
+  left out, and is never joined with text extract_document returns. A page is
+  complete only when nothing on it is known to be unread: report marks, shapes,
+  annotations and pictures left out. PDF.js's picture decoders ship in
+  src/ocr/decoders, where no updater trims them.
 - What Gizmo can say about itself (src/features/gizmo.js, gizmo-open.js, a Lab,
   #1540) is read in src/self/. Secrets are only configured or not, an address
   only its host, problems only the listed sentences (src/self/problems.js):

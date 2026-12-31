@@ -3,19 +3,22 @@
 import { crc32, deflateSync } from "node:zlib";
 
 // picture: { width, height, data, filter, space, bits, extra } or null.
-// A page is { picture, content, width, height, rotate, font }. Without
-// content the picture fills the page.
+// A page is { picture, content, width, height, rotate, annotations }. Without
+// content the picture fills the page. annotations are dictionaries' entries;
+// their appearance shows the picture when stamp is set.
 export function scanPdf(pages) {
   const objects = ["", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
   const add = (value) => objects.push(value);
   const stream = (dictionary, data) => Buffer.concat([Buffer.from(`<< ${dictionary} /Length ${data.length} >>\nstream\n`, "latin1"), data, Buffer.from("\nendstream")]);
-  const kids = pages.map(({ picture = null, content, contentFilter = "", width = 650, height = 280, rotate = 0 }) => {
+  const kids = pages.map(({ picture = null, content, contentFilter = "", width = 650, height = 280, rotate = 0, annotations = [], stamp = false }) => {
     const image = picture && add(stream(`/Type /XObject /Subtype /Image /Width ${picture.width} /Height ${picture.height} ` +
       `${picture.space === null ? "" : `/ColorSpace /${picture.space ?? "DeviceGray"}`} /BitsPerComponent ${picture.bits ?? 8} /Filter /${picture.filter ?? "FlateDecode"} ${picture.extra ?? ""}`, picture.data));
     const commands = Buffer.isBuffer(content) ? content : Buffer.from(content ?? (picture ? `q ${width} 0 0 ${height} 0 0 cm /Im1 Do Q` : ""));
     const contents = add(stream(contentFilter, commands));
+    const shown = stamp && add(stream(`/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /Im1 ${image} 0 R >> >>`, Buffer.from("/Im1 Do")));
+    const notes = annotations.map((entries) => add(`<< /Type /Annot /Rect [40 40 600 240] ${shown ? `/AP << /N ${shown} 0 R >>` : ""} ${entries} >>`));
     return add(`<< /Type /Page /Parent 2 0 R /Rotate ${rotate} /MediaBox [0 0 ${width} ${height}] ` +
-      `/Resources << /Font << /F1 3 0 R >> ${image ? `/XObject << /Im1 ${image} 0 R >>` : ""} >> /Contents ${contents} 0 R >>`);
+      `/Resources << /Font << /F1 3 0 R >> ${image ? `/XObject << /Im1 ${image} 0 R >>` : ""} >> /Contents ${contents} 0 R /Annots [${notes.map((id) => `${id} 0 R`).join(" ")}] >>`);
   });
   objects[0] = "<< /Type /Catalog /Pages 2 0 R >>";
   objects[1] = `<< /Type /Pages /Kids [${kids.map((id) => `${id} 0 R`).join(" ")}] /Count ${kids.length} >>`;

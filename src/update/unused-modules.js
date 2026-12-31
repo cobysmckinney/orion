@@ -60,8 +60,8 @@ export function removeUnusedFiles(nodeModules) {
 
 // The text and OCR workers use the legacy Node entry and its adjacent worker.
 // They never load the viewer, sandbox, drawing code, fonts or web resources.
-// OCR also needs the WebAssembly decoders for fax, JBIG2 and JPEG 2000
-// pictures, which are what many scanners write.
+// The picture decoders OCR needs ship with Gizmo (src/ocr/decoders), so that
+// no updater can trim them.
 // Limit this to newly installed dependencies of the reviewed PDF.js version.
 // A different version keeps all its files until its paths are reviewed.
 export function trimPdfDistribution(nodeModules) {
@@ -81,11 +81,10 @@ export function trimPdfDistribution(nodeModules) {
   for (const file of files) {
     if (file.isFile() && !required.includes(file.name)) unlinkSync(join(build, file.name));
   }
-  for (const name of ["build", "cmaps", "iccs", "image_decoders", "standard_fonts", "types", "web", "webpack.mjs"]) {
+  for (const name of ["build", "cmaps", "iccs", "image_decoders", "standard_fonts", "types", "wasm", "web", "webpack.mjs"]) {
     removeTreeSync(join(folder, name), { maxRetries: 3 });
   }
   for (const name of ["image_decoders", "web", "webpack.mjs"]) removeTreeSync(join(legacy, name), { maxRetries: 3 });
-  keepOnly(join(folder, "wasm"), (name) => ["jbig2.wasm", "openjpeg.wasm"].includes(name) || /^LICENSE_.*(JBIG2|OPENJPEG)$/.test(name));
 }
 
 // Removes the files directly in a folder that keep does not name.

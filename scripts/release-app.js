@@ -211,7 +211,7 @@ function retain(path) {
   if (!path.startsWith("src/")) return false;
   const name = path.slice(4);
   return BOOT.has(name) || INDEPENDENT.has(name) || name.startsWith("desktop/dist/") ||
-    name.startsWith("desktop/icons/") || name.startsWith("skills/") ||
+    name.startsWith("desktop/icons/") || name.startsWith("ocr/decoders/") || name.startsWith("skills/") ||
     ["desktop/crashed.html", "desktop/preload.cjs", "desktop/electron-runtime.json",
       "dictation/parakeet-model.json", "script-check-worker.ps1"].includes(name);
 }
