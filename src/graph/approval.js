@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { htmlToText } from "../web.js";
 import { isRecord as isObject } from "../is-record.js";
 import { batchRequests, classifyGraphRequest, isGraphBatch, normalizeMethod, parseGraphPath, propertyValues as fields, repeatsPropertyNames, segmentName } from "./policy.js";
+import { fileDigest, readRequestBody } from "./request-body.js";
 import { publicCloudName } from "./clouds.js";
 import { todoListReason } from "./todo-lists.js";
 
@@ -24,8 +25,8 @@ const LOOKUP_TIMEOUT_MS = 8_000;
 const DRIVE_SHARE_ACTIONS = new Set(["invite", "createlink"]);
 const LOOKUPS = {
   messages: {
-    select: "subject,from,toRecipients,ccRecipients,bccRecipients,body,bodyPreview,isDraft,hasAttachments",
-    expand: "attachments($select=name,size)", headers: { Prefer: 'outlook.body-content-type="text"' }, describe: describeMessage,
+    select: "subject,from,sender,replyTo,toRecipients,ccRecipients,bccRecipients,body,bodyPreview,isDraft,hasAttachments,isReadReceiptRequested",
+    expand: "attachments($select=name,size)", headers: { Prefer: 'outlook.body-content-type="text"' }, describe: describeSavedMessage,
     label: (data) => `message${data?.isDraft === true ? " (a draft)" : ""}`,
   },
   events: { select: "subject,start,end,organizer,attendees,location", describe: describeEvent, label: () => "event" },
@@ -33,16 +34,59 @@ const LOOKUPS = {
     select: "name,parentReference,folder,size", describe: describeDriveItem,
     label: (data) => field(data, "folder") ? "folder" : "file",
   },
+  messageRule: { describe: describeRule, label: () => "inbox rule" },
+  mailboxSettings: { describe: (data, limits) => describeAutomaticReplies(field(data, "automaticrepliessetting"), limits), label: () => "saved automatic reply" },
 };
 
-const flat = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
-const clip = (value, limit) => { const text = flat(value); return text.length > limit ? `${text.slice(0, limit)}…` : text; };
+// One line. Direction marks go too: they can make an address read as another.
+const flat = (value) => String(value ?? "").replace(/[\p{Cc}\p{Bidi_Control}\s]+/gu, " ").trim();
+// A preview that is cut always says how much is not shown.
+function clip(value, limit) {
+  const text = flat(value);
+  if (text.length <= limit) return text;
+  return `${text.slice(0, limit)}… (${(text.length - limit).toLocaleString("en-US")} more characters not shown)`;
+}
 
 // A text line that says so when it shows only the beginning.
 function textLine(label, value, limit) {
-  const text = flat(value);
-  if (text.length <= limit) return `${label}: ${text}`;
-  return `${label} (the first ${limit.toLocaleString("en-US")} of ${text.length.toLocaleString("en-US")} characters): ${text.slice(0, limit)}…`;
+  const { length } = flat(value);
+  const first = length > limit ? ` (the first ${limit.toLocaleString("en-US")} of ${length.toLocaleString("en-US")} characters)` : "";
+  return `${label}${first}: ${clip(value, limit)}`;
+}
+
+const MAX_ADDRESS_PART = 320;
+const ADDRESS_ENDS = new Set([..."\"<>(),;:@ "]);
+
+// Every email address written anywhere in one line of text. Looks only around
+// each "@", since the text can hold megabytes of attachment without one.
+function addressesIn(text) {
+  const found = [];
+  for (let at = text.indexOf("@"); at >= 0; at = text.indexOf("@", at + 1)) {
+    let from = at, to = at + 1;
+    // "odd name"@example.com
+    if (text[at - 1] === '"') from = Math.max(text.lastIndexOf('"', at - 2), at - MAX_ADDRESS_PART, 0);
+    else while (from > 0 && at - from < MAX_ADDRESS_PART && !ADDRESS_ENDS.has(text[from - 1])) from--;
+    while (to < text.length && to - at <= MAX_ADDRESS_PART && !ADDRESS_ENDS.has(text[to])) to++;
+    if (from < at && to > at + 1) found.push(text.slice(from, to));
+  }
+  return found;
+}
+
+// The addresses in every text of a JSON value, and in its property names.
+function addressesOf(value) {
+  if (typeof value === "string") return addressesIn(flat(value));
+  if (!value || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([key, inner]) => [...(/@odata\./i.test(key) ? [] : addressesIn(flat(key))), ...addressesOf(inner)]);
+}
+
+// JSON Gizmo has no better words for. Recipients under a known name are
+// listed before it; an address anywhere else is never cut off unseen.
+function jsonLines(value, limit, label = "") {
+  const text = flat(JSON.stringify(value, null, 1));
+  // Whole addresses are compared, and one cut off at the edge is not shown.
+  const shown = new Set(text.length > limit ? addressesIn(text.slice(0, limit).replace(/[^\s"<>(),;:]+$/, "")) : []);
+  const hidden = text.length > limit ? [...new Set(addressesOf(value))].filter((address) => !shown.has(address)) : [];
+  return [`${label}${clip(text, limit)}`, ...(hidden.length ? [`Addresses in the part not shown: ${hidden.join(", ")}`] : [])];
 }
 
 // Graph binds JSON property names without regard to case, as the policy
@@ -57,7 +101,9 @@ const field = (object, name) => fields(object, name)[0];
 // was given.
 const RECIPIENT_FIELDS = new Map([
   ["torecipients", "To"], ["ccrecipients", "Cc"], ["bccrecipients", "Bcc"], ["replyto", "Reply-To"], ["attendees", "Attendees"],
-  ["recipients", "Recipients"],
+  ["recipients", "Recipients"], ["newparticipants", "New participants"],
+  ["forwardto", "Forwards to"], ["redirectto", "Redirects to"], ["forwardasattachmentto", "Forwards as an attachment to"],
+  ["notificationurl", "Sends notifications to"], ["lifecyclenotificationurl", "Sends notifications to"],
 ]);
 const DRIVE_RECIPIENT_FIELDS = [
   ["email", (value) => value],
@@ -79,16 +125,21 @@ function drivePerson(entry) {
   return values.map(({ value, format }) => ({ text: flat(value), format })).filter(({ text }) => text).map(({ text, format }) => format(text)).join(" / ");
 }
 
+// What Gizmo cannot read as a person, in full.
+const asGiven = (value) => flat(JSON.stringify(value));
+
 function person(entry) {
+  // A property named twice in different case: Graph could read either.
+  if (isObject(entry) && repeatsPropertyNames(JSON.stringify(entry))) return asGiven(entry);
   const mail = mailPerson(entry);
   const drive = drivePerson(entry);
   if (mail && drive) return mail === drive ? mail : `${mail} / ${drive}`;
-  return mail || drive || JSON.stringify(entry);
+  return mail || drive || asGiven(entry);
 }
 
 function people(label, list) {
   if (list === undefined || list === null || (Array.isArray(list) && !list.length)) return [];
-  if (!Array.isArray(list)) return [`${label}: ${JSON.stringify(list)}`];
+  if (!Array.isArray(list)) return [`${label}: ${asGiven(list)}`];
   return [`${label}: ${list.map(person).join(", ")}`];
 }
 
@@ -103,11 +154,15 @@ function recipientLines(value) {
   });
 }
 
+// htmlToText reads web pages: it keeps the main part and leaves menus and
+// footers out. People who get an email see those too, so here they are text.
+const mailText = (html) => htmlToText(html.replace(/<(\/?)(?:main|article|body|nav|footer|button|select|textarea|noscript)\b/gi, "<$1div")).text;
+
 function bodyText(body) {
   if (typeof body === "string") return body;
   const content = field(body, "content");
   if (typeof content !== "string") return "";
-  return String(field(body, "contenttype")).toLowerCase() === "html" ? htmlToText(content).text : content;
+  return String(field(body, "contenttype")).toLowerCase() === "html" ? mailText(content) : content;
 }
 
 function byteSize(bytes) {
@@ -139,14 +194,44 @@ function attachmentLines(message) {
 function describeMessage(message = {}, limits = FULL_PREVIEW, recipients = recipientLines(message)) {
   const text = bodyText(field(message, "body")) || field(message, "bodypreview") || "";
   const from = field(message, "from");
+  const sender = field(message, "sender");
   const subject = field(message, "subject");
   return [
     ...(from ? people("From", [from]) : []),
+    ...(sender ? people("Sender", [sender]) : []),
     ...recipients,
     ...(typeof subject === "string" ? [`Subject: ${clip(subject, 200)}`] : []),
     ...attachmentLines(message),
     ...(flat(text) ? [textLine("Text", text, limits.text)] : []),
   ];
+}
+
+function describeSavedMessage(message, limits) {
+  return [...describeMessage(message, limits), ...(field(message, "isreadreceiptrequested") === true ? ["Asks for a read receipt: yes"] : [])];
+}
+
+// An email in MIME can ask for receipts and carry a second version of its text.
+function describeMime(mime, limits) {
+  return [
+    ...describeMessage(mime, limits),
+    ...people("Read receipts go to", mime.receiptsTo),
+    ...(mime.plainText ? [textLine("Plain-text version", mime.plainText, limits.text)] : []),
+  ];
+}
+
+// What a request sets that has no line of its own: everything except the
+// names in `shown`, and those too when their value is not what the line reads.
+// Short ones first, so a long one does not push them out of the preview.
+const MESSAGE_LINES = { from: Boolean, sender: Boolean, subject: isText, body: (body) => Boolean(flat(bodyText(body))), bodypreview: () => false, attachments: Array.isArray };
+const EVENT_LINES = { organizer: Boolean, subject: isText, body: MESSAGE_LINES.body, start: isObject, end: isObject };
+function isText(value) { return typeof value === "string"; }
+
+function otherSettings(value, shown, limits) {
+  const rest = Object.fromEntries(Object.entries(value).filter(([key, inner]) => {
+    const name = key.toLowerCase();
+    return !RECIPIENT_FIELDS.has(name) && !(Object.hasOwn(shown, name) && shown[name](inner));
+  }).sort(([, first], [, second]) => (JSON.stringify(first)?.length ?? 0) - (JSON.stringify(second)?.length ?? 0)));
+  return Object.keys(rest).length ? jsonLines(rest, limits.json, "Other settings: ") : [];
 }
 
 const when = (moment) => {
@@ -180,13 +265,56 @@ const commentLine = (body, limits) => {
   return typeof comment === "string" && flat(comment) ? [textLine("Comment", comment, limits.text)] : [];
 };
 
-// body_text that is a JSON object is what Graph reads, so it is described
-// like `body`. Other text that names recipients is shown in full: a long
-// preview must not cut them off.
+// An inbox rule: where it sends mail, then what else it does, and only then
+// which mail it does it to.
+function describeRule(rule = {}, limits = FULL_PREVIEW) {
+  const name = field(rule, "displayname");
+  const { actions = [], conditions = [], other = [] } = Object.groupBy(Object.entries(rule), ([key]) =>
+    /^actions$/i.test(key) ? "actions" : /^(?:conditions|exceptions)$/i.test(key) ? "conditions" : "other");
+  const settings = Object.fromEntries(other.filter(([key]) => !/^(?:displayname|id)$|^@odata\./i.test(key)));
+  const label = (key) => `${key[0].toUpperCase()}${key.slice(1).toLowerCase()}: `;
+  return [
+    ...recipientLines(rule),
+    ...(name === undefined ? [] : [`Rule: ${clip(typeof name === "string" ? name : JSON.stringify(name), 200)}`]),
+    ...actions.map(([key, value]) => [key, isObject(value) ? withoutRecipients(value) : value]).filter(([, value]) => !isObject(value) || Object.keys(value).length)
+      .flatMap(([key, value]) => jsonLines(value, limits.json, label(key))),
+    ...(Object.keys(settings).length ? jsonLines(settings, limits.json, "Settings: ") : []),
+    ...conditions.flatMap(([key, value]) => jsonLines(value, limits.json, label(key))),
+  ];
+}
+
+const withoutRecipients = (object) => Object.fromEntries(Object.entries(object).filter(([key]) => !RECIPIENT_FIELDS.has(key.toLowerCase())));
+
+const REPLY_FIELDS = [["internalreplymessage", "Reply inside your organization"], ["externalreplymessage", "Reply to people outside your organization"]];
+
+// Automatic replies: each reply on a line of its own, so a long one never
+// pushes the other out of the preview.
+function describeAutomaticReplies(setting, limits = FULL_PREVIEW) {
+  if (!isObject(setting)) return setting === undefined ? [] : jsonLines(setting, limits.json, "Automatic replies: ");
+  const known = new Set(REPLY_FIELDS.map(([key]) => key));
+  const rest = Object.fromEntries(Object.entries(setting).filter(([key]) => !known.has(key.toLowerCase()) && !key.startsWith("@odata.")));
+  return [
+    ...(Object.keys(rest).length ? jsonLines(rest, limits.json, "Automatic replies: ") : []),
+    ...REPLY_FIELDS.flatMap(([key, label]) => fields(setting, key).map((reply) => {
+      const html = typeof reply === "string" ? reply : JSON.stringify(reply);
+      return textLine(label, mailText(html) || html || "(empty)", limits.text);
+    })),
+  ];
+}
+
+const REPLIES_PATH = "automaticrepliessetting";
+function describeMailboxSettings(body, limits, names) {
+  if (names.at(-1) === REPLIES_PATH) return describeAutomaticReplies(body, limits);
+  const rest = Object.fromEntries(Object.entries(body).filter(([key]) => key.toLowerCase() !== REPLIES_PATH));
+  return [
+    ...fields(body, REPLIES_PATH).flatMap((setting) => describeAutomaticReplies(setting, limits)),
+    ...(Object.keys(rest).length ? jsonLines(rest, limits.json) : []),
+  ];
+}
+
+// Text that is not JSON Gizmo can read, sent where that is allowed. Text
+// that names recipients is shown in full: a preview must not cut them off.
 function describeBodyText(text, limits) {
-  let parsed;
-  try { parsed = JSON.parse(text); } catch { /* plain text */ }
-  if (isObject(parsed) && !repeatsPropertyNames(text)) return describeObject(parsed, limits);
   if (/recipients|replyto|attendees/i.test(text)) return [`Text (shown in full: it names recipients): ${flat(text)}`];
   return [textLine("Text", text, limits.text)];
 }
@@ -196,22 +324,37 @@ function describeObject(body, limits) {
   const recipients = recipientLines(body);
   // Reply and forward carry a comment beside (or instead of) the message.
   const message = fields(body, "message").find(isObject);
-  if (message) return [...describeMessage(message, limits, recipients), ...commentLine(body, limits)];
-  if (looksLikeMessage(body)) return [...describeMessage(body, limits, recipients), ...commentLine(body, limits)];
-  if (looksLikeEvent(body)) return describeEvent(body, limits, recipients);
+  if (message) {
+    return [...describeMessage(message, limits, recipients), ...commentLine(body, limits), ...otherSettings(message, MESSAGE_LINES, limits),
+      ...otherSettings(body, { message: isObject, comment: isText }, limits)];
+  }
+  if (looksLikeMessage(body)) {
+    return [...describeMessage(body, limits, recipients), ...commentLine(body, limits), ...otherSettings(body, { ...MESSAGE_LINES, comment: isText }, limits)];
+  }
+  if (looksLikeEvent(body)) return [...describeEvent(body, limits, recipients), ...otherSettings(body, EVENT_LINES, limits)];
   if (Object.keys(body).length === 1 && commentLine(body, limits).length) return commentLine(body, limits);
-  return [...recipients, clip(JSON.stringify(body, null, 1), limits.json)];
+  return [...recipients, ...jsonLines(body, limits.json)];
 }
 
-// Lines describing what the request itself carries.
-function describeBody(args, limits = FULL_PREVIEW) {
-  if (typeof args.body_file === "string") return [`Uploads the local file: ${clip(args.body_file, 300)}`];
+function describeValue(value, limits, names) {
+  if (!isObject(value)) return [...recipientLines(value), ...jsonLines(value, limits.json)];
+  if (names.includes("messagerules")) return describeRule(value, limits);
+  if (names.includes("mailboxsettings")) return describeMailboxSettings(value, limits, names);
+  if (names.includes("calendarpermissions") && field(value, "emailaddress") !== undefined) {
+    return [...people("Shares with", [value]), ...describeObject(value, limits)];
+  }
+  return describeObject(value, limits);
+}
+
+// Lines describing what the request itself carries. `read` is its body as
+// src/graph/request-body.js read it.
+function describeBody(args, read, names, limits = FULL_PREVIEW) {
+  const says = read.mime ? describeMime(read.mime, limits) : read.value ? describeValue(read.value, limits, names) : [];
+  if (typeof args.body_file === "string") return [`${says.length ? "Sends what is in" : "Uploads"} the local file: ${clip(args.body_file, 300)}`, ...says];
   if (typeof args.attachment_file === "string") return [`Attaches the local file: ${clip(args.attachment_file, 300)}`];
-  if (typeof args.body_text === "string") return describeBodyText(args.body_text, limits);
-  const body = args.body;
-  if (!body || typeof body !== "object") return [];
-  if (Array.isArray(body)) return [...recipientLines(body), clip(JSON.stringify(body, null, 1), limits.json)];
-  return describeObject(body, limits);
+  if (says.length) return says;
+  const text = args.body_text ?? args.body;
+  return typeof text === "string" ? describeBodyText(text, limits) : [];
 }
 
 function driveLocation(item) {
@@ -250,25 +393,41 @@ function actedOnDriveItem(segments) {
     || (segmentName(parent) === "drives" && /\([^)]+\)$/.test(parent))
     || (itemsAt >= 2 && segmentName(segments[itemsAt - 2]) === "drives" && !/\([^)]+\)$/.test(segments[itemsAt - 2]));
   if (!underDrive) return null;
-  return { kind: "driveItem", path: `/${segments.slice(0, actionAt).map(encodeURIComponent).join("/")}` };
+  return { kind: "driveItem", path: pathTo(segments, actionAt - 1) };
 }
 
-// The message, event or shared drive item a path acts on: { kind, path }, or
-// null. The item is the segment after the collection, or a key in parentheses
-// on it: messages/AAMk… and messages('AAMk…') are the same message.
-function actedOnItem(segments) {
-  for (const kind of ["messages", "events"]) {
-    const at = segments.findLastIndex((segment) => segmentName(segment) === kind);
+// The saved automatic replies, when a change could put one to use that it
+// does not carry itself: turning them on sends the replies saved before.
+function actedOnReplies(segments, value) {
+  const at = segments.findIndex((segment) => segmentName(segment) === "mailboxsettings");
+  if (at < 0) return null;
+  const settings = segmentName(segments.at(-1)) === REPLIES_PATH ? [value] : fields(value, REPLIES_PATH);
+  const complete = (setting) => fields(setting, "status").some((status) => /^disabled$/i.test(status)) ||
+    REPLY_FIELDS.every(([key]) => typeof field(setting, key) === "string");
+  return settings.every(complete) ? null : { kind: "mailboxSettings", path: pathTo(segments, at) };
+}
+
+const pathTo = (segments, last) => `/${segments.slice(0, last + 1).map(encodeURIComponent).join("/")}`;
+
+// What a path acts on (a message, an event, an inbox rule, a shared drive
+// item, the saved automatic replies): { kind, path }, or null. The item is
+// the segment after the collection, or a key in parentheses on it:
+// messages/AAMk… and messages('AAMk…') are the same message.
+function actedOnItem(segments, value) {
+  const replies = actedOnReplies(segments, value);
+  if (replies) return replies;
+  for (const [name, kind] of [["messagerules", "messageRule"], ["messages", "messages"], ["events", "events"]]) {
+    const at = segments.findLastIndex((segment) => segmentName(segment) === name);
     if (at < 0) continue;
     const keyed = /\([^)]+\)$/.test(segments[at]);
     if (!keyed && segments.length <= at + 1) continue;
-    return { kind, path: `/${segments.slice(0, at + (keyed ? 1 : 2)).map(encodeURIComponent).join("/")}` };
+    return { kind, path: pathTo(segments, keyed ? at : at + 1) };
   }
   return actedOnDriveItem(segments);
 }
 
 const lookupArgs = (path, { select, expand, headers }, withExpand) => ({
-  method: "GET", path, query: { $select: select, ...(expand && withExpand ? { $expand: expand } : {}) }, ...(headers ? { headers } : {}),
+  method: "GET", path, ...(select ? { query: { $select: select, ...(expand && withExpand ? { $expand: expand } : {}) } } : {}), ...(headers ? { headers } : {}),
 });
 
 // Reads the item. When Graph rejects the request for the attachment list
@@ -290,14 +449,22 @@ function itemDigest(data) {
   return createHash("sha256").update(json).digest("hex");
 }
 
-async function describeTarget({ segments, version }, { lookup, targets }, limits = FULL_PREVIEW) {
-  const item = actedOnItem(segments);
+// Whether the item itself decides who is reached, so that a request on one
+// Gizmo could not show is not sent: the draft that is sent, the message that
+// is answered (its Reply-To), the rule or the saved reply that is put to use.
+function decidesWhoIsReached(item, method, action) {
+  if (item.kind === "messages") return ["send", "reply", "replyall"].includes(action);
+  return item.kind === "mailboxSettings" || (item.kind === "messageRule" && method !== "DELETE");
+}
+
+async function describeTarget({ segments, version, method, value }, { lookup, targets }, limits = FULL_PREVIEW) {
+  const item = actedOnItem(segments, value);
   if (!item || typeof lookup !== "function") return { lines: [], data: null };
   // Keep the request's API version for both the review and the later recheck.
   if (version === "beta") item.path = `/beta${item.path}`;
   const spec = LOOKUPS[item.kind];
   const draftSend = item.kind === "messages" && segmentName(segments.at(-1)) === "send";
-  const review = { item, draftSend, digest: null };
+  const review = { item, required: decidesWhoIsReached(item, method, segmentName(segments.at(-1))), digest: null };
   targets?.push(review);
   try {
     const found = await lookUpItem(item, lookup);
@@ -317,12 +484,14 @@ async function describeTarget({ segments, version }, { lookup, targets }, limits
 }
 
 // A draft send has no recipients in its arguments. It needs an inspected
-// draft. Other lookups are best effort, but when the user saw an item it
-// must still match their review. Never store the message or file metadata.
+// draft, as anything else does whose item decides who is reached
+// (decidesWhoIsReached). Other lookups are best effort, but when the user saw
+// an item it must still match their review. Never store the message or file
+// metadata.
 export async function graphTargetsCurrent(targets, lookup) {
-  for (const { item, draftSend, digest } of targets) {
+  for (const { item, required, digest } of targets) {
     if (!digest) {
-      if (draftSend) return false;
+      if (required) return false;
       continue;
     }
     try {
@@ -333,16 +502,17 @@ export async function graphTargetsCurrent(targets, lookup) {
   return true;
 }
 
-// One request of a $batch: its own line, and for a request that always asks,
-// why, what it carries and the item it acts on.
+// One request of a $batch: its own line and the people it names, and for a
+// request that always asks, why, what it carries and the item it acts on.
 async function describeBatchRequest(request, index, review, version) {
   const args = { method: request.method, path: request.url, body: request.body };
   const { effect, reasons } = classifyGraphRequest(args, { nested: true });
   const lines = [`Request ${index + 1}: ${normalizeMethod(request.method)} ${clip(request.url, 200)}`];
-  if (effect !== "outward") return lines;
+  if (effect !== "outward") return [...lines, ...recipientLines(request.body).map((line) => `  ${line}`)];
   const path = parseGraphPath(request.url, { relativeOnly: true, version });
-  const target = await describeTarget(path, review, BATCH_PREVIEW);
-  const detail = [...describeBody(args, BATCH_PREVIEW), ...target.lines];
+  const value = typeof request.body === "object" ? request.body : undefined;
+  const target = await describeTarget({ ...path, method: normalizeMethod(request.method), value }, review, BATCH_PREVIEW);
+  const detail = [...describeBody(args, { value }, path.segments.map(segmentName), BATCH_PREVIEW), ...target.lines];
   return [...lines, ...reasons.map((reason) => `  Always asks: ${reason}`), ...detail.map((line) => `  ${line}`)];
 }
 
@@ -385,7 +555,7 @@ const SHARING = { invite: "Share a file with other people", createlink: "Create 
 // draft send, the looked-up draft's recipient count): the method, the action
 // names in its path and the number of recipients, never a subject or message
 // text. null for a read.
-export function graphEffect(args = {}, { target = null } = {}) {
+export function graphEffect(args = {}, { target = null, says = args.body } = {}) {
   const { effect } = classifyGraphRequest(args);
   if (effect === "read") return null;
   const method = normalizeMethod(args.method);
@@ -400,7 +570,7 @@ export function graphEffect(args = {}, { target = null } = {}) {
   // Actions are terminal POSTs. A folder or item ID can have the same name.
   const action = method === "POST" ? names.at(-1) : "";
   if (Object.hasOwn(MAIL_ACTIONS, action)) {
-    const count = recipientCount(args.body) || (action === "send" ? recipientCount(target) : 0);
+    const count = recipientCount(says) || (action === "send" ? recipientCount(target) : 0);
     return { kind: "send_mail", what: `${MAIL_ACTIONS[action]}${count ? ` to ${count} ${count === 1 ? "person" : "people"}` : ""}`, where,
       ...(count ? { count } : {}), ...SENT };
   }
@@ -414,11 +584,13 @@ export function graphEffect(args = {}, { target = null } = {}) {
 
 // { approval_text } for a graph_request call. `lookup(args, signal)` reads
 // one item from Graph and resolves a tool result; it is only used for
-// requests that always ask.
+// requests that always ask. `file` is given the SHA-256 of the local file
+// that was shown, for the send to compare. Throws when the request cannot be
+// shown well enough to approve.
 export async function graphApprovalDetail(args = {}, review = {}) {
-  const { approval_text, target } = await graphApprovalText(args, review);
+  const { approval_text, target, says } = await graphApprovalText(args, review);
   let effect = null;
-  try { effect = graphEffect(args, { target }); } catch { /* the text alone */ }
+  try { effect = graphEffect(args, { target, says }); } catch { /* the text alone */ }
   return effect ? { approval_text, effect } : { approval_text };
 }
 
@@ -427,6 +599,8 @@ async function graphApprovalText(args, review) {
   const method = normalizeMethod(args.method);
   const { segments, version } = parseGraphPath(args.path, { version: args.version });
   const { effect, reasons } = classifyGraphRequest(args);
+  const read = readRequestBody(args);
+  if (review.file && read.file) review.file.sha256 = fileDigest(read.file);
   // A routine write to a shared To Do list asks too; it says why.
   const shared = effect === "write" ? await todoListReason(args, { lookup }) : null;
   const lines = [`Microsoft 365: ${method} ${clip(args.path, 300)}${version === "beta" ? " (beta)" : ""}`];
@@ -439,8 +613,9 @@ async function graphApprovalText(args, review) {
     lines.push("", ...requests.flat());
     return { approval_text: lines.join("\n"), target: null };
   }
-  const body = describeBody(args);
-  const target = effect === "outward" ? await describeTarget({ segments, version }, review) : { lines: [], data: null };
+  const says = read.mime ?? read.value;
+  const body = describeBody(args, read, segments.map(segmentName));
+  const target = effect === "outward" ? await describeTarget({ segments, version, method, value: read.value }, review) : { lines: [], data: null };
   if (body.length || target.lines.length) lines.push("", ...body, ...target.lines);
-  return { approval_text: lines.join("\n"), target: target.data };
+  return { approval_text: lines.join("\n"), target: target.data, says };
 }

@@ -18,7 +18,8 @@ import { sharedGraphConnection } from "../graph/connection.js";
 import { checkOutlook, watchView } from "../graph/outlook-watch.js";
 import { batchRequests, classifyGraphRequest, graphInspectionKey, isGraphBatch, normalizeMethod, parseGraphPath,
   GRAPH_METHODS, GRAPH_VERSIONS } from "../graph/policy.js";
-import { sendGraphRequest, missingPermissionFor, MAX_ATTACHMENT_BYTES, MAX_UPLOAD_BYTES } from "../graph/request.js";
+import { sendGraphRequest, missingPermissionFor } from "../graph/request.js";
+import { MAX_ATTACHMENT_BYTES, MAX_UPLOAD_BYTES, readRequestBody } from "../graph/request-body.js";
 import { graphApprovalDetail, graphTargetsCurrent } from "../graph/approval.js";
 import { todoListReason } from "../graph/todo-lists.js";
 import { isAdminConsentError } from "../graph/oauth.js";
@@ -113,7 +114,9 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
 
   function approvalDetail(args, { signal } = {}) {
     const review = pending.get(args);
-    return graphApprovalDetail(args, { lookup: lookupFor(review?.account, signal), account: review?.account, targets: review?.targets });
+    // Set before the file is read: one that cannot be read is not approved.
+    if (review) review.file = { sha256: null };
+    return graphApprovalDetail(args, { lookup: lookupFor(review?.account, signal), account: review?.account, targets: review?.targets, file: review?.file });
   }
 
   function statusView() {
@@ -179,6 +182,11 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
         const missing = missingPermissionFor(args, { effect: verdict.effect, permissions: account.permissions, cloud: account.cloud, account });
         if (missing) return { blocked: missing };
       }
+      // Nobody is asked about a body the approval could not show. The send
+      // reads it again and refuses it the same way.
+      if (!executing) {
+        try { readRequestBody(args); } catch (error) { return { invalid: true, blocked: { error: error.message, not_executed: true } }; }
+      }
     }
     if (verdict.effect === "write") {
       const shared = await todoListReason(args, { lookup: lookupFor(review.account, signal), signal });
@@ -215,7 +223,7 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
       return { error: "The Microsoft 365 item changed or could not be checked. Review the current item and ask for approval again.", not_executed: true };
     }
     signal?.throwIfAborted();
-    const result = await sendGraphRequest(args, { session, signal, onRequest: recordRequest, expectedAccount: review?.account });
+    const result = await sendGraphRequest(args, { session, signal, onRequest: recordRequest, expectedAccount: review?.account, approvedFile: review?.file });
     // A scheduled run that finds the sign-in expired tells the user (once).
     if (result.sign_in_expired && unattended) connection.noteExpired();
     return result;

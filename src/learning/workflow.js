@@ -92,7 +92,7 @@ function generalRule(text) {
   return text[0].toUpperCase() + text.slice(1).replace(/[. ]+$/, "") + ".";
 }
 
-const knownAccount = value => /^(?:Gmail|Google (?:Workspace|Calendar|Tasks|Drive|Docs|Sheets|Slides)|Microsoft 365|Outlook (?:mail|Calendar)|OneDrive|GitHub|Tanium)$/i.test(value);
+const knownAccount = value => /^(?:Gmail|Google (?:Workspace|Calendar|Tasks|Drive|Docs|Sheets|Slides)|Microsoft 365|Outlook (?:mail|Calendar)|OneDrive|GitHub)$/i.test(value);
 const unique = items => [...new Set(items.filter(Boolean))];
 
 // Extract short, general instructions from the user's request only. A

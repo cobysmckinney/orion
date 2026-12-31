@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { MAX_CELL, MAX_COLUMNS, MAX_LABEL, PAGE_SIZE } from '../../trackers/table.js';
 import { EditorDialog, EditorForm, useFields, useSubmission } from './EditorForm.jsx';
+import { focusIsLost } from './focus-policy.js';
 import { LoadError } from './LoadError.jsx';
 import { Button, ConfirmButton, Empty, Field, FormError, PageHeader, Select, useLoader } from './ui.jsx';
 
@@ -179,19 +180,31 @@ function Table({ api, botId, id, refresh }) {
       setDraft(null);
     } finally { await request.reload(); }
   };
+  const tools = useRef(null);
+  const used = useRef(null);
   const action = useSubmission(async command => {
+    used.current = document.activeElement;
     setNotice('');
     if (command === 'undo') return change({ action: 'undo', revision: view.revision, operation_id: crypto.randomUUID() });
     const file = await api.trackers.exportCsv(botId, id, view.revision);
     if (file) setNotice('Exported all ' + file.row_count + ' rows to ' + file.path);
   }, request.reload);
   const busy = action.saving || !!request.error;
+  // Both actions turn the toolbar off while they work. An undo also replaces
+  // its own button with the one for the change before it.
+  useLayoutEffect(() => {
+    if (busy || !used.current) return;
+    const button = used.current;
+    used.current = null;
+    if (!focusIsLost()) return;
+    (button.isConnected ? button : tools.current?.querySelector('.tracker-undo') ?? tools.current?.querySelector('button'))?.focus();
+  }, [busy]);
   return <div className="tracker-stack">
     <LoadError label="tracker" request={request} loading />
     {view && <>
-      <div className="wrap-row tracker-tools">
+      <div className="wrap-row tracker-tools" ref={tools}>
         <Button variant="primary" icon="plus" onClick={() => setDraft({})} disabled={busy}>Add row</Button>
-        {view.undo && <ConfirmButton key={view.revision} className="outline-button" disabled={busy} confirmLabel="Confirm undo"
+        {view.undo && <ConfirmButton key={view.revision} className="outline-button tracker-undo" disabled={busy} confirmLabel="Confirm undo"
           onConfirm={() => action.run('undo')}>Undo {view.undo.action} #{view.undo.row_id}</ConfirmButton>}
         <Button icon="download" disabled={busy} onClick={() => action.run('export')}>Export all rows</Button>
       </div>

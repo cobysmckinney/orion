@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Button, FormError } from './ui.jsx';
+import { returnFocus } from './focus-policy.js';
 
 // Each draft owns a dialog. A late native close event from the previous
 // editor must never discard a draft that just opened.
@@ -38,18 +39,28 @@ export function useFields(initial) {
 }
 
 // Two submit events can arrive before React disables the form. Take only
-// one, and leave all of the user's entries in place for a retry.
+// one, and leave all of the user's entries in place for a retry. Disabling
+// the form drops keyboard focus, so a refusal gives it back.
 export function useSubmission(save, onError) {
   const pending = useRef(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const refused = useRef(null);
+  useLayoutEffect(() => {
+    if (saving) return;
+    returnFocus(refused.current);
+    refused.current = null;
+  }, [saving]);
   const run = async (...args) => {
     if (pending.current) return;
     pending.current = true;
+    refused.current = null;
+    const focused = document.activeElement;
     setError('');
     setSaving(true);
     try { await save(...args); }
     catch (problem) {
+      refused.current = focused;
       setError(problem?.message || String(problem));
       onError?.(problem);
     }

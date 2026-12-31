@@ -444,8 +444,10 @@ to choose a task. Both starts carry a request ID. The driver echoes it and
 the scenario in its `busy` messages when typing starts and ends. The page
 highlights a task only after the matching start and sends the latest queued
 choice, including the film's Invoices link, when typing ends. If the frame
-fails to load or goes ten seconds without acknowledging a start, the page
-offers a retry. Choosing a task reloads the frame.
+fails to load, takes over a minute to load once a task is chosen, or goes ten
+seconds after loading without acknowledging a start, the page offers a retry.
+Choosing a task reloads the frame. A frame that finishes loading after the
+message appeared replaces it and plays the chosen task.
 
 The demo takes keyboard focus only after the visitor clicks or types
 in it (`site/demo/focus-gate.js`; the driver's own typing does not count), so

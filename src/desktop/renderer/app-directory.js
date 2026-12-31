@@ -68,6 +68,18 @@ export async function readMailAccess(api, owner, apps) {
   return apps.map(app => ({ ...app, ...access[app.id] }));
 }
 
+// What an app's setup form starts with. choices: the user's own from the
+// last try (never the token), if it was refused or cancelled. They
+// apply only as far as they still can: a bot may have been removed since,
+// and secure storage locked.
+export function setupChoices(app, directory, choices = {}) {
+  const { selected = [] } = choices;
+  const remember = Boolean(directory.storage) && (choices.remember ?? true);
+  const known = id => !directory.bots || directory.bots.some(bot => bot.id === id);
+  const botIds = choices.botIds === undefined ? app.botIds ?? null : choices.botIds?.filter(known) ?? null;
+  return { selected, remember, scheduled: remember && Boolean(choices.scheduled), botIds };
+}
+
 export function sortedApps(apps) {
   // Account rows keep their order during a sign-in, so focus stays put.
   const first = ['microsoft', 'google', 'github'];

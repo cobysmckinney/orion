@@ -6,6 +6,7 @@ import { api } from './chat-actions.js';
 import { Button, FormError, Select } from './ui.jsx';
 import { IconButton } from './Icons.jsx';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';
+import { focusIsLost } from './focus-policy.js';
 import { WorkflowPreview } from './WorkflowEditor.jsx';
 import { plural } from './text-format.js';
 
@@ -27,9 +28,9 @@ function StepFields({ step, number, onChange }) {
   </>;
 }
 
-function ConfirmStep({ tabId, session }) {
+function ConfirmStep({ tabId, session, onConfirm }) {
   const [step, setStep] = useState({ kind: 'step', text: '' });
-  const { submit, saving, error } = useSubmission(() => api.browser.confirmTeachingStep(tabId, session.id, session.count, step));
+  const { submit, saving, error } = useSubmission(() => onConfirm(() => api.browser.confirmTeachingStep(tabId, session.id, session.count, step)));
   if (session.count >= limits.steps) return <p>Step limit reached. Stop and review to edit the draft.</p>;
   return <form onSubmit={submit} aria-busy={saving} aria-label="Confirm a teaching step">
     <fieldset disabled={saving} className="teaching-fields wrap-row">
@@ -46,7 +47,8 @@ function ConfirmStep({ tabId, session }) {
 function TeachingReview({ tabId, session, botName, draft, setDraft, close }) {
   const [preview, setPreview] = useState(null);
   const panel = useRef(null);
-  const focusNew = useRef(false);
+  // What to focus once the changed list is on screen: { key, move }.
+  const nextFocus = useRef(null);
   const { run, saving, error, setError } = useSubmission(async action => {
     if (action === 'discard') return api.browser.teachingAction(tabId, session.id, 'discard');
     if (action === 'save') return api.browser.saveTeaching(tabId, session.id, preview.previewId);
@@ -58,16 +60,28 @@ function TeachingReview({ tabId, session, botName, draft, setDraft, close }) {
   const move = (index, offset) => {
     const next = [...steps];
     next.splice(index + offset, 0, ...next.splice(index, 1));
+    nextFocus.current = { key: steps[index].key, move: offset < 0 ? 'up' : 'down' };
     change('steps', next);
   };
   const add = kind => {
-    focusNew.current = true;
-    change('steps', [...steps, { kind, text: '', key: crypto.randomUUID() }]);
+    const key = crypto.randomUUID();
+    nextFocus.current = { key };
+    change('steps', [...steps, { kind, text: '', key }]);
+  };
+  // Never leave focus on the next step's own Remove button. Holding Enter
+  // would go on to delete that one too.
+  const remove = index => {
+    nextFocus.current = { key: (steps[index + 1] ?? steps[index - 1])?.key };
+    change('steps', steps.toSpliced(index, 1));
   };
   useLayoutEffect(() => {
-    if (!focusNew.current) return;
-    focusNew.current = false;
-    panel.current.querySelector('li:last-child input')?.focus();
+    if (!nextFocus.current) return;
+    const { key, move } = nextFocus.current;
+    nextFocus.current = null;
+    const row = panel.current.querySelector('.teaching-steps').children[steps.findIndex(step => step.key === key)];
+    const target = move ? row?.querySelector(`[data-move=${move}]:enabled`) ?? row?.querySelector('[data-move]:enabled')
+      : row?.querySelector('input') ?? row?.querySelector('select');
+    (target ?? panel.current.querySelector('.teaching-add button'))?.focus();
   }, [steps]);
   useLayoutEffect(() => {
     panel.current.scrollTop = 0;
@@ -77,7 +91,11 @@ function TeachingReview({ tabId, session, botName, draft, setDraft, close }) {
     initialFocus="input" onCancel={close}>
     <h2>Review browser skill</h2>
     <p className="subtext">Save to {botName}’s skills. Saving starts no task and grants no approvals.</p>
-    <form className="editor workflow-form" aria-busy={saving} onSubmit={event => {
+    <form className="editor workflow-form" aria-busy={saving} onKeyDown={event => {
+      // Focus follows a moved or removed step. A held Enter would go on to
+      // move it back, or to preview the list.
+      if (event.key === 'Enter' && event.repeat) event.preventDefault();
+    }} onSubmit={event => {
       event.preventDefault();
       if (!preview) run('preview');
     }}>
@@ -99,13 +117,13 @@ function TeachingReview({ tabId, session, botName, draft, setDraft, close }) {
               <span className="teaching-number">{i + 1}</span>
               <StepFields step={step} number={i + 1} onChange={value => change('steps', steps.with(i, { ...value, key: step.key }))} />
               <div className="hstack">
-                <IconButton label={`Move step ${i + 1} up`} icon="chevron" className="teaching-up" disabled={!i} onClick={() => move(i, -1)} />
-                <IconButton label={`Move step ${i + 1} down`} icon="chevron" disabled={i === steps.length - 1} onClick={() => move(i, 1)} />
-                <IconButton label={`Remove step ${i + 1}`} icon="trash" onClick={() => change('steps', steps.filter(item => item !== step))} />
+                <IconButton label={`Move step ${i + 1} up`} icon="chevron" className="teaching-up" data-move="up" disabled={!i} onClick={() => move(i, -1)} />
+                <IconButton label={`Move step ${i + 1} down`} icon="chevron" data-move="down" disabled={i === steps.length - 1} onClick={() => move(i, 1)} />
+                <IconButton label={`Remove step ${i + 1}`} icon="trash" onClick={() => remove(i)} />
               </div>
             </li>)}
           </ol>
-          <div className="wrap-row">
+          <div className="wrap-row teaching-add">
             <Button small icon="plus" disabled={steps.length >= limits.steps} onClick={() => add('step')}>Add step</Button>
             <Button small icon="plus" disabled={steps.length >= limits.steps} onClick={() => add('check')}>Add check</Button>
           </div>
@@ -131,6 +149,23 @@ function TeachingReview({ tabId, session, botName, draft, setDraft, close }) {
 export function BrowserTeaching({ tabId, session, botName, selected, select, reviewing, onReview, onChat }) {
   const [draft, setDraft] = useState(null);
   const { phase, count, id } = session;
+  const section = useRef(null);
+  const resume = useRef(null);
+  // The form for the next step replaces the one just confirmed. Keep typing
+  // there, unless the user has gone to another control in the meantime.
+  const moving = useRef(false);
+  const advance = async act => {
+    moving.current = true;
+    try { return await act(); }
+    catch (error) { moving.current = false; throw error; }
+  };
+  useLayoutEffect(() => {
+    if (!moving.current) return;
+    moving.current = false;
+    if (!focusIsLost()) return;
+    const root = section.current;
+    (root.querySelector('form input') ?? resume.current ?? root.querySelector('button:enabled'))?.focus();
+  }, [phase, count]);
   const { run, saving, error } = useSubmission(async action => {
     if (action === 'try') {
       await api.browser.tryTeaching(tabId, id);
@@ -139,10 +174,11 @@ export function BrowserTeaching({ tabId, session, botName, selected, select, rev
       const current = await api.browser.teachingAction(tabId, id, 'review');
       if (!draft) setDraft({ ...current, steps: current.steps.map((step, key) => ({ ...step, key })) });
       onReview(id);
-    } else await api.browser.teachingAction(tabId, id, action);
+    } else if (action === 'resume') await advance(() => api.browser.teachingAction(tabId, id, action));
+    else await api.browser.teachingAction(tabId, id, action);
   });
   const saved = phase === 'saved';
-  return <section className="browser-teaching" aria-label="Teach a browser skill">
+  return <section ref={section} className="browser-teaching" aria-label="Teach a browser skill">
     <div className="wrap-row">
       <strong role="status">{saved ? `Saved “${session.name}”` :
         `${phase === 'review' ? 'Draft' : selected && phase === 'teaching' ? 'Teaching' : 'Teaching paused'} · ${plural(draft?.steps.length ?? count, 'step')}`}</strong>
@@ -151,10 +187,10 @@ export function BrowserTeaching({ tabId, session, botName, selected, select, rev
         <Button small disabled={saving || !count} onClick={() => run('review')}>{phase === 'review' ? 'Review draft' : 'Stop and review'}</Button>}
       <Button small variant="text" disabled={saving} onClick={() => run(saved ? 'done' : 'discard')}>{saved ? 'Done' : 'Discard'}</Button>
     </div>
-    {selected && phase === 'teaching' && <ConfirmStep key={count} tabId={tabId} session={session} />}
+    {selected && phase === 'teaching' && <ConfirmStep key={count} tabId={tabId} session={session} onConfirm={advance} />}
     {selected && phase === 'signin' && <div className="wrap-row">
       <span>Sign in on the page. No sign-in details are needed here.</span>
-      <Button small disabled={saving} onClick={() => run('resume')}>Resume teaching</Button>
+      <Button small ref={resume} disabled={saving} onClick={() => run('resume')}>Resume teaching</Button>
     </div>}
     {selected && saved && <p className="caption">Try it starts a separate task with the usual approvals. You keep this tab.</p>}
     <FormError>{error}</FormError>

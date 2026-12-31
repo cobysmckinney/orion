@@ -2,7 +2,8 @@
 // temporary folders, the normal run process and a scripted agent backend.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { agentFixture, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 import { recordingUi } from "./helpers/agent-ui.js";
@@ -21,9 +22,11 @@ const { startScheduler, runJobHere } = await import("../src/scheduler.js");
 const { writeRunRecord, listRuns, lastRun, runStem } = await import("../src/run-records.js");
 const { addApprovalRule } = await import("../src/approvals.js");
 const { createAgent } = await import("../src/agent.js");
+const { windowsSystemTool } = await import("../src/windows-system.js");
 const { recordingProvider, callsWith, final } = await import("./helpers/model-replies.js");
 const { reviewList } = await import("../src/desktop/run-review.js");
 const { scheduleView, jobActionFromDesktop } = await import("../src/desktop/data.js");
+const { resumeHint } = await import("../src/desktop/renderer/schedule-view.js");
 const { linearFixture } = await import("./helpers/linear-watch.js");
 
 const folder = join(workspace, "inbox");
@@ -371,6 +374,150 @@ test("a partial or redirected Linear read pauses with the last verified stamp an
   await assert.rejects(resumeEventTask(findJob(job.id), box), /issue or target status changed/);
 });
 
+const offline = () => { throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND" } }); };
+
+test("one failed connection leaves a Linear trigger on, and the next check still alerts once (#1556)", async () => {
+  for (const outage of [offline,
+    () => { throw Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } }); },
+    () => { throw Object.assign(new TypeError("terminated"), { cause: { code: "UND_ERR_SOCKET" } }); },
+    () => new Response("private body", { status: 429 }), () => new Response("private body", { status: 503 })]) {
+    const box = linearFixture();
+    box.issue.state = box.states[0];
+    const job = await linearWatch(box);
+    const notices = [];
+    const poll = () => runJobHere(job.id, { createAgent: never, eventSources: box, notify: notice => notices.push(notice) });
+    box.outage = outage;
+    // Two processes can check at once. Together they count one failure.
+    assert.ok((await Promise.all([poll(), poll()])).every(result => result.quiet));
+    const waiting = findJob(job.id);
+    assert.equal(waiting.enabled, true);
+    assert.deepEqual(waiting.event, { ...job.event, failures: 1 });
+    assert.equal(waiting.watch_revision, job.watch_revision);
+    assert.equal(scheduleView().jobs.find(row => row.id === job.id).event.retrying, true);
+    box.outage = null;
+    box.issue.state = box.states[1];
+    box.restart();
+    assert.equal((await poll()).outcome, "Finished");
+    assert.equal((await poll()).quiet, true);
+    assert.equal(notices.length, 1);
+    assert.equal(findJob(job.id).event.failures, undefined);
+    assert.equal(listRuns(job.id).length, 1);
+  }
+});
+
+test("a Linear check that takes too long is tried again (#1556)", async t => {
+  const box = linearFixture();
+  const job = await linearWatch(box);
+  const deadline = AbortSignal.timeout(5);
+  const clock = t.mock.method(AbortSignal, "timeout", () => deadline);
+  box.outage = async () => {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    throw deadline.reason;
+  };
+  assert.equal((await checkEventTask(job, box)).quiet, true);
+  assert.equal(findJob(job.id).event.failures, 1);
+  clock.mock.restore();
+  box.outage = null;
+  assert.equal((await checkEventTask(findJob(job.id), box)).quiet, true);
+  assert.equal(findJob(job.id).event.failures, undefined);
+});
+
+async function linearOutage(box, job, notices = []) {
+  box.outage = offline;
+  for (let check = 0; check < 3; check++) {
+    await runJobHere(job.id, { createAgent: never, eventSources: box, notify: notice => notices.push(notice) });
+  }
+  box.outage = null;
+}
+
+for (const choice of ["include", "now"]) for (const scope of ["trigger", "scheduler"]) {
+  test(`three failed Linear checks pause once, and resuming offers the missed change · ${choice} · ${scope} (#1556)`, async () => {
+    const box = linearFixture();
+    box.issue.state = box.states[0];
+    const job = await linearWatch(box);
+    const notices = [];
+    await linearOutage(box, job, notices);
+    assert.deepEqual(notices.map(notice => notice.message), ["Event trigger paused. Check its source in Tasks."]);
+    assert.match(lastRun(job.id).report, /three checks/);
+    const paused = findJob(job.id);
+    assert.equal(paused.enabled, false);
+    assert.deepEqual(paused.event.seen, job.event.seen);
+    assert.equal(paused.event.checked, job.event.checked);
+    assert.match(resumeHint(scheduleView().jobs[0]), /Review missed items/);
+    box.issue.state = box.states[1];
+    box.restart();
+    const offers = [];
+    const reviewMissed = offer => { offers.push(offer); return choice; };
+    if (scope === "scheduler") {
+      // The last switch to come back on decides, also after an outage.
+      await pauseAll();
+      await resumeEventTask(paused, { ...box, reviewMissed });
+      assert.deepEqual(offers, []);
+      await saveConfigAsync({ SCHEDULER_ENABLED: "1" }, { eventSources: box, reviewMissed });
+    } else await resumeEventTask(paused, { ...box, reviewMissed });
+    assert.deepEqual(offers.map(({ count, items }) => [count, items]), [[1, ["ENG-42 · Done"]]]);
+    const resumed = findJob(job.id);
+    assert.equal(resumed.enabled, true);
+    assert.equal(resumed.event.gap ?? null, null);
+    assert.equal(resumed.event.failures, undefined);
+    const poll = () => runJobHere(job.id, { createAgent: never, eventSources: box, notify: notice => notices.push(notice) });
+    await poll();
+    box.restart();
+    assert.equal((await poll()).quiet, true);
+    assert.equal(notices.length, 1 + Number(choice === "include"));
+    // The outage is over. A later one starts its own count.
+    box.outage = offline;
+    assert.equal((await poll()).quiet, true);
+    assert.equal(findJob(job.id).event.failures, 1);
+  });
+}
+
+test("only a pause for an outage offers a Linear change, never one for a changed account or an incomplete answer (#1556)", async () => {
+  const box = linearFixture();
+  box.issue.state = box.states[0];
+  const job = await linearWatch(box);
+  box.outage = offline;
+  const poll = () => runJobHere(job.id, { createAgent: never, eventSources: box });
+  await poll();
+  await poll();
+  assert.equal(findJob(job.id).event.failures, 2);
+  box.outage = null;
+  box.errors = [{ message: "partial" }];
+  assert.equal((await poll()).outcome, "Partial");
+  box.errors = undefined;
+  box.issue.state = box.states[1];
+  await resumeEventTask(findJob(job.id), { ...box, reviewMissed: never });
+  assert.equal((await poll()).quiet, true);
+  // Losing access during an outage is still a reason to stop at once.
+  box.outage = () => { box.account.scheduled = false; return offline(); };
+  assert.equal((await poll()).outcome, "Partial");
+  assert.match(findJob(job.id).event.gap, /scheduled reads/);
+  assert.doesNotMatch(resumeHint(scheduleView().jobs[0]), /Review missed items/);
+  // A redirect has no answer either, but it is not an outage.
+  box.account.scheduled = true;
+  box.outage = null;
+  await resumeEventTask(findJob(job.id), { ...box, reviewMissed: never });
+  box.outage = () => { throw Object.assign(new TypeError("fetch failed"), { cause: new Error("unexpected redirect") }); };
+  assert.equal((await poll()).outcome, "Partial");
+  assert.equal(findJob(job.id).enabled, false);
+});
+
+test("Linear still out of reach on resume keeps the trigger paused with its saved status (#1556)", async () => {
+  const box = linearFixture();
+  box.issue.state = box.states[0];
+  const job = await linearWatch(box);
+  await linearOutage(box, job);
+  const paused = findJob(job.id);
+  box.outage = offline;
+  await assert.rejects(resumeEventTask(paused, { ...box, reviewMissed: never }), /could not be reached/);
+  assert.deepEqual(findJob(job.id), paused);
+  box.outage = null;
+  box.issue.state = box.states[1];
+  let offers = 0;
+  await resumeEventTask(paused, { ...box, reviewMissed: () => { offers++; return "include"; } });
+  assert.equal(offers, 1);
+});
+
 test("Linear rechecks the saved owner, account and scheduled access while reading and before committing", async () => {
   const owner = bot("Logistics");
   for (const revoke of [
@@ -463,6 +610,38 @@ test("revoking Linear during agent startup prevents submission and leaves a visi
   assert.match(findJob(job.id).event.gap, /scheduled reads/);
   assert.equal(findJob(job.id).enabled, false);
 });
+
+for (const choice of ["include", "now"]) {
+  test(`pausing all scheduling while a Linear task starts offers the match again on resume · ${choice} (#1552)`, async () => {
+    const box = linearFixture();
+    box.issue.state = box.states[0];
+    const job = await linearWatch(box, null, { action: "run", prompt: "Prepare an update." });
+    box.issue.state = box.states[1];
+    const provider = recordingProvider(final("Update ready."));
+    const tick = async createAgentFor => {
+      nudge(job);
+      const scheduler = startScheduler({ intervalMs: 3600000, notify: never, networkReady: () => true,
+        runJob: current => runJobHere(current.id, { eventSources: box, createAgent: createAgentFor }) });
+      try { await scheduler.tick(); } finally { await stop(scheduler); }
+    };
+    await tick(() => ({ setDirectory() {}, start: pauseAll, quit: async () => {}, submit: never }));
+    const returned = findJob(job.id);
+    assert.deepEqual(returned.event, job.event);
+    assert.equal(returned.enabled, true);
+    assert.equal(returned.runs, 0);
+    assert.deepEqual(listRuns(job.id), []);
+    const offers = [];
+    box.restart();
+    await saveConfigAsync({ SCHEDULER_ENABLED: "1" }, { eventSources: box, reviewMissed: offer => { offers.push(offer.items); return choice; } });
+    assert.deepEqual(offers, [["ENG-42 · Done"]]);
+    const real = (ui, options) => createAgent(ui, { ...options, processHooks: false, executeLlmCall: provider.api, loadCustomTools: async () => [] });
+    await tick(real);
+    await tick(real);
+    const runs = Number(choice === "include");
+    assert.equal(provider.sent.length, runs);
+    assert.equal(listRuns(job.id).length, runs);
+  });
+}
 
 test("a restart after claiming a Linear action records one interruption for review and never replays", async () => {
   const box = linearFixture();
@@ -1011,6 +1190,104 @@ for (const first of ["trigger", "scheduler"]) for (const choice of ["now", "incl
   });
 }
 
+test("pausing all scheduling while a file rule starts returns the file, and Include runs it once (#1552)", async () => {
+  const job = await fileAction();
+  write("delivery.pdf");
+  assert.equal((await checkEventTask(job)).quiet, true);
+  const waiting = findJob(job.id);
+  nudge(job);
+  const notices = [];
+  const before = startScheduler({ intervalMs: 3600000, runJob: current => runJobHere(current.id, {
+    notify: notice => notices.push(notice),
+    createAgent: () => ({ setDirectory() {}, start: pauseAll, quit: async () => {}, submit: never }),
+  }) });
+  try { await before.tick(); } finally { await stop(before); }
+  const returned = findJob(job.id);
+  assert.equal(returned.enabled, true);
+  assert.equal(returned.last_status, null);
+  assert.equal(returned.runs, 0);
+  assert.deepEqual(returned.event.seen, []);
+  assert.deepEqual(returned.event.pendingFiles, waiting.event.pendingFiles);
+  assert.equal(returned.event.lastMatch, undefined);
+  assert.deepEqual([notices, listRuns(job.id)], [[], []]);
+  const offers = [];
+  await resumeAll(offer => { offers.push(offer.items); return "include"; });
+  assert.deepEqual(offers, [["delivery.pdf"]]);
+  const provider = recordingProvider(final("Logged."));
+  await pollTwice(job, provider);
+  await pollTwice(job, provider);
+  assert.equal(provider.sent.length, 1);
+  assert.match(JSON.stringify(provider.sent[0].messages), /delivery\.pdf/);
+  assert.equal(listRuns(job.id).length, 1);
+  const saved = findJob(job.id);
+  assert.equal((await checkEventTask(saved, { now: () => saved.event.lastMatch + 300000 })).quiet, true);
+});
+
+test("a check interrupted after returning its files to a paused rule leaves them for the review (#1552)", async () => {
+  const { checkingEvent } = await import("../src/scheduler-lock.js");
+  const job = await fileAction();
+  write("delivery.pdf");
+  await checkEventTask(job);
+  const started = new Date().toISOString();
+  edit(job, { last_run_at: started, last_status: "running", event_check: { started, last: null, status: null } });
+  const batch = await checkEventTask(findJob(job.id));
+  assert.equal(checkingEvent(findJob(job.id)), false);
+  await pauseAll();
+  assert.equal(batch.beforeSubmit(), false);
+  assert.equal((await batch.deferFiles()).quiet, true);
+  // The process ends here. The next owner finds a read-only check.
+  assert.equal(checkingEvent(findJob(job.id)), true);
+  let offered = 0;
+  await resumeAll(() => { offered++; return "include"; });
+  const scheduler = startScheduler({ intervalMs: 3600000, notify: never, runJob: async () => ({ outcome: "Finished", quiet: true }) });
+  try { await scheduler.tick(); } finally { await stop(scheduler); }
+  assert.equal(offered, 1);
+  assert.equal(findJob(job.id).enabled, true);
+  assert.equal(listRuns(job.id).length, 0);
+  assert.equal((await checkEventTask(findJob(job.id))).quiet, true);
+  assert.match((await checkEventTask(findJob(job.id))).context, /delivery\.pdf/);
+});
+
+test("files are not returned over a newer claim, an edited rule or a resume from now (#1552)", async () => {
+  const claimed = async () => {
+    for (const job of readJobs()) removeJob(job.id);
+    removeTree(join(folder, "delivery.pdf"));
+    const job = await fileAction();
+    write("delivery.pdf");
+    await checkEventTask(job);
+    return { job, batch: await checkEventTask(findJob(job.id)) };
+  };
+  // Paused and resumed again while the agent was starting.
+  const first = await claimed();
+  await pauseAll();
+  await resumeAll(() => "now");
+  assert.throws(first.batch.beforeSubmit, /changed/);
+  let saved = findJob(first.job.id);
+  await first.batch.deferFiles();
+  assert.deepEqual(findJob(first.job.id), saved);
+  // An earlier release can resume without a new revision on the rule.
+  const second = await claimed();
+  saveConfig({ SCHEDULER_ENABLED: "0" });
+  assert.equal(second.batch.beforeSubmit(), false);
+  saveConfig({ SCHEDULER_ENABLED: "1" });
+  saveConfig({ SCHEDULER_ENABLED: "0" });
+  saved = findJob(second.job.id);
+  await second.batch.deferFiles();
+  assert.deepEqual(findJob(second.job.id), saved);
+  saveConfig({ SCHEDULER_ENABLED: "1" });
+  // The rule itself was paused or claimed again as well.
+  for (const change of [job => setJobEnabled(job.id, false), job => edit(job, { last_run_at: new Date().toISOString() })]) {
+    const { job, batch } = await claimed();
+    await pauseAll();
+    change(job);
+    saved = findJob(job.id);
+    if (!saved.enabled) assert.throws(batch.beforeSubmit, /changed/);
+    await batch.deferFiles();
+    assert.deepEqual(findJob(job.id), saved);
+    await resumeAll(() => "now");
+  }
+});
+
 test("global resume leaves a claimed action free to suppress its own outputs", async () => {
   const job = await fileAction();
   write("intake.pdf");
@@ -1229,6 +1506,154 @@ test("an empty placeholder waits through other deliveries and cooldown until two
   assert.equal((await poll(action, 300_000)).quiet, true);
   assert.equal((await poll(ping)).quiet, true);
   assert.doesNotMatch(readFileSync(SCHEDULE_PATH, "utf8"), /ready\.pdf|report\.pdf|existing\.pdf/);
+});
+
+test("an empty file stops waking the rule after a few checks, and filling it later still runs the bot once (#1568)", async t => {
+  const provider = recordingProvider(final("Logged."));
+  const job = await fileAction();
+  writeFileSync(join(folder, "scan.pdf"), "");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const starts = [];
+  const open = () => startScheduler({ intervalMs: 3600000, runJob: current => {
+    starts.push(now);
+    return runJobHere(current.id, { createAgent: (ui, options) => createAgent(ui, { ...options, processHooks: false,
+      executeLlmCall: provider.api, loadCustomTools: async () => [] }) });
+  } });
+  let scheduler = open();
+  const minutes = async count => { for (const end = now + count * 60_000; now < end; now += 30_000) await scheduler.tick(); };
+  try {
+    await minutes(10);
+    const quick = starts.filter(at => at - starts[0] < 120_000).length;
+    assert.ok(quick >= 3 && quick <= 4, `${quick} quick checks`);
+    assert.ok(starts.length <= quick + 2, `${starts.length} checks in ten minutes`);
+    assert.equal(findJob(job.id).event.pendingFiles.length, 1);
+    assert.equal(scheduleView().jobs[0].event.waiting, 1);
+    // A restart keeps waiting. The count is with the rule.
+    await stop(scheduler);
+    scheduler = open();
+    const before = starts.length;
+    await minutes(5);
+    assert.ok(starts.length <= before + 1);
+    writeFileSync(join(folder, "scan.pdf"), "The finished scan");
+    await minutes(7);
+    assert.equal(provider.sent.length, 1);
+    assert.match(JSON.stringify(provider.sent[0].messages), /scan\.pdf/);
+    await minutes(12);
+    assert.equal(provider.sent.length, 1);
+    assert.equal(findJob(job.id).event.pendingFiles, undefined);
+    assert.equal(findJob(job.id).event.emptyChecks, undefined);
+  } finally { await stop(scheduler); }
+});
+
+test("another arrival is still checked quickly beside an empty file that is waiting (#1568)", async () => {
+  const job = await fileAction();
+  const ready = changed => eventReady(findJob(job.id), readJobs(), { changed: () => changed }, Date.now());
+  const poll = () => checkEventTask(findJob(job.id));
+  writeFileSync(join(folder, "empty.pdf"), "");
+  for (let check = 0; check < 4; check++) assert.equal((await poll()).quiet, true);
+  assert.equal(ready(false), false);
+  assert.equal(ready(true), true);
+  write("delivery.pdf");
+  assert.equal((await poll()).quiet, true);
+  assert.equal(ready(false), true);
+  const batch = await poll();
+  assert.match(batch.context, /delivery\.pdf/);
+  assert.doesNotMatch(batch.context, /empty\.pdf/);
+  // Handing a file back starts its quick checks again.
+  await pauseAll();
+  assert.equal(batch.beforeSubmit(), false);
+  await batch.deferFiles();
+  assert.equal(findJob(job.id).event.emptyChecks, undefined);
+  assert.equal(ready(false), true);
+});
+
+// What can happen to a reviewed file before the choice is confirmed. A copy
+// can set the full size first (Windows does), so only the times change then.
+const samePath = join(folder, "scan.pdf");
+const longer = "a different and longer document";
+const swap = () => { writeFileSync(samePath + ".part", longer); renameSync(samePath + ".part", samePath); };
+const sameFile = {
+  "grows": () => writeFileSync(samePath, ", second part", { flag: "a" }),
+  "gets new times only": () => utimesSync(samePath, 1_600_000_000, 1_600_000_000),
+  "is overwritten in place with as much": () => writeFileSync(samePath, "other text"),
+  "is overwritten in place with more": () => writeFileSync(samePath, longer),
+};
+const otherFile = {
+  "shrinks": () => truncateSync(samePath, 5),
+  "is overwritten in place with less": () => writeFileSync(samePath, "short"),
+  "is replaced": swap,
+  // The file system can give the new file the old one's number.
+  "is deleted and created again": () => { unlinkSync(samePath); writeFileSync(samePath, longer); },
+  "is removed": () => unlinkSync(samePath),
+};
+async function includeAfter(scope, change) {
+  const job = await fileAction();
+  if (scope === "trigger") setJobEnabled(job.id, false);
+  else await pauseAll();
+  writeFileSync(samePath, "first part");
+  const paused = findJob(job.id);
+  const reviewMissed = async ({ items }) => {
+    assert.deepEqual(items, ["scan.pdf"]);
+    // File times can be some milliseconds coarse.
+    await new Promise(resolve => setTimeout(resolve, 20));
+    change();
+    return "include";
+  };
+  return { job, paused, resume: () => scope === "trigger" ? resumeEventTask(findJob(job.id), { reviewMissed }) : resumeAll(reviewMissed) };
+}
+
+for (const scope of ["trigger", "scheduler"]) {
+  for (const [change, act] of Object.entries(sameFile)) test(`Include accepts a reviewed file that ${change} · ${scope} (#1568)`, async () => {
+    const { job, resume } = await includeAfter(scope, act);
+    await resume();
+    const poll = () => checkEventTask(findJob(job.id));
+    assert.equal((await poll()).quiet, true);
+    writeFileSync(samePath, ", last part", { flag: "a" });
+    assert.equal((await poll()).quiet, true, "the copy was still running");
+    const batch = await poll();
+    assert.match(batch.context, /scan\.pdf/);
+    assert.equal(batch.beforeSubmit(), true);
+    const done = findJob(job.id);
+    assert.equal((await checkEventTask(done, { now: () => done.event.lastMatch + 300000 })).quiet, true);
+  });
+  for (const [change, act] of Object.entries(otherFile)) test(`Include refuses a reviewed file that ${change} · ${scope} (#1568)`, async () => {
+    const { job, paused, resume } = await includeAfter(scope, act);
+    await assert.rejects(resume(), /changed/);
+    assert.deepEqual(findJob(job.id), paused);
+  });
+}
+
+test("Include accepts a file Windows is still copying, and the bot starts once (#1568)", { skip: process.platform !== "win32" }, async () => {
+  const source = join(workspace, "copy-source");
+  mkdirSync(source);
+  writeFileSync(join(source, "scan.pdf"), Buffer.alloc(16 * 1024 * 1024, 7));
+  const job = await fileAction();
+  setJobEnabled(job.id, false);
+  // The gap between packets keeps the copy going for some seconds.
+  const copy = spawn(windowsSystemTool("robocopy.exe"), [source, folder, "scan.pdf", "/IPG:10", "/R:0", "/W:0"], { stdio: "ignore", windowsHide: true });
+  const ended = new Promise((resolve, reject) => { copy.once("error", reject); copy.once("exit", resolve); });
+  try {
+    while (copy.exitCode === null && !existsSync(samePath)) await new Promise(resolve => setTimeout(resolve, 10));
+    let running, before;
+    await resumeEventTask(findJob(job.id), { reviewMissed: async ({ items }) => {
+      assert.deepEqual(items, ["scan.pdf"]);
+      running = copy.exitCode === null;
+      before = lstatSync(samePath, { bigint: true });
+      assert.equal(await ended, 1, "robocopy reports one copied file");
+      return "include";
+    } });
+    assert.equal(running, true, "the copy had to be in progress during the review");
+    const after = lstatSync(samePath, { bigint: true });
+    assert.equal(after.ino, before.ino);
+    assert.ok(after.size >= before.size);
+    assert.notDeepEqual([after.mtimeNs, after.ctimeNs], [before.mtimeNs, before.ctimeNs]);
+  } finally { copy.kill(); await ended.catch(() => {}); }
+  const provider = recordingProvider(final("Logged."));
+  await pollTwice(job, provider);
+  await pollTwice(job, provider);
+  assert.equal(provider.sent.length, 1);
+  assert.equal(listRuns(job.id).length, 1);
 });
 
 test("a file task runs in a working folder that is a link, and stops if the link moves during startup", async () => {

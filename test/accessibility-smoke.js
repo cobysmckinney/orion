@@ -16,6 +16,9 @@
 // the sidebar (Usage, Help and each Settings tab), bot menus and their
 // settings, tasks, memory and skills, Browser and first-run setup.
 //
+// npm run test:a11y -- --editors checks only the editors' unsaved text and
+// focus (test/helpers/editor-smoke.js), in under a minute.
+//
 // The offline demo starts from local files in a fresh, sandboxed window.
 // The same fixtures drive the design gallery.
 import { nativeTheme } from 'electron';
@@ -23,6 +26,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { runDemo } from './helpers/demo-window.js';
+import { checkEditors } from './helpers/editor-smoke.js';
+import { checkAccountRetry } from './helpers/account-retry-smoke.js';
+import { checkSuggestionChoice, checkUnknownHistory } from './helpers/address-bar-smoke.js';
 
 const AXE = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8');
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'];
@@ -1527,6 +1533,8 @@ async function checkDictation() {
   await until(`!${input}.readOnly && ${input}.value === 'Email Ana.' && ${mic}.opens === 4`, 'finished dictation keeps the final words');
   await nextPaint();
   await js(input + '.focus()');
+  // The composer places the caret one frame after the words. Undo records it for redo.
+  await until(`${input}.selectionStart === 9 && ${input}.selectionEnd === 9`, 'the caret follows the final words');
   await undo();
   assert.deepEqual(await js(`[${input}.value, ...${input}.selection]`), ['Email Bob.', 6, 9, 'backward'],
     'one undo restores the typed sentence and the selection from before the preview');
@@ -1618,12 +1626,79 @@ async function checkDictation() {
   await until(`!${input}.readOnly && !${input}.value`, 'canceling dictation leaves an empty draft');
   await click('.failed-send-actions button:nth-child(2)');
   await until(`${input}.value === 'Unread while speaking' && !document.querySelector('.failed-send')`, 'the returned instructions are recoverable');
+  await checkReturnedWhileDictating({ chat, input, mic, button });
+  await compose('Unread while speaking');
   await checkPartialDictationDownload();
   assert.equal(await js(input + '.value'), 'Unread while speaking', 'removing the partial model keeps the recovered draft');
   await js(`${mic}.restore()`);
   await selectWork(previous);
   await until("!!document.querySelector('#messages .turn')", 'back in the original chat');
   await compose('');
+}
+
+// A message handed back at any moment of a recording waits under Unsent
+// (#1566). Behind the preview, the finished words would replace it.
+async function checkReturnedWhileDictating({ chat, input, mic, button }) {
+  const text = 'Returned while speaking';
+  const giveBack = `a11yDemo.deliver({ type: 'restore-input', chatId: '${chat}', text: '${text}' })`;
+  const unsent = "[...document.querySelectorAll('.failed-send-text')].map(item => item.textContent).join('|')";
+  const click = `${button}.click()`;
+  const words = value => js(`${mic}.words = Promise.withResolvers(); ${value === undefined ? '' : `${mic}.words.resolve('${value}');`} true`);
+  const recording = () => until(`${button}.getAttribute('aria-pressed') === 'true'`, 'recording into an empty box');
+  const kept = async (value, when) => {
+    await until(`!${input}.readOnly && ${button}.getAttribute('aria-label') === 'Dictate'`, 'dictation ends: ' + when);
+    await nextPaint();
+    assert.deepEqual(await js(`[${input}.value, ${unsent}]`), [value, text], when);
+    await js("[...document.querySelectorAll('.failed-send-actions button')].find(item => item.textContent === 'Discard').click()");
+    await until(`${unsent} === ''`, 'the returned message is discarded');
+    await compose('');
+  };
+  await compose('');
+  await words('Spoken');
+  await js(click);
+  await recording();
+  await js(`${mic}.speak(); ${giveBack}`);
+  await until(`${input}.value === 'preview'`, 'the preview stays');
+  await js(click);
+  await kept('Spoken', 'returned during the recording');
+
+  await js(click);
+  await recording();
+  await js(`${mic}.speak(); ${giveBack}`);
+  await press('Escape', 27);
+  await kept('', 'returned to a recording that is thrown away');
+
+  // The click and the message can arrive together, in either order. The
+  // microphone is not open yet.
+  for (const [when, both] of [['just after the click', `${click}; ${giveBack}`], ['just before the click', `${giveBack}; ${click}`]]) {
+    await js(both);
+    await recording();
+    await js(`${mic}.speak()`);
+    await js(click);
+    await kept('Spoken', 'returned ' + when);
+  }
+
+  // A message already in the box is an ordinary draft to dictate into.
+  await js(giveBack);
+  await until(`${input}.value === '${text}'`, 'the empty box takes the message');
+  await js(click);
+  await recording();
+  await js(`${mic}.speak(); ${click}`);
+  await until(`!${input}.readOnly && ${input}.value.includes('Spoken')`, 'dictation ends in the returned message');
+  assert.deepEqual(await js(`[${input}.value.replace(/ ?Spoken ?/, ''), ${unsent}]`), [text, ''], 'the words join the message');
+  await compose('');
+
+  // The words arrive, and the message a few steps later: before, while and
+  // after the finished text is put in the box.
+  for (const steps of [0, 1, 2, 3, 4, 6, 8, 12, 20, 'task']) {
+    await words();
+    await js(click);
+    await recording();
+    await js(`${mic}.speak(); ${click}`);
+    await until(`${input}.readOnly && !${button}.disabled && ${button}.getAttribute('aria-label') === 'Cancel dictation'`, 'finishing the text');
+    await js(`(async () => { ${mic}.words.resolve('Spoken'); ${steps === 'task' ? 'await new Promise(done => setTimeout(done))' : `for (let i = 0; i < ${steps}; i++) await null`}; ${giveBack}; })()`);
+    await kept('Spoken', `returned ${steps} steps after the words`);
+  }
 }
 
 async function checkPartialDictationDownload() {
@@ -2208,13 +2283,23 @@ async function checkPendingAttachments(select, original, other) {
       document.getElementById('messages').textContent.includes('Cannot copy notes')`, 'a failed copy leaves the text and explains the failure');
     assert.equal(await js(`${files}.sent.length`), 3, 'a failure does not auto-send the draft');
     await drop();
-    await js(`a11yDemo.deliver({ type: 'restore-input', chatId: '${chatId}', text: 'Recovered message' })`);
-    await until(`${input}.value === 'Recovered message' && !document.getElementById('send').disabled`, 'a replacement owns a fresh draft');
-    await js(`${files}.drop.resolve([{ id: 'old', name: 'old.txt' }])`);
-    await until(`${files}.removed.length === 1 && ${chips} === 0`, 'the superseded copy is released');
-    assert.deepEqual(await js(`${files}.removed`), [[chatId, 'old']]);
+    // A message handed back by the host never replaces what was typed since,
+    // nor takes the files being added to it (#1566).
+    const giveBack = () => js(`a11yDemo.deliver({ type: 'restore-input', chatId: '${chatId}', text: 'Recovered message' })`);
+    const unsent = "[...document.querySelectorAll('.failed-send-text')].map(item => item.textContent).join('|')";
+    await giveBack();
+    await until(`${unsent} === 'Recovered message'`, 'the returned message waits under Unsent');
+    assert.equal(await js(`${input}.value`), 'Keep this draft', 'the typed text stays');
+    await js(`${files}.drop.resolve([{ id: 'kept', name: 'kept.txt' }])`);
+    await until(`${chips} === 1 && !document.getElementById('send').disabled`, 'the file joins the draft it was added to');
     await enter();
-    assert.deepEqual(await js(`${files}.sent.at(-1)`), { id: chatId, text: 'Recovered message', ids: [] });
+    await until(`${chips} === 0 && ${files}.sent.length === 4`, 'the draft goes with its file');
+    assert.deepEqual(await js(`${files}.sent.at(-1)`), { id: chatId, text: 'Keep this draft', ids: ['kept'] });
+    await js("[...document.querySelectorAll('.failed-send-actions button')].find(button => button.textContent === 'Discard').click()");
+    await until(`${unsent} === ''`, 'the unsent copy is discarded');
+    await giveBack();
+    await until(`${input}.value === 'Recovered message' && document.activeElement.id === 'input'`, 'an empty box takes the returned message');
+    assert.equal(await js(unsent), '');
     await compose('');
 
     await js(`orion.chats.list().then(view => {
@@ -2279,7 +2364,7 @@ async function checkPendingAttachments(select, original, other) {
     assert.equal(await js(`${files}.updates.length`), 1);
     assert.equal(await js(`${files}.queued.length`), 2);
     assert.equal(await js(`${input}.value`), 'Use the revised prices');
-    assert.deepEqual(await js(`${files}.removed`), [[chatId, 'old'], [chatId, 'prices']]);
+    assert.deepEqual(await js(`${files}.removed`), [[chatId, 'prices']]);
     await compose('');
     await js(`a11yDemo.deliver({ type: 'state', busy: true, phase: 'Working', chatId: '${chatId}' })`);
     await until("!document.getElementById('update-task').hidden", 'the next task starts');
@@ -2287,7 +2372,7 @@ async function checkPendingAttachments(select, original, other) {
     await js("orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view }))");
     await until(`!document.querySelector('#composer .attachment-note')`, 'the old conversation no longer owns this composer');
     await js(`${files}.drop.resolve([{ id: 'stale', name: 'stale.txt' }])`);
-    await until(`${files}.removed.length === 3 && ${chips} === 0`, 'a late queue copy cannot reach a different conversation in the same chat');
+    await until(`${files}.removed.length === 2 && ${chips} === 0`, 'a late queue copy cannot reach a different conversation in the same chat');
     assert.deepEqual(await js(`${files}.removed.at(-1)`), [chatId, 'stale']);
   } finally {
     await js(`${files}.restore(); a11yDemo.deliver({ type: 'state', busy: false, phase: 'Ready', chatId: '${chatId}' });
@@ -3549,8 +3634,8 @@ async function checkSkillSources() {
 
 async function checkSignedInAccounts() {
   const rows = '#settings-apps .app-row';
-  await until(`document.querySelectorAll('${rows}').length === 39`, 'the demo loads the app directory');
-  for (const id of ['microsoft', 'github', 'slack', 'tanium', 'google']) {
+  await until(`document.querySelectorAll('${rows}').length === 38`, 'the demo loads the app directory');
+  for (const id of ['microsoft', 'github', 'slack', 'google']) {
     await click('#settings-connection-' + id + ' .app-row');
     await until(`!!document.querySelector('#settings-connection-${id} .app-details')`, id + ' preview');
     assert.ok(await js("!document.querySelector('.app-details :is(input, select, button, form, textarea)')"),
@@ -3581,7 +3666,7 @@ async function checkSignedInAccounts() {
     }
     await click('#settings-apps .category-trigger');
     await click('#settings-apps .category-picker [role=menuitemradio]:first-child');
-    await until(`document.querySelectorAll('${rows}').length === 39`, 'all apps can be explored');
+    await until(`document.querySelectorAll('${rows}').length === 38`, 'all apps can be explored');
     const row = '#settings-connection-google';
     await click(row + ' .app-row');
     await click(row + ' .account-access button');
@@ -3829,6 +3914,8 @@ async function run() {
   await media(false);
   await until("!!document.getElementById('input') && !document.getElementById('input').disabled && !document.querySelector('.splash')", 'the demo starts');
   await js(`${AXE}\n;true`);
+  const editors = () => checkEditors({ window, js, until, press, click, nextPaint, botAction, selectBotTab, failures });
+  if (process.argv.includes('--editors')) { await editors(); return; }
   await checkSkillSources();
   await checkQuestionDescriptions();
   await checkNewChat();
@@ -3988,7 +4075,9 @@ async function run() {
   await until("!!document.getElementById('browser-attention')", 'the offscreen tab requests help');
   await check('browser waiting tab', { required: ['#browser-attention', '#browser-more-tabs', '#browser-library-toggle'] });
   await checkAddressSuggestions();
+  await checkSuggestionChoice({ js, until, press, nextPaint, window });
   await js("window.a11yDemo.deliver({type:'browser-state', view:{tabs:[]}})");
+  await checkUnknownHistory({ js, until, click });
   await js("document.getElementById('browser-toggle').click()");
   await until("!document.getElementById('browser-panel')", 'the Browser panel closes');
 
@@ -4012,7 +4101,7 @@ async function run() {
     await until(`document.querySelector('.place')?.dataset.place === '${place}'`, `${id} opens`);
     if (id !== 'settings') {
       if (id === 'nav-apps') {
-        const choice = '[data-optional-skill=windows-client]';
+        const choice = '[data-optional-skill=windows-server]';
         await until(`document.querySelector('${choice} input')?.disabled === false`, 'optional skills load');
         await checkCategoryPicker();
         assert.equal(await js("document.querySelectorAll('.apps-page :is(#settings-apps, .account-access, .app-setup)').length"), 0);
@@ -4048,7 +4137,10 @@ async function run() {
       }
       if (tab === 'behavior') await checkSaving();
       if (tab === 'models') await checkProviderEdit();
-      if (tab === 'connections') await checkSignedInAccounts();
+      if (tab === 'connections') {
+        await checkSignedInAccounts();
+        await checkAccountRetry({ js, until, click });
+      }
       if (tab === 'system') await checkTransfer();
       if (tab === 'model-details') await checkTextEdits();
       if (tab === 'updates') await checkForcedColors('.channel-option input');
@@ -4057,6 +4149,7 @@ async function run() {
 
   await checkReleaseGuide();
   await checkSettingsSearch();
+  await editors();
 
   // First-run setup: its screens, as a new install shows them.
   await window.webContents.executeJavaScript("window.a11yDemo.deliver({ type: 'setup-required' }); true");

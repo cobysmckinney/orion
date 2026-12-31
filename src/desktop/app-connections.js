@@ -1,5 +1,5 @@
-// The user can bind a Tanium host and key together at sign-in. No read can
-// override that address or choose an OAuth client. Only metadata returns over IPC.
+// The renderer cannot choose a service address or an OAuth client. Only
+// metadata returns over IPC.
 import { open } from 'node:fs/promises';
 import { selectBots } from '../apps/access.js';
 import { AppProblem, appProblem } from '../apps/request.js';
@@ -25,7 +25,7 @@ export function createAppConnections({ service, googleScopes, googleSignIn, choo
   const view = () => {
     const { apps, storage, bots, tasks } = service.directory();
     return { apps: apps.map(app => ({ ...app, problem: problems.get(app.id) ?? null })),
-      storage, bots, tasks, googleScopes: scopes, taniumCac: process.platform === 'win32',
+      storage, bots, tasks, googleScopes: scopes,
       pending: pending ? { app: pending.id, phase: pending.phase } : null };
   };
   const check = id => {
@@ -51,14 +51,8 @@ export function createAppConnections({ service, googleScopes, googleSignIn, choo
   }
 
   function token(id, value, remember, scheduled, botIds) {
-    if (id === 'google' || id === 'tanium' || typeof value !== 'string') throw invalid();
+    if (id === 'google' || typeof value !== 'string') throw invalid();
     return start(id, 'checking', signal => service.connect(id, value.trim(), { remember, scheduled, botIds, signal }));
-  }
-
-  function tanium(host, accessToken, remember, scheduled, api = 'gateway', c2c = false, botIds) {
-    if (typeof host !== 'string' || typeof accessToken !== 'string' || !['gateway', 'gateway-cac', 'server'].includes(api)) throw invalid();
-    return start('tanium', api === 'gateway-cac' ? 'certificate' : 'checking', signal => service.connect('tanium',
-      { host, api, c2c, accessToken: accessToken.trim() }, { remember, scheduled, botIds, signal }));
   }
 
   function google(selected, remember, scheduled, botIds) {
@@ -96,7 +90,7 @@ export function createAppConnections({ service, googleScopes, googleSignIn, choo
     return view();
   };
   return {
-    view, token, google, tanium, cancel,
+    view, token, google, cancel,
     refresh: id => start(id, 'checking', signal => service.check(id, signal)),
     disconnect: id => update(id, () => service.disconnect(id)),
     botAccess: (id, ids, revision) => update(id, () => service.setBotAccess(id, ids, revision)),
