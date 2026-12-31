@@ -134,7 +134,6 @@ test("a Block or Ask rule on a folder also covers a source that reaches it throu
   const secret = join(folder, "secret"), link = join(folder, "shortcut");
   mkdirSync(secret, { recursive: true });
   writeFileSync(join(secret, "a.csv"), "scanner,SCAN01\n");
-  fs.rmSync(link, { recursive: true, force: true });
   symlinkSync(secret, link, "junction");
   t.after(() => { fs.unlinkSync(link); fs.rmSync(APPROVALS_PATH, { force: true }); });
   const rule = (decision, tool = "*") => writeFileSync(APPROVALS_PATH,

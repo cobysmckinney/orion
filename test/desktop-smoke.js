@@ -1605,6 +1605,9 @@ try {
     await until(`!document.querySelector('${pair}')`);
     saving.reject(new Error('The disk is full.'));
     await until(`document.querySelectorAll('${pair}').length === 1`);
+    await until("document.querySelector('.toast[role=alert]')?.textContent.includes('The disk is full.')");
+    await js("document.querySelector('.toast[role=alert] button[aria-label=Dismiss]').click()");
+    await until("!document.querySelector('.toast')");
     answerWith('orion:memory-keep-both', forBot(keepMemoriesFromDesktop));
     await until(`![...document.querySelectorAll('${pair} button')].some(button => button.disabled)`);
     answerWith('orion:memory-conflicts', () => { throw new Error('The comparison stopped.'); });

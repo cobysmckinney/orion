@@ -207,6 +207,7 @@ test("an environment counts only where it describes the subject", () => {
   assert.ok(conflict("The dev ERP database runs on SQL03", "The development ERP database runs on SQL04"));
   assert.ok(conflict("The ERP database runs on SQL03 for testing", "The test ERP database runs on SQL04"));
   assert.equal(conflictPairs([note("web-dev", "Dev web server", "The web server is WEB01."), note("web-dev-2", "Development web server", "The web server is WEB02.")]).pairs.length, 1);
+  assert.ok(conflict("The ERP database runs on SQL03 for dev", "The ERP database runs on SQL04 for development"));
   // Two environments, or one beside production, stay apart.
   for (const [a, b] of [["The dev ERP database runs on SQL03", "The ERP database runs on SQL04"], ["The ERP database (test) runs on SQL03", "The production ERP database runs on SQL04"],
     ["The ERP database runs on SQL03 for reporting", "The ERP database runs on SQL04"], ["The training ERP server is SQL03", "The demo ERP server is SQL04"],
