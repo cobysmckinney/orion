@@ -22,6 +22,11 @@ export default [
     invalid: 'Invalid review decision.',
     notes: 'Open a fresh approval in the owning chat for a still-current proposal. An optional edit can name a leaf in the same folder and revise a short text note. Main chooses the operation and rechecks both destinations.',
   }),
+  method('review.wait', 'review-wait', {
+    params: [arg('id', v.string({ pattern: 'BOT_ID' })), arg('ticket', v.string({ min: 36, max: 36 })), arg('action', v.oneOf('continue', 'cancel'))],
+    invalid: 'Invalid waiting run.',
+    notes: 'A run that waits for the user to sign in goes on, or ends. Resolves { ended }: why it may not go on any more, or null. Its process checks the task, bot, permissions, tools and accounts again first.',
+  }),
   method('schedule', 'schedule'),
   method('events.source', 'event-source', {
     params: [owner(), arg('source', v.oneOf(...Object.keys(EVENT_SOURCES))),

@@ -121,6 +121,8 @@ function connectDiagnostics(ctx) {
 //   readOnly                offer only built-in reads and read-only subagents,
 //                           checking the actual effect again at dispatch
 //   admitTool(tool)         optional host limit on calls in every frame
+//   doneSteps               a scheduled run that may wait for the user: what
+//                           it changed, never done twice (src/waiting-runs.js)
 //   beforeModelRequest()    host permission check before sending each request
 //   allowedTools            optional set limiting the tools this run sees
 //   inputAliases            host input references resolved before approval,

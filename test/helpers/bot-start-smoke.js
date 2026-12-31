@@ -38,6 +38,10 @@ export async function checkBotStart({ js, until, click, open, back, shot, bot, d
   await until("!!document.querySelector('#bot-own-folder')?.offsetWidth");
   await click('#bot-own-folder');
   await until("!!document.querySelector('#bot-system-folder')");
+  // Opening the page loads the bot again. A choice made before that answer
+  // was for the old folder, so the page asks to review it first.
+  await js("[...document.querySelectorAll('#bot-computer button')].find(button => button.textContent === 'Review updated choices')?.click()");
+  await until("!!document.querySelector('#bot-computer .primary-button')");
   assert.equal(await js("document.querySelector('#bot-computer .primary-button').disabled"), true, 'waits for a yes');
   await click('#bot-system-folder');
   await until("!document.querySelector('#bot-computer .primary-button').disabled");

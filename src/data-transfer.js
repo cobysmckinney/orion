@@ -175,6 +175,7 @@ export const STAYS = Object.freeze([
     paths: ["logs", "debug", "crashes", "index", "downloads", "attachments", "outputs", "tool-results", "scratch", "updates", "models"] },
   { say: "health baselines, and the facts and notes recorded about remote hosts", paths: ["health", "hosts"] },
   { say: "which sign-in problems you were already told about on this computer", paths: ["sign-in-notices.json"] },
+  { say: "runs that wait for you to sign in to a site, which can only go on on this computer", paths: ["waiting-runs.json"] },
   { say: "locks, background-process records, the open-chat list, the tour state, and this computer's window, text size, tray and startup choices",
     paths: ["scheduler.lock", "scheduler-daemon.lock", "scheduler-sign-in.json", "run", "background", "desktop", "desktop-chats.json", "desktop-restart.json",
       "desktop-tour.json", "desktop-tray.json", "desktop-window.json", "desktop-zoom.json"] },

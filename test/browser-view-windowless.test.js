@@ -42,6 +42,8 @@ test("a hand-off waiting when the window closes ends at once, and nothing waits 
     const later = await browser.run("show", { tab, wait: true }, {});
     assert.equal(later.not_executed, true);
     assert.match(later.error, /Gizmo's window is closed, so nobody can do it now/);
+    assert.deepEqual(later.needs_user, { site: "portal.example" }, "a run that may wait knows for which site");
+    assert.equal((await browser.run("show", { tab }, {})).needs_user, undefined, "only showing a tab asks nothing of the user");
     assert.equal(browser.view().tabs.find((each) => each.id === tab).handoff, null, "the tab is not handed over");
 
     // A site that asks for a certificate: Gizmo is told nobody can choose one now.

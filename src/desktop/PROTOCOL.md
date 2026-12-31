@@ -382,6 +382,10 @@ For a task with a history, including an event trigger or scheduled mission,
 the renderer opens the owner's chat and the report identified by its ISO
 `started` time. If the notification lacks a valid start time, the task's
 history opens instead. An on-demand mission without a history opens the bot's chat.
+The notification of a run that waits for a sign-in (`src/waiting-runs.js`) sends
+`open-waiting` with `{ jobId, ticket }` instead. The renderer finds that run in
+`review.list()`'s `waiting` rows and opens its site in the browser of the bot's
+chat, or opens Needs review when the run no longer waits.
 
 Global (not per chat) on `window.orion`: `getSettings()`,
 `saveSettings(values)`, `labs()`, `setLab(id, on)`, `providers()`, `saveProvider(fields)`, `deleteProvider(id)`,
@@ -1433,6 +1437,7 @@ in main.
 | `review.detail(id, page = 0)` | `review-detail` | `id`: text of at most 160 characters, not blank; `page`: a safe integer, at least 0 (default `0`) | Invalid run. |
 | `review.mark(id, done)` | `review-mark` | `id`: text of at most 160 characters, not blank; `done`: a boolean | Invalid review. |
 | `review.continue(id, ticket, edit?)` | `review-continue` | `id`: text of at most 160 characters, not blank; `ticket`: a rule id (`/^[0-9a-f]{16}$/`); `edit`: a single new name (up to 100 characters) and, only for a plain text note, text up to 700 characters (optional) | Invalid review decision. |
+| `review.wait(id, ticket, action)` | `review-wait` | `id`: a bot id (`/^[a-f0-9]{8}$/`); `ticket`: text of 36 to 36 characters; `action`: `'continue'` or `'cancel'` | Invalid waiting run. |
 | `schedule()` | `schedule` | none | |
 | `events.source(botId, source, taskId = null, pickFolder = false)` | `event-source` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `source`: `'file'`, `'outlook'`, `'gmail'`, `'linear'` or `'task'`; `taskId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) (default `null`); `pickFolder`: a boolean (default `false`) | Invalid event source. |
 | `events.linearStatuses(choice, issue)` | `event-linear-statuses` | `choice`: text of at most 64 characters, not blank; `issue`: text of at most 64 characters, not blank | Invalid Linear issue. |

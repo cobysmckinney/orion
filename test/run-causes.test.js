@@ -142,13 +142,18 @@ test("a step that failed and then worked in another way is not the cause", () =>
 test("a failed command is settled only by the same command or program", () => {
   const run = (command, result = { exit_code: 0, stdout: "" }) => [{ name: "run_shell", args: { command } }, result];
   const failed = { timed_out: true, error: "x" }, cause = [{ cause: "timed_out", tool: "run_shell" }];
-  for (const [first, then] of [["backup.cmd", "backup.cmd"], ["backup.cmd --all", "BACKUP.cmd --quick"], ['& "C:\\Tools dir\\backup.cmd" x', "C:\\other\\backup.cmd"],
+  for (const [first, then] of [["backup.cmd", "backup.cmd"], ["backup.cmd --all", "BACKUP.cmd --quick"], ['& "C:\\Tools dir\\backup.cmd" x', '"c:/tools dir/Backup.cmd"'], ["pwsh -File C:\\a\\run.ps1", "& C:\\a\\run.ps1 -Quick"], ["./sync.sh", "bash sync.sh"],
     ["python3 /opt/sync.py --all", "python3 -u /opt/sync.py"], ["cd /srv && make all", "cd /srv && make all"]]) {
     assert.deepEqual(seen([run(first, failed), run(then)]), [], `${first} -> ${then}`);
   }
-  for (const [first, then] of [["backup.cmd", "echo hi"], ["python3 sync.py", "python3 --version"], ["cd /srv && make all", "cd /srv && ls"], ["bash -c 'make all'", "bash -c 'true'"]]) {
+  for (const [first, then] of [["backup.cmd", "echo hi"], ["python3 sync.py", "python3 --version"], ["cd /srv && make all", "cd /srv && ls"], ["bash -c 'make all'", "bash -c 'true'"],
+    // A script of the same name in another folder is another script.
+    ["C:\\a\\run.ps1", "C:\\b\\run.ps1"], ["pwsh -File C:\\a\\run.ps1", "pwsh -File C:\\b\\run.ps1"], ["python3 /opt/a/sync.py", "python3 /opt/b/sync.py"]]) {
     assert.deepEqual(seen([run(first, failed), run(then)]), cause, `${first} -> ${then}`);
   }
+  const inFolder = (cwd, result) => [{ name: "run_shell", args: { command: "bash sync.sh", cwd } }, result];
+  assert.deepEqual(seen([inFolder("/srv/a", failed), inFolder("/srv/b", { exit_code: 0 })]), cause);
+  assert.deepEqual(seen([inFolder("/srv/a", failed), inFolder("/srv/a", { exit_code: 0 })]), []);
 });
 
 test("a refused step is settled only when the same action succeeds later", () => {
@@ -188,6 +193,18 @@ test("an ordinary page whose address mentions a sign-in is not one that asks for
     [{ cause: "sign_in_needed", site: "docs.example.invalid" }]);
 });
 
+test("a short page on an accounts host is a sign-in page only when it looks like one", () => {
+  const url = "https://accounts.example.invalid/invoices/7", tab = "t1", cause = [{ cause: "sign_in_needed", site: "accounts.example.invalid" }];
+  const invoice = "Invoice 7. Hosting, one month. 12.00 EUR. ".repeat(50).slice(0, 1_500);
+  const opened = browse({ operation: "open", url }, { ok: true, url, tab });
+  const outline = content => browse({ operation: "snapshot", tab }, { ok: true, url, tab, content });
+  assert.deepEqual(seen([opened, browse({ operation: "read", tab }, { ok: true, url, tab, total_chars: invoice.length, offset: 0, text: invoice })]), []);
+  assert.deepEqual(seen([opened, outline(invoice)]), []);
+  assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url, tab, page: { content: invoice } })]), []);
+  assert.deepEqual(seen([opened, outline(invoice.slice(0, 1_000) + '\n[e3] textbox "Email"\n[e4] textbox "Password" value="" required')]), cause);
+  assert.deepEqual(seen([opened, outline('[e1] textbox "Email or phone"\n[e2] button "Next"')]), cause);
+});
+
 test("a page that asks for a sign-in names the site that was asked for, never the page", () => {
   const url = "https://portal.example.invalid/reports/42?token=hidden";
   const signIn = "https://login.identity.example.invalid/oauth2/authorize?x=1";
@@ -197,6 +214,21 @@ test("a page that asks for a sign-in names the site that was asked for, never th
   assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url, tab: "t1", certificate_request: { site: "portal.example.invalid" } })]), cause);
   // The single sign-on finished by itself.
   assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url: signIn, tab: "t1" }), browse({ operation: "read", tab: "t1" }, { ok: true, url, tab: "t1", text: "x" })]), []);
+});
+
+test("the site that needs the user is the one the tab is on, not one it came from", () => {
+  const stopOf = steps => { const causes = observeCauses(); for (const [tool, result] of steps) causes.observe(tool, result); return causes.stop(); };
+  const portal = "https://portal.example.invalid/", pay = "https://pay.example.invalid/verify", login = "https://login.example.invalid/signin", tab = "t1";
+  const opened = browse({ operation: "open", url: portal }, { ok: true, url: portal, tab });
+  const click = url => browse({ operation: "click", tab, ref: "e2" }, { ok: true, url, tab });
+  const show = site => browse({ operation: "show", tab, wait: true }, { error: "nobody", not_executed: true, tab, needs_user: { site } });
+  const atPay = { cause: "needs_user", site: "pay.example.invalid", origin: "https://pay.example.invalid" };
+  assert.deepEqual(stopOf([opened, click(pay), show("pay.example.invalid")]), atPay);
+  assert.deepEqual(stopOf([opened, click(portal), show("pay.example.invalid")]), atPay, "the page went on by itself");
+  // Sent to a sign-in, the site asked for is still the one to open.
+  assert.deepEqual(stopOf([opened, click(login), show("login.example.invalid")]), { cause: "sign_in_needed", site: "portal.example.invalid", origin: "https://portal.example.invalid" });
+  assert.equal(causesText([atPay]), "Needs you: pay.example.invalid.");
+  assert.match(causeStep(atPay).hint, /Do what it asks/);
 });
 
 test("connected apps, batches and errors without a cause", () => {
@@ -396,6 +428,41 @@ test("a notice that could not be shown is tried again", async () => {
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(await reportSignIns(problem, async () => {}, { now: 2_000 }), false);
   assert.equal(await reportSignIns(problem, async () => {}, { now: 1_000 + 3 * 60_000 }), true);
+});
+
+test("a sign-in that worked early in a run does not clear a problem found after it", async () => {
+  const problem = [{ account: "microsoft", cause: "sign_in_expired" }];
+  // The mail is read; the renewal finds the sign-in expired while the run goes on.
+  const createAgent = ui => ({ ...finishing([])(ui), async submit() {
+    ui.toolFinished(...mailRead);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await reportSignIns(problem, async () => {});
+    await new Promise(resolve => setTimeout(resolve, 5));
+    ui.message("GIZMO", "Checked.");
+    ui.endRun("Finished");
+  } });
+  await runJobHere(create().id, { createAgent });
+  let again = 0;
+  await reportSignIns(problem, async () => { again++; });
+  assert.equal(again, 0, "the mark is newer than the step");
+});
+
+test("a mark dated in the future counts from now", async () => {
+  const problem = [{ account: "microsoft", cause: "sign_in_expired" }];
+  const day = 24 * 60 * 60_000, later = Date.now() + day;
+  // Told while the clock was a day ahead; the sign-in works again since.
+  assert.equal(await reportSignIns(problem, async () => {}, { now: later }), true);
+  await signInsWork(new Map([["microsoft", Date.now() - 1_000]]));
+  assert.equal(await reportSignIns(problem, async () => {}), false, "it worked before the mark, as far as anyone knows");
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await signInsWork(new Map([["microsoft", Date.now()]]));
+  assert.equal(await reportSignIns(problem, async () => {}), true);
+  // One whose sender ended does not hold the notice back until then either.
+  removeTree(CONFIG_DIR);
+  void reportSignIns(problem, () => new Promise(() => {}), { now: later });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(await reportSignIns(problem, async () => {}, { now: later - day }), false);
+  assert.equal(await reportSignIns(problem, async () => {}, { now: later - day + 3 * 60_000 }), true);
 });
 
 test("every unattended run that finds a sign-in expired leads to one notice that says so", async () => {
