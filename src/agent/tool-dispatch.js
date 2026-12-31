@@ -30,7 +30,7 @@ import { workspaceDirectory } from "../workspace.js";
 import { featurePreflight, featureToolLocation, assessFeatureTool, prepareFeatureCall, bindFeatureCall, checkFeatureCall, notifyFeatureEvidence, featureResultImage,
   FEATURE_UNRECORDED_TOOLS, ownToolArgs } from "../features/index.js";
 import { imageMessageForFile } from "../agent-tools.js";
-import { onlyLooked } from "../read-only-commands.js";
+import { leavesSession, onlyLooked } from "../read-only-commands.js";
 import { noteEdit } from "./written-files.js";
 import { isFailedLook, noteFailedLook } from "../failed-looks.js";
 
@@ -964,8 +964,10 @@ export function installToolDispatch(ctx) {
   const sessionCommands = [];
   async function sessionChanged(signal) {
     if (sessionCommands.length > 20) return true;
-    for (const command of sessionCommands) if (!await commandLooked({ name: "run_shell", args: { command } }, signal)) return true;
-    return false;
+    try {
+      for (const command of sessionCommands) if (!await leavesSession(command, { signal })) return true;
+      return false;
+    } catch { return true; }
   }
 
   // Whether a shell command can only search or read on this computer.

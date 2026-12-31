@@ -16,6 +16,7 @@ const { lastRun, runStem } = await import('../src/run-records.js');
 const { reviewList, reviewDetail, continueReview, setReviewed } = await import('../src/desktop/run-review.js');
 const { callsWith, final, scripted } = await import('./helpers/model-replies.js');
 const { captureStep } = await import('../src/skipped-steps.js');
+const { leavesSession } = await import('../src/read-only-commands.js');
 const { createBot } = await import('../src/bots.js');
 
 const windows = process.platform === 'win32';
@@ -197,11 +198,28 @@ test('a command is kept from a shell session only when nothing before it could h
   assert.equal(keep(null, false), null);
 });
 
+test('a look that keeps, assigns or defines something changes the session', async () => {
+  // What the parser would list for commands that all are looks.
+  const parse = async () => ({ available: true, ok: true, commands: [{ name: 'Get-Item', resolved: 'Get-Item', elements: [] }], members: [], types: [] });
+  const leaves = command => leavesSession(command, { platform: 'win32', parse });
+  for (const command of ['Get-ChildItem .', 'Get-ChildItem -Path src -Recurse -Filter *.js | Select-String -Pattern x', 'Get-Content notes.txt -Tail 5',
+    'Get-ChildItem | Where-Object { $_.Length -gt 5 }', 'rg -n -C 3 word src', 'git log --oneline', "Select-String -Pattern 'class' a.txt"]) {
+    assert.equal(await leaves(command), true, command);
+  }
+  for (const command of ['Get-Item . -OutVariable d', 'Get-Item . -ov d', 'Get-Item . -outv d', 'Get-Item . -ErrorVariable e', 'Get-Item . -PipelineVariable p', 'Get-Item . -pv p',
+    'Get-Item . -OutVariable:d', "$pwd = 'C:\\x'; Get-Item .", 'function aws { Write-Output safe }; Get-Item .', 'filter aws { $_ }; Get-Item .', 'function aws() { Get-Item . }',
+    'function global:aws { Get-Item . }', 'function ${aws} { Get-Item . }', 'if ($true) { filter aws { $_ } }', 'function aws\n{ Get-Item . }', 'class A { }; Get-Item .', 'Get-Item . \u2013ov d', 'rg x src; function aws { Get-Item . }']) {
+    assert.equal(await leaves(command), false, command);
+  }
+});
+
 // The environment setting is not in the command that is skipped.
 test('PowerShell state set earlier in a run keeps a later command from being offered', { skip: !windows, timeout: 120000 }, async () => {
   const risky = callsWith('run_shell', { command: clear('old-notes') });
   for (const [before, kept] of [['Get-ChildItem .', true], ["$env:AWS_PROFILE = 'sandbox'", false], ["$d = 'old-notes'", false],
-    ["if (Test-Path .) {\n$d = 'x'\n}", false], ['Set-Location ..', false]]) {
+    ["if (Test-Path .) {\n$d = 'x'\n}", false], ['Set-Location ..', false], ['Get-Item . -OutVariable d', false], ['Get-Item . -ov d', false],
+    ['function aws { Write-Output safe }; Get-ChildItem .', false], ['filter aws { Write-Output safe }; Get-ChildItem .', false], ["$pwd = 'x'; Get-ChildItem .", false],
+    ['Get-ChildItem . | Select-Object -First 5 -Property Name', true]]) {
     const { detail } = await runTask(task(), callsWith('run_shell', { command: before }), risky);
     assert.equal(detail.review.skipped, 1, before);
     assert.equal(Boolean(detail.steps), kept, before);
