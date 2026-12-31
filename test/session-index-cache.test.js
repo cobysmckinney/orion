@@ -4,6 +4,7 @@ import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
 import { fixtureHome } from "./helpers/fixture-home.js";
 
 fixtureHome("session-index-cache", { env: { EDITH_LOG: "1" } });
@@ -11,6 +12,8 @@ const { CONFIG_DIR } = await import("../src/constants.js");
 const { saveSession } = await import("../src/sessions.js");
 const { searchSessions, refreshSessionIndex } = await import("../src/learning/session-index.js");
 const { INDEX_PATH, INDEX_VERSION, readIndex, forgetIndexedSessions } = await import("../src/learning/session-index-store.js");
+const { default: learning } = await import("../src/features/learning.js");
+const { diagnosticEvents } = await import("../src/diagnostics.js");
 fs.mkdirSync(CONFIG_DIR, { recursive: true });
 
 const conversation = (text) => ({ messages: [{ role: "user", content: text }, { role: "assistant", content: `Done: ${text}` }], model: "m", toolMode: "native" });
@@ -116,4 +119,39 @@ test("a search answers when the index cannot be saved", () => {
   finally { rename.mock.restore(); syncBuiltinESMExports(); }
   assert.equal(searchSessions("marigolds").results[0]?.session_id, saved.id);
   assert.ok(Object.hasOwn(readIndex().docs, saved.id), "the next search saves it");
+});
+
+test("searches that can't save the index still get through a long history, and keep the reason", () => {
+  forgetIndexedSessions(Object.keys(readIndex().docs));
+  for (let index = 0; index < 4; index++) saveSession(conversation("crocus order " + index));
+  const count = Object.keys(refreshSessionIndex().index.docs).length;
+  forgetIndexedSessions(Object.keys(readIndex().docs));
+  const rename = mock.method(fs, "renameSync", (_from, to) => {
+    throw Object.assign(new Error("EPERM: operation not permitted, rename " + to), { code: "EPERM" });
+  });
+  syncBuiltinESMExports();
+  try {
+    for (let done = 1; done <= count; done++) {
+      const { pending, saveError } = refreshSessionIndex({ maxReindex: 1 });
+      assert.equal(pending, count - done);
+      assert.match(saveError.message, /EPERM/);
+    }
+    assert.equal(searchSessions("crocus", 10).results.length, 4);
+  } finally { rename.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(refreshSessionIndex().saveError, undefined);
+  assert.equal(Object.keys(readIndex().docs).length, count, "saved once it can be");
+});
+
+test("a search records that the index could not be saved, without its path", async () => {
+  forgetIndexedSessions(Object.keys(readIndex().docs));
+  saveSession(conversation("a question about snowdrops"));
+  fs.rmSync(INDEX_PATH, { force: true });
+  fs.mkdirSync(join(INDEX_PATH, "in-the-way"), { recursive: true });
+  try {
+    const found = await learning.handlers.session_search({ query: "snowdrops" }, { signal: new AbortController().signal });
+    assert.equal(found.results.length, 1);
+    const event = diagnosticEvents().findLast(({ event }) => event === "session_index_unsaved");
+    assert.ok(event?.error_fingerprint);
+    assert.doesNotMatch(JSON.stringify(event), /sessions|snowdrops/);
+  } finally { fs.rmSync(INDEX_PATH, { recursive: true, force: true }); }
 });
