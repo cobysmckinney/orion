@@ -36,8 +36,9 @@ async function main() {
   const stdin = terminalInput();
   const ui = tui.tuiSupported({ stdin }) ? tui.createTuiUI({ stdin }) : (await import("./repl.js")).createReplUI({ stdin });
   const agent = createAgent(ui, { requestExit: () => ui.onExit() });
-  const [{ startScheduler, sendRunNotification }, { providerReachable }] = await Promise.all([import("./scheduler.js"), import("./provider-reachable.js")]);
-  const scheduler = startScheduler({ notify: sendRunNotification, role: "terminal", networkReady: providerReachable, onEvent: ({ type, job, result, delayText = "" }) => ui.activity((type === "started"
+  const [{ startScheduler, sendRunNotification }, { providerReachable }, { signInNotice }] =
+    await Promise.all([import("./scheduler.js"), import("./provider-reachable.js"), import("./sign-in-check.js")]);
+  const scheduler = startScheduler({ notify: sendRunNotification, role: "terminal", networkReady: providerReachable, signInNotice, onEvent: ({ type, job, result, delayText = "" }) => ui.activity((type === "started"
     ? `Scheduled task started: ${job.name}` : `Scheduled task ${job.name}: ${result.outcome}${result.sessionId ? ` (session ${result.sessionId})` : ""}`) + delayText) });
   // Periodic work of features, such as keeping the Microsoft 365 sign-in fresh.
   const stopBackground = (await import("./features/index.js")).startFeatureBackground();
@@ -160,8 +161,8 @@ async function runSchedulerDaemon(options = []) {
   daemon.keepDaemonRunning({ log });
   // The switch was turned off since this entry was written: nothing to run.
   if (signIn && !daemon.backgroundWanted()) { log("Run when Gizmo is closed is off; exiting."); return; }
-  const [{ startScheduler, schedulerStatus, sendRunNotification }, { providerReachable }, { startFeatureBackground }] =
-    await Promise.all([import("./scheduler.js"), import("./provider-reachable.js"), import("./features/index.js")]);
+  const [{ startScheduler, schedulerStatus, sendRunNotification }, { providerReachable }, { signInNotice }, { startFeatureBackground }] =
+    await Promise.all([import("./scheduler.js"), import("./provider-reachable.js"), import("./sign-in-check.js"), import("./features/index.js")]);
   const releaseDaemon = await daemon.holdDaemon();
   if (!releaseDaemon) {
     log(`Another Gizmo background scheduler (pid ${daemon.runningDaemon()?.pid}) is already running; exiting.`);
@@ -195,7 +196,7 @@ async function runSchedulerDaemon(options = []) {
   try {
     await startProcessWatchdog("scheduler");
     if (closing) return;
-    scheduler = startScheduler({ keepAlive: true, notify: sendRunNotification, role: "background", networkReady: providerReachable, onEvent: ({ type, job, result, delayText = "" }) =>
+    scheduler = startScheduler({ keepAlive: true, notify: sendRunNotification, role: "background", networkReady: providerReachable, signInNotice, onEvent: ({ type, job, result, delayText = "" }) =>
       log((type === "started" ? `started ${job.id} ${job.name}` : `finished ${job.id} ${job.name}: ${result.outcome}${result.runRecord ? ` (${result.runRecord})` : ""}`) + delayText) });
     stopBackground = startFeatureBackground();
     await scheduler.tick();

@@ -420,6 +420,7 @@ async function reportSilentRun(job, run, notify) {
       started: run.started, finished: new Date().toISOString(), outcome: run.outcome, reply: note,
       ...(run.automatic && { automatic: run.automatic }),
       errors: run.error ? [String(run.error)] : [], sessionId: null, workspace: job.workspace,
+      ...(!isDirectJob(job) && { causes: run.outcome === "Timed out" ? [{ cause: "timed_out" }] : [] }),
     }, null, null, writeRunRecord);
     if (!saved) return null;
     path = saved.runRecord;
@@ -498,8 +499,11 @@ export async function sendRunNotification(args) {
 // is checked). A due run that needs the model waits while it
 // cannot, up to networkWaitMs of waking time, without using its slot: the
 // slot is taken only when the run starts (markStarted). now: the clock.
+// signInNotice(job): what to tell the user about the accounts a task uses as
+// its run starts, or null (the apps pass src/sign-in-check.js's). It never
+// holds up the run.
 export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, intervalMs = 30_000, runJob = spawnJobProcess, keepAlive = false, notify = null, ownerNotifies = false, role = null,
-  networkReady = null, networkWaitMs = NETWORK_WAIT_MS, now = Date.now, killRun = killProcessTree, policy = machinePolicy() } = {}) {
+  networkReady = null, signInNotice = null, networkWaitMs = NETWORK_WAIT_MS, now = Date.now, killRun = killProcessTree, policy = machinePolicy() } = {}) {
   // One queue for ordinary work and one for lightweight alerts. A tick
   // can fill either free queue while the same owner is busy in the other.
   const tasks = { busy: false }, alerts = { busy: false };
@@ -569,6 +573,16 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
     for (const { job, result, kept } of [...unfinished.values()]) finishJob(job, result, kept);
   }
 
+  function checkSignIns(job) {
+    if (!signInNotice || !notify || isEventTask(job) || jobRunMode(job) === null) return;
+    try {
+      const message = signInNotice(job);
+      if (!message) return;
+      recordDiagnostic("scheduled_job_sign_in_needed", { job: job.id, phase: "scheduler" });
+      Promise.resolve(notify({ title: noticeTitle(job), message: message.slice(0, 480), job: noticeJob(job) })).catch(() => {});
+    } catch (error) { recordDiagnostic("scheduled_sign_in_check_failed", { job: job.id, phase: "scheduler", error }); }
+  }
+
   async function runDue(candidate, automatic, run) {
     const claimed = markStarted(candidate, signals, automatic, policy);
     if (!claimed) return;
@@ -579,6 +593,7 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
     recordDiagnostic("scheduled_job_started", { job: job.id, duration_ms: timing.delayMs });
     if (!isEventTask(job)) run.name = job.name;
     announce({ type: "started", job, ...timing });
+    if (!automatic) checkSignIns(job);
     let result;
     try {
       result = await runJob(job, {
@@ -966,7 +981,7 @@ async function failMissingWorkspace(job, { notify, eventReport }) {
   const reply = eventReport ? `${error}\n\n${eventReport}` : error;
   // The record names the task's folder, not the one this process was started in.
   const saved = await saveTaskRun(job, { started, finished: started, outcome: "Failed", reply, errors: [error], sessionId: null,
-    workspace: job.workspace, evidence: "not run" }, null, null, writeRunRecord);
+    causes: [{ cause: "not_found", tool: "list_files" }], workspace: job.workspace, evidence: "not run" }, null, null, writeRunRecord);
   if (!saved) return removedRunResult(null);
   const { runRecord, summary } = saved;
   recordDiagnostic("scheduled_job_workspace_missing", { job: job.id, phase: "run-job" });
@@ -1058,7 +1073,9 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   const requiredSources = isDailyBrief(job) ? requiredBriefSources(job) : null;
   const observations = keepsTaskHistory(job) ? observeTask(startedAt, requiredSources) : null;
   const brief = requiredSources ? (await import("./briefing-run.js")).createBriefingRun(job, { onItems: observations?.briefItems }) : null;
+  const steps = (await import("./step-causes.js")).observeCauses();
   const ui = createHeadlessUI({ job, started, onToolFinished(tool, result) {
+    steps.observe(tool, result);
     const pageFailures = brief?.observe(tool, result);
     observations?.observe(tool, result, pageFailures);
     event?.observe(tool, result);
@@ -1172,7 +1189,8 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   const reportErrors = [...errors, ...ui.errors].map(reportText);
   // The mode the run worked in and how many steps it refused (counts only).
   const approval = submitted ? { mode: agent.approvalMode, refused: ui.refusedSteps } : null;
-  const facts = { errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, review: ui.review,
+  const causes = [...(stoppedAtLimit ? [{ cause: "timed_out" }] : []), ...steps.causes()];
+  const facts = { causes, accounts: steps.accounts(), errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, review: ui.review,
     ...(sources && { requiredSources, sourceChecks: sources.checks }) };
   const saved = await saveTaskRun(job, { started, finished: new Date().toISOString(), outcome: executionOutcome({ ...facts, outcome: reported }),
     reply: report, sessionId, workspace: job.workspace, evidence, ...facts, ...(automatic && { automatic: automatic.key }) },

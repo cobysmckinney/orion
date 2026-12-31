@@ -84,6 +84,9 @@ const KEY_CODES = {
 };
 
 export class PageRefusal extends Error {}
+// The page is no longer the one the operation was meant for. failure is the
+// cause a scheduled run records (src/run-causes.js).
+const pageChanged = (message, Kind = PageRefusal) => Object.assign(new Kind(message), { failure: "page_changed" });
 
 function withTimeout(promise, ms, message, signal) {
   let timer;
@@ -372,7 +375,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     return executionContextId;
   }
 
-  const frameGone = (ref) => new PageRefusal(`${ref ? `Ref ${ref}` : "That control"} is not on this page any more (the frame it was in changed or closed). Take a new snapshot and use its refs.`);
+  const frameGone = (ref) => pageChanged(`${ref ? `Ref ${ref}` : "That control"} is not on this page any more (the frame it was in changed or closed). Take a new snapshot and use its refs.`);
 
   // The frame a ref belongs to (null: the page's own document).
   function frameOfRef(ref) {
@@ -413,7 +416,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
         const message = evaluationError(response.exceptionDetails);
         // A world without the page agent: make a new one, which gets it.
         if (attempt === 0 && message.includes(PAGE_AGENT_MISSING)) { where.world = null; continue; }
-        throw new PageRefusal(message);
+        throw response.exceptionDetails.exception?.className === "RefGoneError" ? pageChanged(message) : new PageRefusal(message);
       }
       if (handle) return response.result.objectId;
       const { result, nextRef: reached } = response.result.value;
@@ -777,7 +780,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
         const { reason } = await readBack(field, signal);
         if (reason) throw new Error(`${field.ref}: ${reason}`);
       }
-      if (stopped || webContents.isLoadingMainFrame()) throw new Error("The page changed before the click.");
+      if (stopped || webContents.isLoadingMainFrame()) throw pageChanged("The page changed before the click.", Error);
       if (dialog) throw dialogRefusal();
       sending = true;
     };

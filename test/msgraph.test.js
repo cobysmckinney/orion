@@ -2345,8 +2345,8 @@ test("network failures: nothing sent, or outcome unknown for a write that may ha
   const dns = Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND" } });
   const reset = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
   const send = (failure, args) => sendGraphRequest(args, { session: fakeSession(), fetch: fakeGraph(failure).fetch });
-  assert.deepEqual(await send(dns, { path: "/me" }), { error: "Microsoft Graph could not be reached (ENOTFOUND)." });
-  assert.deepEqual(await send(dns, { method: "POST", path: "/me/sendMail", body: {} }), { error: "Microsoft Graph could not be reached (ENOTFOUND). Nothing was sent.", not_executed: true });
+  assert.deepEqual(await send(dns, { path: "/me" }), { error: "Microsoft Graph could not be reached (ENOTFOUND).", failure: "network" });
+  assert.deepEqual(await send(dns, { method: "POST", path: "/me/sendMail", body: {} }), { error: "Microsoft Graph could not be reached (ENOTFOUND). Nothing was sent.", failure: "network", not_executed: true });
   const lost = await send(reset, { method: "POST", path: "/me/sendMail", body: {} });
   assert.equal(lost.outcome_unknown, true);
   assert.match(lost.error, /may still have been applied/);
@@ -2359,9 +2359,9 @@ test("network failures: nothing sent, or outcome unknown for a write that may ha
 test("a request that times out says so, not a numeric code", async () => {
   const timedOut = new DOMException("The operation was aborted due to timeout", "TimeoutError");
   const send = (failure, args) => sendGraphRequest(args, { session: fakeSession(), fetch: fakeGraph(failure).fetch });
-  assert.deepEqual(await send(timedOut, { path: "/me" }), { error: "Microsoft Graph did not answer within 60 seconds." });
+  assert.deepEqual(await send(timedOut, { path: "/me" }), { error: "Microsoft Graph did not answer within 60 seconds.", failure: "timed_out" });
   assert.deepEqual(await send(timedOut, { method: "POST", path: "/me/sendMail", body: {} }), {
-    error: "Microsoft Graph did not answer within 60 seconds. The request may still have been applied. Check the target before retrying.", outcome_unknown: true });
+    error: "Microsoft Graph did not answer within 60 seconds. The request may still have been applied. Check the target before retrying.", failure: "timed_out", outcome_unknown: true });
   const aborted = await send(new DOMException("This operation was aborted", "AbortError"), { path: "/me" });
   assert.equal(aborted.error, "Microsoft Graph could not be reached (AbortError).");
 });
@@ -3124,7 +3124,7 @@ test("sign-in is refused in unattended runs, and failures explain the next step"
   await assert.rejects(signIn({}, { headless: () => false, signal: controller.signal }), /stopped/);
 });
 
-test("an unattended run that finds the sign-in expired notifies the user once and never sends on its own", async () => {
+test("an unattended run that finds the sign-in expired leaves the notice to its own report and never sends on its own", async () => {
   const notices = [];
   const session = fakeUiSession({ account: { username: "ada@contoso.example", name: "", cloud: "Global", tenant: "t", permissions: [], signed_in_at: "" }, problem: "Microsoft needs ada@contoso.example to sign in again (invalid_grant): expired" });
   const feature = featureWith(session, async (notice) => { notices.push(notice); return { ok: true }; });
@@ -3137,9 +3137,8 @@ test("an unattended run that finds the sign-in expired notifies the user once an
     assert.equal(result.sign_in_expired, true);
   }
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(notices, [{ title: "Gizmo", message: "Your Microsoft 365 sign-in has expired. Open Gizmo Settings, Accounts, to sign in again." }]);
-  await request({ path: "/me/messages" }, { headless: () => false });
-  assert.equal(notices.length, 1, "an interactive chat is told in the result instead");
+  // Each run is a process of its own, so a notice here came at every run (#1608).
+  assert.deepEqual(notices, []);
   // Even called directly, the handler refuses an always-ask request unattended.
   const refused = await request({ method: "POST", path: "/me/sendMail", body: {} }, { headless: () => true });
   assert.match(refused.error, /no one\s+to approve it/);

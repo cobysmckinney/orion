@@ -7,8 +7,9 @@ import { closingDigest, notificationMode, recurringTask, taskNotice } from "./ta
 import { isBotJob } from "./bot-tasks.js";
 import { eligibleStart } from "./schedule-spec.js";
 import { progressNote } from "./task-notes.js";
-import { compareChecks, describeCheck, fingerprint, MAX_CHECKS } from "./task-observations.js";
+import { compareChecks, describeCheck, fingerprint, MAX_CHECKS, STEP_PROBLEM } from "./task-observations.js";
 import { needsReview } from "./run-outcome.js";
+import { causesKey, causesText } from "./run-causes.js";
 import { isSuccess, partialOutcome } from "./outcomes.js";
 import { redactText } from "./learning/redact.js";
 import { MAIL_ONLY, requiredBriefSources } from "./daily-brief.js";
@@ -188,7 +189,9 @@ function evaluate(record, observed, previous) {
     : compareChecks(previous?.verified, observed);
   // A failed check explains why coverage is incomplete even if some
   // attempted operations were never dispatched or read back.
-  const problem = result.problem || gap;
+  // The steps that failed can say why (src/step-causes.js).
+  const named = result.problem === STEP_PROBLEM && causesKey(record.causes) && causesText(record.causes);
+  const problem = named || result.problem || gap;
   const comparison = problem || result.comparison || "No comparable source check";
   const checked = Boolean(!problem && result.comparison);
   const changes = checked ? result.changes : [];

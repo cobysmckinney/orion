@@ -405,9 +405,10 @@ function unreachable(error, effect, timeoutMs) {
   const base = error?.name === "TimeoutError"
     ? `Microsoft Graph did not answer within ${Math.round(timeoutMs / 1000)} seconds.`
     : `Microsoft Graph could not be reached (${reason}).`;
-  if (effect === "read") return { error: base };
-  if (failedBeforeSend(reason)) return { error: `${base} Nothing was sent.`, not_executed: true };
-  return { error: `${base} The request may still have been applied. Check the target before retrying.`, outcome_unknown: true };
+  const failure = error?.name === "TimeoutError" ? "timed_out" : "network";
+  if (effect === "read") return { error: base, failure };
+  if (failedBeforeSend(reason)) return { error: `${base} Nothing was sent.`, failure, not_executed: true };
+  return { error: `${base} The request may still have been applied. Check the target before retrying.`, failure, outcome_unknown: true };
 }
 
 function signInRequiredResult(error) {

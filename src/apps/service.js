@@ -256,7 +256,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     } catch (error) {
       signal?.throwIfAborted();
       const problem = appProblem(error);
-      return { error: problem.message, reason: problem.reason };
+      return { error: problem.message, reason: problem.reason, ...(problem.unreachable && { failure: "network" }) };
     }
   }
 

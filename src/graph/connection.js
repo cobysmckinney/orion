@@ -121,7 +121,7 @@ export function createGraphConnection({
   }
 
   return {
-    session, signIn, signOut, refresh, noteExpired, start, stop,
+    session, signIn, signOut, refresh, start, stop,
     get lastCheck() { return lastCheck; },
     get refreshing() { return Boolean(checking); },
     get intervalMs() { return intervalMs; },

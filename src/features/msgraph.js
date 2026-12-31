@@ -224,8 +224,8 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
     }
     signal?.throwIfAborted();
     const result = await sendGraphRequest(args, { session, signal, onRequest: recordRequest, expectedAccount: review?.account, approvedFile: review?.file });
-    // A scheduled run that finds the sign-in expired tells the user (once).
-    if (result.sign_in_expired && unattended) connection.noteExpired();
+    // A scheduled run says that the sign-in expired in its own record and
+    // notification (src/run-causes.js). A notice here came again at every run.
     return result;
   }
 
