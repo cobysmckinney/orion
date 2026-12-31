@@ -936,8 +936,8 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
   // The keyboard's rule hears of every change of what is on display.
   const prompts = promptIds(tab).join();
   useLayoutEffect(() => {
-    keyboard.show({ tab: tab?.id ?? null, prompts: prompts ? prompts.split(',') : [], sent: tab?.signInSent ?? '', commits: tab?.commits ?? 0 });
-  }, [tab?.id, prompts, tab?.signInSent, tab?.commits]);
+    keyboard.show({ tab: tab?.id ?? null, prompts: prompts ? prompts.split(',') : [], sent: tab?.signInSent ?? '', commits: tab?.commits ?? 0, loading: tab?.loading === true });
+  }, [tab?.id, prompts, tab?.signInSent, tab?.commits, tab?.loading]);
   useLayoutEffect(() => () => keyboard.show(null), []);
   const addressField = useRef(null);
   // Closing the library removes its focused control. On a new tab the

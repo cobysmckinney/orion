@@ -16,20 +16,36 @@ const { browserViewOf } = await import("../src/desktop/renderer/browser-panel-vi
 const { DIALOG_PATH } = await import("../src/browser/page-dialogs.js");
 
 const OPENER = "https://opener.example/", PORTAL = "https://portal.example/", PAUSE = TYPING_WINDOW_MS;
+let nextRequest = 1;
 const NAME = "jane", PASSWORD = "not-a-real-password";
 const WHO = [
   { who: "top page, site", embedded: false, proxy: false }, { who: "frame, site", embedded: true, proxy: false },
   { who: "top page, proxy", embedded: false, proxy: true }, { who: "frame, proxy", embedded: true, proxy: true },
 ];
 
+function openBrowser(name) {
+  let heard = () => {};
+  const browser = createBrowserManager({ profilePath: join(fixture, name), computerForChat: () => null, send: (event) => heard(event) });
+  return Object.assign(browser, { onSend(listener) { heard = listener; } });
+}
+
 // The window: the browser manager, the rule, and what BrowserPanel.jsx does
 // with both. focus: what has the keyboard as far as the system knows.
 async function openWindow(browser, { embedded, proxy }) {
+  // asks: the id of the request that asks. dom: what the panel itself has focused,
+  // also while the page has the keyboard. front: Gizmo's window is the one in use.
+  let asks = 0, dom = "gizmo", front = true, loading = false;
   let time = 1_000_000, focus = "gizmo", shown = [], panel = true, facts = null, used = false, chat = "chat-aaaaaaaaaaaa";
   const refused = proxy ? 407 : 401;
   browser.showChat(chat);
-  browser.attachWindow(new StandInWindow());
-  const keyboard = createPromptKeyboard({ now: () => time, focusPage: (id) => { if (browser.user.focusPage(id)) focus = "page"; } });
+  const window = new StandInWindow();
+  window.isFocused = () => front;
+  browser.attachWindow(window);
+  const keyboard = createPromptKeyboard({ now: () => time, focusPage: (id, done) => done(browser.user.focusPage(id)) });
+  browser.onSend((event) => { if (event.type === "browser-page-focus") { focus = "page"; keyboard.pageFocused(); } });
+  const sent = (url) => requestEvents.onSendHeaders({ id: asks, webContentsId: w.contents.id, url });
+  // The user is in Gizmo's window: in the prompt, or elsewhere.
+  const at = (where) => { focus = dom = where; };
   const w = {
     keyboard, browser,
     // A turn of the panel: prompts that went, what is on display, then focus.
@@ -39,27 +55,35 @@ async function openWindow(browser, { embedded, proxy }) {
       const prompts = [["dialog", tab?.dialog], ["certificate", tab?.certificate], ["sign-in", tab?.signIn]].filter(([, prompt]) => prompt)
         .map(([kind, prompt]) => ({ id: `${tab.id}:${prompt.id}`, wire: prompt.id, tab: tab.id, kind, newPage: prompt.newPage }));
       for (const gone of shown.filter(({ id }) => !prompts.some((each) => each.id === id))) {
-        keyboard.promptLeft(gone.id, { ...gone, engaged: focus === "prompt" && used });
+        keyboard.promptLeft(gone.id, { ...gone, engaged: dom === "prompt" && used });
         if (focus === "prompt") focus = "gizmo";
+        if (dom === "prompt") dom = "gizmo";
       }
-      const next = panel ? { tab: tab?.id ?? null, prompts: prompts.map(({ id }) => id), sent: tab?.signInSent ?? "", commits: tab?.commits ?? 0 } : null;
+      const next = panel ? { tab: tab?.id ?? null, prompts: prompts.map(({ id }) => id), sent: tab?.signInSent ?? "", commits: tab?.commits ?? 0, loading: tab?.loading === true } : null;
       if (JSON.stringify(next) !== JSON.stringify(facts)) keyboard.show(next);
       facts = next;
-      if (focus === "gizmo" && prompts.some(({ id }) => !shown.some((each) => each.id === id))) { focus = "prompt"; used = false; }
+      if (focus === "gizmo" && prompts.some(({ id }) => !shown.some((each) => each.id === id))) { at("prompt"); used = false; }
       shown = prompts;
       return w;
     },
     display(on = true) { browser.user.setBounds(on ? { x: 0, y: 0, width: 600, height: 400 } : null); keyboard.displayed(on); return w.sync(); },
     pass(ms) { time += ms; return w; },
     // What the user does.
-    click(where) { keyboard.release(); focus = where; used = true; return w.sync(); },
+    click(where) {
+      if (where === "page") w.contents.emit("focus");
+      else { if (focus === "page") keyboard.windowFocused(); keyboard.release(); at(where); }
+      used = true;
+      return w.sync();
+    },
+    // Another program comes in front of Gizmo, or goes.
+    inFront(value) { front = value; if (front && focus !== "page") keyboard.windowFocused(); return w.sync(); },
     key(key, extra) {
       const verdict = keyboard.key({ key, code: "", ...extra }, { inControl: focus !== "body" });
       used = true;
-      if (verdict === "land") focus = shown.length ? "prompt" : "gizmo";
+      if (verdict === "land") at(shown.length ? "prompt" : "gizmo");
       return verdict;
     },
-    shortcut(key, work, extra) { assert.equal(w.key(key, { ctrlKey: true, ...extra }), "pass"); focus = shown.length ? focus : "gizmo"; work(); return w.sync(); },
+    shortcut(key, work, extra) { assert.equal(w.key(key, { ctrlKey: true, ...extra }), "pass"); if (!shown.length) at("gizmo"); work(); return w.sync(); },
     async answer(name = NAME) {
       const [{ id, wire, tab, kind, newPage }] = shown;
       if (kind === "sign-in") { keyboard.answered(id, name === null ? "cancelled" : "sent", { newPage }); browser.user.signIn(tab, wire, name, name === null ? "" : PASSWORD); }
@@ -68,6 +92,8 @@ async function openWindow(browser, { embedded, proxy }) {
       await settle(2);
       return w.sync();
     },
+    back() { w.contents.entries.push({ url: `${OPENER}#x`, title: "" }); w.contents.active = 2; keyboard.expectPage(facts.tab); browser.user.back(facts.tab); return w.sync(); },
+    start(url = PORTAL) { loading = true; w.contents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false, url }); return w.sync(); },
     async typeAddress(url, { covered = false, loads = true } = {}) {
       w.click("gizmo");
       if (covered) w.display(false);
@@ -79,16 +105,26 @@ async function openWindow(browser, { embedded, proxy }) {
     },
     // What the site or the page does.
     ask(details = {}, url = PORTAL) {
+      if (details.firstAuthAttempt !== false) { asks = nextRequest++; sent(url); }
+      if (!embedded) loading = true;
       app.emit("login", { preventDefault() {} }, w.contents, { url, firstAuthAttempt: true, isMainFrame: !embedded, isRequestForNavigation: true, ...details },
         { isProxy: proxy, scheme: "basic", host: proxy ? "proxy.example" : new URL(url).hostname, port: 443, realm: "r" }, () => {});
       return w.sync();
     },
     refuse: () => w.ask({ firstAuthAttempt: false }),
-    reply(statusCode = 200, url = PORTAL) { requestEvents.onResponseStarted({ webContentsId: w.contents.id, url, statusCode }); return w.sync(); },
+    reply(statusCode = 200, url = PORTAL) { requestEvents.onResponseStarted({ id: asks, webContentsId: w.contents.id, url, statusCode }); return w.sync(); },
+    // Another request of the page's to the same address. Returns its reply.
+    other() {
+      const request = { id: nextRequest++, webContentsId: w.contents.id, url: PORTAL };
+      requestEvents.onSendHeaders(request);
+      return (statusCode) => { requestEvents.onResponseStarted({ ...request, statusCode }); requestEvents.onCompleted({ ...request, statusCode }); return w.sync(); };
+    },
     refusedFor: (url) => w.reply(refused, url),
-    redirect(redirectURL) { requestEvents.onBeforeRedirect({ webContentsId: w.contents.id, url: PORTAL, redirectURL, statusCode: 302 }); return w.sync(); },
-    fail(url = PORTAL) { requestEvents.onErrorOccurred({ webContentsId: w.contents.id, url }); return w.sync(); },
-    commit(url = PORTAL) { w.contents.emit("did-navigate", {}, url, 200); return w.sync(); },
+    redirect(redirectURL) { requestEvents.onBeforeRedirect({ id: asks, webContentsId: w.contents.id, url: PORTAL, redirectURL, statusCode: 302 }); sent(redirectURL); return w.sync(); },
+    fail(url = PORTAL) { requestEvents.onErrorOccurred({ id: asks, webContentsId: w.contents.id, url }); return w.sync(); },
+    // The load turned out to be a download, or had no content.
+    noPage() { loading = false; w.contents.emit("did-stop-loading"); return w.sync(); },
+    commit(url = PORTAL) { loading = false; w.contents.emit("did-navigate", {}, url, 200); return w.sync(); },
     pushState() { w.contents.emit("did-navigate-in-page", {}, `${OPENER}#x`, true); return w.sync(); },
     leavePage() { w.contents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false, url: "https://next.example/" }); return w.sync(); },
     certificate() { app.emit("select-client-certificate", { preventDefault() {} }, w.contents, PORTAL, [], () => {}); return w.sync(); },
@@ -100,13 +136,19 @@ async function openWindow(browser, { embedded, proxy }) {
     showBot(id) { chat = id; browser.showChat(id); return w.sync(); },
     openTab(url = "https://other.example/") { return browser.user.open(url); },
     panel(on) { panel = on; if (!on) browser.user.setBounds(null); return w.sync(); },
+    // The request that asked ended, and the panel has not heard of it yet.
+    gone() { requestEvents.onErrorOccurred({ id: asks, webContentsId: w.contents.id, url: PORTAL }); },
+    signIn: () => browserViewOf(browser.view()).tabs.find(({ id }) => id === w.tab).signIn,
     // The one place that has the keyboard now.
     place: () => (focus === "page" ? "page" : keyboard.held() ? "nowhere" : focus),
   };
   w.tab = browser.user.open(OPENER);
   w.contents = created.at(-1);
+  w.contents.isLoadingMainFrame = () => loading;
   w.contents.onCommand = async (_method, params) => { w.token ??= /"([a-f0-9]{24})"/.exec(params?.source ?? "")?.[1]; return {}; };
   await settle(4);
+  w.start(OPENER);
+  loading = false;
   w.display();
   return w;
 }
@@ -123,7 +165,7 @@ const TABLE = [
   ["user types in the prompt", typing, "prompt"],
 
   ["replaced by the page", (w) => { typing(w); w.fail().ask({}, "https://third.example/"); }, "nowhere"],
-  ["replaced in one go by a page's question", (w) => { typing(w); requestEvents.onErrorOccurred({ webContentsId: w.contents.id, url: PORTAL }); w.dialog(); }, "nowhere"],
+  ["replaced in one go by a page's question", (w) => { typing(w); w.gone(); w.dialog(); }, "nowhere"],
   ["replaced, then clicked", (w) => { typing(w); w.fail().ask({}, "https://third.example/").click("prompt"); }, "prompt"],
 
   ["sent, no reply yet", answered, "nowhere"],
@@ -137,7 +179,13 @@ const TABLE = [
   }, "prompt"],
   ["refused, sent again and accepted", async (w) => { await answered(w); w.refuse().click("prompt"); await w.answer(); w.reply().commit(); }, "page"],
   ["refused for good", async (w) => { await answered(w); w.refusedFor(); }, "nowhere"],
-  ["redirected to another request", async (w) => { await answered(w); w.redirect("https://portal.example/again").ask({}, "https://portal.example/again"); }, "nowhere"],
+  ["redirected to another request", async (w) => { await answered(w); w.redirect("https://portal.example/again").ask({ firstAuthAttempt: false }, "https://portal.example/again"); }, "nowhere"],
+  ["redirected to another request, and let in there", async (w) => {
+    await answered(w); w.redirect("https://portal.example/again").ask({ firstAuthAttempt: false }, "https://portal.example/again").click("prompt");
+    await w.answer(); w.reply().commit();
+  }, "page"],
+  ["refused, and another request of the page's to that address is let in", async (w) => { await answered(w); w.other()(200); w.refuse(); }, "nowhere"],
+  ["accepted, but it is not sure which request asked", async (w) => { const other = w.other(); await answered(w); other(200); w.reply().commit(); }, "nowhere"],
   ["redirected, then refused there", async (w) => { await answered(w); w.redirect("https://portal.example/again").refusedFor("https://portal.example/again"); }, "nowhere"],
   ["sent, and the load fails", async (w) => { await answered(w); w.fail(); }, "nowhere"],
 
@@ -147,6 +195,18 @@ const TABLE = [
   ["accepted by way of a redirect", async (w) => { await answered(w); w.redirect("https://portal.example/in").reply(200, "https://portal.example/in").commit(); }, "page"],
   ["accepted while the user typed on", async (w) => { await answered(w); w.key("x"); w.reply().commit(); }, "nowhere"],
   ["accepted, and another request follows", async (w) => { await answered(w); w.reply().ask({}, "https://third.example/"); }, { top: "prompt", frame: null }],
+
+  ["accepted, a download, and the page before it goes on to another", async (w) => { await answered(w); w.reply().noPage().commit("https://next.example/"); }, { top: "gizmo", frame: "page" }],
+  ["accepted while another program is in front", async (w) => { await answered(w); w.inFront(false).reply().commit(); }, "gizmo"],
+  ["accepted while another program is in front, and back", async (w) => { await answered(w); w.inFront(false).reply().commit().inFront(true); }, "page"],
+  ["no reply, and the user goes back in the same page", async (w) => { await answered(w); w.click("gizmo"); w.back().pushState(); }, { top: null, frame: "gizmo" }],
+  ["no reply, back in the same page, then it is refused for good", async (w) => { await answered(w); w.click("gizmo"); w.back().pushState().refusedFor(); }, { top: null, frame: "page" }],
+
+  ["cancelled by the page, then a click in the page", (w) => { typing(w); w.fail().click("page"); }, "page"],
+  ["sent, then a click in the page", async (w) => { await answered(w); w.click("page"); }, "page"],
+  ["sent, a click in the page, then refused", async (w) => { await answered(w); w.key("x"); w.click("page").refuse(); }, "page"],
+  ["a click from the prompt into the page, then cancelled by the page", (w) => { typing(w); w.click("page").fail(); }, "page"],
+  ["the same, but back in the prompt before", (w) => { typing(w); w.click("page").click("prompt").fail(); }, "nowhere"],
 
   ["cancelled by the user", async (w) => { typing(w); await w.answer(null); }, "gizmo"],
   ["cancelled by the user, and the page loads", async (w) => { typing(w); await w.answer(null); w.commit(); }, "gizmo"],
@@ -183,6 +243,8 @@ const TABLE = [
   ["typed address, a request before the page is uncovered", async (w) => { await w.typeAddress("https://typed.example/", { covered: true }); w.ask().display(); }, "prompt"],
   ["typed address, user types elsewhere before it is uncovered", async (w) => { await w.typeAddress("https://typed.example/", { covered: true }); w.key("x"); w.display(); }, "gizmo"],
   ["typed address, a request comes and goes before the page is there", async (w) => { await w.typeAddress(PORTAL, { loads: false }); w.ask().fail().commit(); }, "gizmo"],
+  ["typed address while another program is in front", async (w) => { await w.typeAddress("https://typed.example/", { loads: false }); w.inFront(false); await settle(4); w.sync(); }, "gizmo"],
+  ["typed address of a download, and the page goes on to another", async (w) => { await w.typeAddress(PORTAL, { loads: false }); w.start().noPage().commit("https://next.example/"); }, "gizmo"],
   ["typed address from the start page", async (w) => {
     w.click("gizmo");
     const opened = w.keyboard.expectPage(null), tab = w.openTab("https://typed.example/");
@@ -198,15 +260,15 @@ for (const who of WHO) {
       const place = typeof expected === "string" ? expected
         : expected[who.embedded ? "frame" : "top"];
       if (place === null) continue;
-      const browser = createBrowserManager({ profilePath: join(fixture, `${who.who}-${index}`), computerForChat: () => null });
+      const browser = openBrowser(`${who.who}-${index}`);
       try {
         focused.length = 0;
         const w = await openWindow(browser, who);
-        const quiet = ["sent, no reply yet"].includes(what);
+        const quiet = what === "sent, no reply yet", told = what === "no reply, and the user goes back in the same page";
         await act(w);
         assert.equal(w.place(), place, what);
-        assert.equal(focused.includes("page"), place === "page" && !what.includes("types in the page"), `${what}: whether a page was given the keyboard`);
-        assert.equal(Boolean(w.keyboard.notice()), place === "nowhere" && !quiet, `${what}: says so exactly when keys go nowhere`);
+        assert.equal(focused.includes("page"), place === "page" && !what.includes("types in the page") && !what.includes("click in the page") && !what.includes("into the page"), `${what}: whether a page was given the keyboard`);
+        assert.equal(Boolean(w.keyboard.notice()), (place === "nowhere" && !quiet) || told, `${what}: says so exactly when keys go nowhere`);
         if (place === "nowhere") {
           assert.equal(w.key("x"), "drop", what);
           assert.match(w.keyboard.notice(), /Click, or pause and press Tab\.$/, what);
@@ -219,7 +281,7 @@ for (const who of WHO) {
 }
 
 test("the page is refused the keyboard while anything waits in it, whoever asks", { skip }, async () => {
-  const browser = createBrowserManager({ profilePath: join(fixture, "guard"), computerForChat: () => null });
+  const browser = openBrowser("guard");
   try {
     const w = await openWindow(browser, WHO[0]);
     assert.equal(browser.user.focusPage(w.tab), true);
@@ -235,4 +297,43 @@ test("the page is refused the keyboard while anything waits in it, whoever asks"
     browser.user.setBounds(null);
     assert.equal(browser.user.focusPage(w.tab), false, "not on display");
   } finally { browser.dispose(); }
+});
+
+// While a site takes its time to refuse, a page can send requests of its own to
+// the same address that get another reply: a preflight, HEAD, or GET without the
+// name and password (measured on 44.4.5).
+test("another request to the same address never counts as the reply", { skip }, async () => {
+  for (const who of WHO) for (const early of [false, true]) for (const [method, statusCode] of [["OPTIONS", 204], ["HEAD", 200], ["GET", 200]]) {
+    const what = `${who.who}, ${method} sent ${early ? "before the site asked" : "after the answer"}`;
+    const browser = openBrowser(what);
+    try {
+      focused.length = 0;
+      const w = await openWindow(browser, who);
+      const before = early ? w.other() : null;
+      w.ask();
+      for (let tries = 1; tries <= 3; tries++) {
+        assert.equal(w.signIn().refused, tries > 1, `${what}: the prompt says that the last one was not accepted`);
+        w.click("prompt").key("R");
+        await w.answer();
+        (tries === 1 && before ? before : w.other())(statusCode);
+        assert.equal(w.place(), "nowhere", what);
+        w.refuse();
+        assert.equal(w.place(), "nowhere", what);
+      }
+      assert.equal(w.signIn(), null, `${what}: three tries are the limit`);
+      assert.deepEqual(focused, [], `${what}: no page got the keyboard`);
+    } finally { browser.dispose(); }
+  }
+});
+
+test("a window that is loaded again hears of a prompt before anything takes the keyboard", () => {
+  const told = [];
+  const rule = createPromptKeyboard();
+  rule.whenStarted((...args) => told.push(["first", ...args]));
+  rule.whenStarted(() => told.push(["taken back"]))();
+  assert.deepEqual(told, [], "not known yet");
+  rule.show({ tab: "t1", prompts: ["t1:s1"], sent: "", commits: 1 });
+  rule.started();
+  rule.whenStarted((...args) => told.push(["later", ...args]));
+  assert.deepEqual(told, [["first", true, true], ["later", true, false]]);
 });

@@ -4041,7 +4041,7 @@ try {
   if (signInMode) {
     const { BROWSER_PROFILE_DIR } = await import('../src/constants.js');
     const { browserHost } = await import('../src/browser/host.js');
-    const parts = { app, window, webContents, osFocus, session, profile: BROWSER_PROFILE_DIR, js, until, click: clickBot, shot, browserState, browserHost, selectedChat };
+    const parts = { app, BrowserWindow, window, webContents, osFocus, session, profile: BROWSER_PROFILE_DIR, js, until, click: clickBot, shot, browserState, browserHost, selectedChat };
     if (!keyboardOnly) await checkSignIn({ ...parts,
       heldReply: async () => {
         heldExplanation = null;

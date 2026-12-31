@@ -31,19 +31,21 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
   }
 
   // Loads in flight by the request's id: the page each is in, its address, and
-  // whether it has asked. Electron says neither which request asks nor, once a
+  // whether it has asked (null after a redirect: either may be said of it then).
+  // Electron says neither which request asks nor, once a
   // frame or tab is gone, which page a request was in.
   const inFlight = new Map();
   // The request behind a sign-in event: the first at that address that has not
   // asked yet, or, when it asks again, one that has and no longer waits.
+  // sure: no other could be meant. A page can send others to the same address
+  // that get another reply, so only then does the reply to it mean anything.
   function requestAsking(tab, pageId, url, again) {
     const waiting = new Set(tab.signInRequests.flatMap(({ loads }) => loads.map((load) => load.id)));
-    for (const [id, load] of inFlight) {
-      if (load.pageId !== pageId || load.url !== url || load.asked !== again || waiting.has(id)) continue;
-      load.asked = true;
-      return id;
-    }
-    return undefined;
+    const possible = [...inFlight].filter(([id, load]) => load.pageId === pageId && load.url === url && (load.asked === again || load.asked === null) && !waiting.has(id));
+    if (!possible.length) return { id: undefined, sure: false };
+    const [[id, load]] = possible;
+    load.asked = true;
+    return { id, sure: possible.length === 1 };
   }
 
   const triesOf = (tab, key) => tab.signInTries.get(key)?.count ?? 0;
@@ -64,7 +66,7 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
     const key = signInKey(shown, info);
     // The tab goes on to another page once this is answered.
     const newPage = details?.isMainFrame === true && details?.isRequestForNavigation === true;
-    const load = { id: requestAsking(tab, contents.id, details?.url, details?.firstAuthAttempt === false), url: details?.url, callback, newPage };
+    const load = { ...requestAsking(tab, contents.id, details?.url, details?.firstAuthAttempt === false), url: details?.url, callback, newPage };
     const waiting = tab.signInRequests.find((request) => request.key === key);
     if (waiting && waiting.loads.length < MAX_JOINED) { waiting.loads.push(load); return; }
     if (waiting || tab.signInRequests.length >= MAX_SIGN_IN_REQUESTS) { callback(); return; }
@@ -89,33 +91,33 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
   }
 
   // The answer to a load that a password was sent for. Only this says the
-  // password was taken: a server can ask again in as many ways as it likes.
-  function loadAnswered({ webContentsId, url, statusCode }) {
+  // password was taken: a server can ask again in as many ways as it likes. The
+  // request's own id tells it from another of the page's to the same address.
+  function loadAnswered({ id, webContentsId, statusCode }) {
     const tab = tabOf(webContentsId);
-    const sent = tab?.signInSent.get(url);
+    const sent = tab?.signInSent.get(id);
     if (!sent) return;
     const taken = statusCode !== (sent.proxy ? 407 : 401);
     if (taken) tab.signInTries.delete(sent.triesKey);
-    ended(tab, url, taken);
+    ended(tab, id, taken);
   }
   // A load that a password was sent for came to an end. Once the last one
   // did, the tab's outcome says whether the site took it.
-  function ended(tab, url, taken) {
-    if (!tab?.signInSent.has(url)) return;
-    tab.signInSent.delete(url);
+  function ended(tab, id, taken) {
+    if (!tab?.signInSent.has(id)) return;
+    tab.signInSent.delete(id);
     if (!taken) tab.signInOutcome = "";
     if (tab.signInSent.size) return;
     tab.signInOutcome = taken && tab.signInOutcome ? "accepted" : "";
     changed();
   }
   // A redirect takes the password as far as the count of tries goes. Whether
-  // the user is through shows only where it leads: that may ask again.
-  function redirected(details) {
-    const tab = tabOf(details.webContentsId), sent = tab?.signInSent.get(details.url);
-    if (!sent) return;
-    tab.signInTries.delete(sent.triesKey);
-    tab.signInSent.delete(details.url);
-    tab.signInSent.set(details.redirectURL, sent);
+  // the user is through shows only where it leads: that may ask again. The
+  // request keeps its id on the way.
+  function redirected({ id, webContentsId }) {
+    if (inFlight.has(id)) inFlight.get(id).asked = null;
+    const tab = tabOf(webContentsId), sent = tab?.signInSent.get(id);
+    if (sent) tab.signInTries.delete(sent.triesKey);
   }
 
   return {
@@ -131,7 +133,7 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
       browserSession.webRequest.onErrorOccurred(({ id, webContentsId, url }) => {
         const tab = tabOf(webContentsId ?? inFlight.get(id)?.pageId);
         loadGone(tab, id, url);
-        ended(tab, url, false);
+        ended(tab, id, false);
         inFlight.delete(id);
       });
       browserSession.webRequest.onBeforeRedirect(redirected);
@@ -155,8 +157,9 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
       const sent = name !== null;
       tab.signInTries.set(triesKey, { sent, count: triesOf(tab, triesKey) + 1 });
       if (sent) {
-        for (const { url } of loads) tab.signInSent.set(url, { triesKey, proxy });
-        tab.signInOutcome = "sent";
+        for (const { id, sure } of loads) if (sure) tab.signInSent.set(id, { triesKey, proxy });
+        // Where it is not sure which request asked, nothing says it was taken.
+        tab.signInOutcome = loads.every(({ sure }) => sure) ? "sent" : "";
       }
       settle(loads, ...(sent ? [name, password] : []));
       // Prompts already waiting do not get past the limit either.

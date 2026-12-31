@@ -860,6 +860,11 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     // How far the page's load has come, for the loading line in stages.
     tab.loadStage = null;
     const stage = (name) => () => { tab.loadStage = name; publishSoon(); };
+    // The page has the system's focus, so keys go there: the panel must not say
+    // otherwise. Measured on 44.4.5: only the user's click, focusPage and the
+    // window coming back to a page that had it do this. Nothing a page runs
+    // does, nor a click of Gizmo's.
+    onPage("focus", () => { if (displayed(tab)) send({ type: "browser-page-focus", tab: tab.id }); });
     onPage("did-start-loading", stage("start"));
     onPage("dom-ready", () => { if (tab.loadStage) { tab.loadStage = "dom"; publishSoon(); } });
     onPage("did-stop-loading", stage(null));
@@ -1202,10 +1207,11 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // The one way a page gets the keyboard without a click in it. The panel
   // asks, by the one rule about it (src/desktop/renderer/prompt-keyboard.js).
   // Never while something waits for the user's answer or a sign-in for the
-  // site's: the panel may not have heard of it yet.
+  // site's: the panel may not have heard of it yet. Nor while another program
+  // is in front: on macOS and Linux that would bring Gizmo's window forward.
   function focusPage(id) {
     const tab = userTab(id, { wake: false });
-    if (!displayed(tab) || !livePage(tab) || tab.host !== mainWindow) return false;
+    if (!displayed(tab) || !livePage(tab) || tab.host !== mainWindow || !mainWindow.isFocused()) return false;
     if (tab.signInRequests.length || tab.signInSent.size || tab.certificateRequests.length || tab.driver.pendingDialog()) return false;
     tab.view.webContents.focus();
     return true;

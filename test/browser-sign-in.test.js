@@ -223,15 +223,20 @@ test("one prompt answers a page's identical requests, and a tab stops asking aft
   assert.deepEqual(challenge(tab.contents, { url }).answers, [[]]);
   // A password the site took is not a failure: signing in again later still asks.
   browser.user.reload(tab.id);
+  let id = 100;
   for (const [answered, statusCode] of [["onResponseStarted", 200], ["onBeforeRedirect", 302], ["onResponseStarted", 404], ["onResponseStarted", 200]]) {
+    ended("onSendHeaders", tab.contents, url, { id: ++id });
     challenge(tab.contents, { url });
     browser.user.signIn(tab.id, tab.shown().id, NAME, PASSWORD);
-    ended(answered, tab.contents, url, { statusCode });
+    ended(answered, tab.contents, url, { id, statusCode });
+    ended("onCompleted", tab.contents, url, { id });
   }
   for (let tries = 0; tries < MAX_SIGN_IN_TRIES; tries++) {
+    ended("onSendHeaders", tab.contents, url, { id: ++id });
     challenge(tab.contents, { url });
     browser.user.signIn(tab.id, tab.shown().id, NAME, PASSWORD);
-    ended("onResponseStarted", tab.contents, url, { statusCode: 401 });
+    ended("onResponseStarted", tab.contents, url, { id, statusCode: 401 });
+    ended("onCompleted", tab.contents, url, { id });
   }
   assert.deepEqual(challenge(tab.contents, { url }).answers, [[]], "a 401 is one");
   browser.user.reload(tab.id);

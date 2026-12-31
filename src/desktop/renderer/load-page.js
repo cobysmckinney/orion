@@ -4,7 +4,7 @@ import { keyboard } from './prompt-keyboard.js';
 import { api } from './chat-actions.js';
 
 // The only way a page gets the keyboard without a click in it.
-keyboard.connect(tab => api.browser.focusPage(tab).catch(() => {}));
+keyboard.connect((tab, done) => { api.browser.focusPage(tab).then(done, () => done(false)); });
 
 const inTab = load => (tab, ...rest) => {
   keyboard.expectPage(tab);

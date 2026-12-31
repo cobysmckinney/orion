@@ -31,9 +31,9 @@ const LEAVING_MS = 3_000;
 const STAYS = new Set(["zoom-in", "zoom-out", "zoom-reset", "stop", "toggle-sidebar", "take-over", "bookmark"]);
 const ALWAYS_PASS = /^(?:Shift|Control|Alt|AltGraph|Meta|CapsLock|Escape|F\d{1,2})$/;
 
-const NOTHING = Object.freeze({ tab: null, prompts: [], sent: "", commits: 0 });
+const NOTHING = Object.freeze({ tab: null, prompts: [], sent: "", commits: 0, loading: false });
 
-export function createPromptKeyboard({ focusPage = () => {}, now = Date.now } = {}) {
+export function createPromptKeyboard({ focusPage = (_tab, done) => done(false), now = Date.now } = {}) {
   let state = "free";
   // Of a hold: until when Tab is still part of the typing, whether a first Tab
   // has gone to who asks, whether keys were dropped, what kind of prompt went
@@ -41,13 +41,21 @@ export function createPromptKeyboard({ focusPage = () => {}, now = Date.now } = 
   let hold = {};
   let answer = null; // the sign-in that was sent: { id, tab, newPage, commits }
   let answered = null; // the id of the prompt the user answered last
-  let wanted = null; // the page the user wants to be in: { tab, after, over }
+  // The page the user wants to be in: its tab, after how many pages, over
+  // which prompts, whether it was seen loading, and whether main was asked.
+  let wanted = null;
+  let inPage = false; // the page has the system's focus: no key comes here to be held
   let leaving = 0; // until when the user's own shortcut may take the prompt away, unless they go on here
   let facts = NOTHING, isDisplayed = false;
   let notice = "";
   const listeners = new Set();
+  let starting = []; // who waits to hear whether the window opens with a prompt; null: it is known
+
+  // The page the user wants is there and in view.
+  const isThere = () => Boolean(wanted) && isDisplayed && !facts.prompts.length && facts.tab === wanted.tab && (wanted.after === null || facts.commits > wanted.after);
 
   function noticeText() {
+    if (state === "free" && isThere() && facts.sent === "sent") return "The site has not answered yet. Click in the page to type there.";
     if (state === "free" || (state === "sent" && !hold.typed)) return "";
     if (hold.landed) return "Pause, then press Tab again to go on.";
     const how = "Click, or pause and press Tab.";
@@ -59,9 +67,11 @@ export function createPromptKeyboard({ focusPage = () => {}, now = Date.now } = 
   // the panel what to say.
   function settle() {
     if (state !== "free" || facts.prompts.some((id) => id !== answered && !wanted?.over.includes(id))) wanted = null;
-    if (wanted && isDisplayed && !facts.prompts.length && facts.tab === wanted.tab && (wanted.after === null || facts.commits > wanted.after)) {
-      wanted = null;
-      focusPage(facts.tab);
+    if (isThere() && facts.sent !== "sent" && !wanted.asked) {
+      const mine = wanted;
+      mine.asked = true;
+      // Refused while another program is in front: asked again when it is not.
+      focusPage(mine.tab, (got) => { if (got && wanted === mine) wanted = null; });
     }
     const text = noticeText();
     if (text === notice) return;
@@ -71,9 +81,17 @@ export function createPromptKeyboard({ focusPage = () => {}, now = Date.now } = 
   function start(next, { kind = hold.kind, tab = facts.tab, typed = false } = {}) {
     state = next;
     hold = { until: now() + TYPING_WINDOW_MS, landed: false, typed, kind, tab };
+    if (inPage) free();
   }
   function free() { state = "free"; hold = {}; answer = null; }
-  const want = (tab, after) => { wanted = { tab, after, over: facts.prompts }; };
+  const want = (tab, after, loading = false) => { wanted = { tab, after, over: facts.prompts, loading, asked: false }; };
+  // The load ended without a page (a download, no content, an error): a later
+  // one of the page's own is not what the user asked for.
+  function followLoad() {
+    if (!wanted || wanted.after === null || wanted.tab !== facts.tab || facts.commits > wanted.after) return;
+    if (facts.loading) wanted.loading = true;
+    else if (wanted.loading) wanted = null;
+  }
 
   // The prompt went as its tab, the panel or the bot did, by the user's own shortcut.
   const wasLeft = () => state === "held" && hold.tab !== undefined && facts.tab !== hold.tab && now() < leaving;
@@ -87,7 +105,7 @@ export function createPromptKeyboard({ focusPage = () => {}, now = Date.now } = 
     const { tab, newPage, commits } = answer;
     free();
     // The page that is signed in to, not the one it was opened from.
-    return want(tab, newPage ? commits : null);
+    return want(tab, newPage ? commits : null, true);
   }
 
   const keyboard = {
@@ -99,17 +117,32 @@ export function createPromptKeyboard({ focusPage = () => {}, now = Date.now } = 
 
     // What the panel shows. tab: the tab's id. prompts: the ids of those on
     // display. sent: "sent" while a sign-in waits for the site, "accepted"
-    // once it took it. commits: how many pages the tab has loaded. null: the
-    // panel is gone.
+    // once it took it. commits: how many pages the tab has loaded. loading:
+    // whether one is on its way. null: the panel is gone.
     show(next) {
       facts = next ?? NOTHING;
       if (!next) isDisplayed = false;
       if (wasLeft()) free();
       else if (state === "sent") followAnswer();
+      followLoad();
       settle();
     },
+    // The user's click put the system's focus in the page (main tells): keys go
+    // there now, whatever was held here.
+    pageFocused() { free(); wanted = null; leaving = 0; inPage = true; settle(); },
+    // Gizmo's own window has it again.
+    windowFocused() { inPage = false; if (wanted) wanted.asked = false; settle(); },
+    // The window has just opened, or was loaded again: whether a prompt is on
+    // display is not known until started(). whenStarted(run) calls run(prompting,
+    // waited) then, or at once when it is known. Returns what takes it back.
+    whenStarted(run) {
+      if (!starting) { run(facts.prompts.length > 0, false); return () => {}; }
+      starting.push(run);
+      return () => { starting = starting?.filter((each) => each !== run) ?? null; };
+    },
+    started() { const waiting = starting ?? []; starting = null; for (const run of waiting) run(facts.prompts.length > 0, true); },
     // Whether the page itself is in view, not covered by the panel's lists.
-    displayed(value) { isDisplayed = value; settle(); },
+    displayed(value) { isDisplayed = value; if (wanted) wanted.asked = false; settle(); },
 
     // The user answered a prompt. how: "sent" (a name and password),
     // "answered" (a dialog: the page goes on), "loads" (a certificate: a page
@@ -148,7 +181,7 @@ export function createPromptKeyboard({ focusPage = () => {}, now = Date.now } = 
     },
 
     // A click, or what else shows that the user knows where the keyboard is.
-    release() { free(); wanted = null; leaving = 0; settle(); },
+    release() { free(); wanted = null; leaving = 0; inPage = false; settle(); },
     // A shortcut, pressed here or in a page.
     shortcut(action) {
       free();
@@ -162,6 +195,7 @@ export function createPromptKeyboard({ focusPage = () => {}, now = Date.now } = 
     // lands on text, and only another, after another pause, goes on to the
     // controls. inControl: something on the page has the focus.
     key(event, { mac = false, inControl = true } = {}) {
+      inPage = false;
       if (ALWAYS_PASS.test(event.key)) return "pass";
       const command = (mac ? event.metaKey : event.ctrlKey && !event.metaKey) && !event.altKey;
       const action = shortcutFor(event, { mac })?.id ?? (command ? browserShortcut(String(event.key).toLowerCase(), event.shiftKey) : null);

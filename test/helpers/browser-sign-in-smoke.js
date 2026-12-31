@@ -67,6 +67,18 @@ export async function signInServer() {
     const header = request.headers.authorization ?? '';
     const kind = header.split(' ')[0];
     if (header) seen.push({ host, kind });
+    // A site that takes its time to refuse, and lets other requests through.
+    if (host === 'slow.sign-in.test') {
+      const open = { 'Access-Control-Allow-Origin': request.headers.origin ?? '*', 'Access-Control-Allow-Headers': 'x-requested-with', 'Cache-Control': 'no-store' };
+      if (request.method !== 'GET' || request.headers['x-requested-with']) {
+        state.others = (state.others ?? 0) + 1;
+        return answer(request.method === 'OPTIONS' ? 204 : 200, '', open);
+      }
+      const reply = () => (header === basic ? answer(200, '<title>Slow in</title>', open) : answer(401, '<title>Slow out</title>', { ...open, 'WWW-Authenticate': 'Basic realm="slow"' }));
+      return header ? setTimeout(reply, 1_200) : reply();
+    }
+    // A page that is long in coming.
+    if (url.pathname === '/late') return setTimeout(answer, 900, 200, '<title>Late</title>');
     if (host === 'news.sign-in.test') return answer(200, `<title>News</title><iframe src="http://frame.sign-in.test:${server.address().port}/"></iframe>`);
     if (url.pathname === '/no-content') return answer(204);
     if (host.startsWith('asks-')) return answer(200, `<title>Asks</title><script>setTimeout(() => ${host.startsWith('asks-prompt') ? "prompt('More?')" : "confirm('Sure?')"}, 50)</script>`);

@@ -183,7 +183,9 @@ export function watchTyping(target, { mac = false } = {}) {
   const onInput = (event) => { if (keyboard.held()) event.preventDefault(); };
   // A screen reader presses a control without a pointer. Keys cannot click here.
   const onClick = (event) => { if (event.isTrusted) keyboard.release(); };
-  const listeners = [["keydown", onKeyDown], ["beforeinput", onInput], ["pointerdown", keyboard.release], ["click", onClick]];
+  // Gizmo's window has the keyboard again, after a page or another program.
+  const onFocus = (event) => { if (event.target === target) keyboard.windowFocused(); };
+  const listeners = [["focus", onFocus], ["keydown", onKeyDown], ["beforeinput", onInput], ["pointerdown", keyboard.release], ["click", onClick]];
   for (const [name, listener] of listeners) target.addEventListener(name, listener, true);
   return () => { for (const [name, listener] of listeners) target.removeEventListener(name, listener, true); };
 }

@@ -70,7 +70,7 @@ function watchWidth(change) {
 // (requested: Gizmo asks for the user); the window decides where it shows.
 function useBrowserPanel(onShow) {
   // A live change can arrive before either startup request finishes.
-  const { data: view, setData: setView } = useLoader(() => api.browser.state().then(browserViewOf));
+  const { data: view, setData: setView, error: viewError } = useLoader(() => api.browser.state().then(browserViewOf));
   const { data: bookmarks, setData: setBookmarks } = useLoader(() => api.browser.bookmarks().then(bookmarksOf));
   // A browser key pressed in a page ({ action, count }) and the latest find result.
   const [shortcut, setShortcut] = useState(null);
@@ -84,6 +84,7 @@ function useBrowserPanel(onShow) {
         keyboard.shortcut(event.action);
         setShortcut(value => ({ action: event.action, count: (value?.count ?? 0) + 1 }));
       }
+      else if (event?.type === 'browser-page-focus') keyboard.pageFocused();
       else if (event?.type === 'browser-user-load' && typeof event.tab === 'string') keyboard.expectPage(event.tab);
       else if (event?.type === 'browser-find' && typeof event.tab === 'string') {
         setFindResult({ tab: event.tab, active: Number(event.active) || 0, matches: Number(event.matches) || 0 });
@@ -91,7 +92,7 @@ function useBrowserPanel(onShow) {
     });
     return unsubscribe;
   }, []);
-  return { view: view ?? EMPTY_BROWSER_VIEW, bookmarks: bookmarks ?? EMPTY_LIST, shortcut, findResult };
+  return { view: view ?? EMPTY_BROWSER_VIEW, known: Boolean(view || viewError), bookmarks: bookmarks ?? EMPTY_LIST, shortcut, findResult };
 }
 
 // Once per launch, when the shown chat is ready and nothing waits on the
@@ -393,6 +394,8 @@ export function App() {
   // with the whole place (solo).
   const browserSolo = solo;
   const { browserShown, filesShown, panelShown } = layout;
+  // By now the panel, if it is open, has said which prompts it shows.
+  useEffect(() => { if (browser.known) keyboard.started(); }, [browser.known]);
   const { toggleWide, closeBrowser, pickArtifact, switchPanel, showChatInView, openLink: openArtifactLink } = layout;
   const files = useMemo(() => conversationFiles(chat?.artifacts, chat?.outputs), [chat?.artifacts, chat?.outputs]);
   const artifactCount = files.count;

@@ -73,7 +73,7 @@ class StandInContents extends EventEmitter {
   reload() { this.reloads.push("reload"); }
   reloadIgnoringCache() { this.reloads.push("fresh"); }
   stop() {}
-  focus() { focused.push("page"); }
+  focus() { focused.push("page"); this.emit("focus"); }
 }
 
 class StandInWindow extends EventEmitter {

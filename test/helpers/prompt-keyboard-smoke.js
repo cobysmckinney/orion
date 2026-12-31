@@ -12,9 +12,9 @@ const COMMAND = MAC ? 'meta' : 'control';
 const PAUSE_MS = 1_900;
 const HELD = /Click, or pause and press Tab\.$/;
 
-export async function checkPromptKeyboard({ app, window, webContents, osFocus, session, profile, js, until, click, shot, browserState, selectedChat }) {
+export async function checkPromptKeyboard({ app, BrowserWindow, window, webContents, osFocus, session, profile, js, until, click, shot, browserState, selectedChat }) {
   const server = await signInServer();
-  const { at } = server, site = session.fromPath(profile);
+  const { at, state } = server, site = session.fromPath(profile);
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   const call = (name, ...args) => js(`window.orion.browser.${name}(${args.map(value => JSON.stringify(value)).join(', ')})`);
   const prompt = "document.querySelector('.browser-sign-in')";
@@ -38,6 +38,18 @@ export async function checkPromptKeyboard({ app, window, webContents, osFocus, s
     const focus = contents.focus;
     watched.set(contents, true);
     contents.focus = function () { given(contents); return focus.call(this); };
+  };
+  // Whether Gizmo's window is the one in use. Without --os-focus it says so itself.
+  if (!osFocus) window.isFocused = () => true;
+  // A click in a page: the system puts its focus there. (A made-up mouse event
+  // does not, and a window nobody uses may not say so.)
+  const clickInPage = async page => {
+    let told = false;
+    page.once('focus', () => { told = true; });
+    page.focus();
+    await pause(100);
+    if (!told && !osFocus) page.emit('focus');
+    await pause(100);
   };
   const onCreated = (_event, contents) => watch(contents);
   app.on('web-contents-created', onCreated);
@@ -153,6 +165,100 @@ export async function checkPromptKeyboard({ app, window, webContents, osFocus, s
     }
     await site.setProxy({ mode: 'direct' });
 
+    // While the site takes its time to refuse, the page sends requests of its own
+    // to the same address, which get through.
+    const others = "for (const init of [{ headers: { 'x-requested-with': '1' } }, { method: 'HEAD' }]) fetch(URL_, { credentials: 'omit', cache: 'no-store', ...init }).catch(() => {})";
+    for (const frame of [false, true]) {
+      const what = `${frame ? 'frame' : 'top page'}, other requests get through`;
+      await site.clearAuthCache();
+      const { page, keys } = await opener();
+      const url = at('slow.sign-in.test', '/ask');
+      state.others = 0;
+      await ask(page, url, frame);
+      for (const [index, wrong] of ['wrong', 'wrong again'].entries()) {
+        await fill(NAME, wrong);
+        await press('Enter');
+        await until(`!${prompt}`);
+        await page.mainFrame.executeJavaScript(`{ ${others.replaceAll('URL_', JSON.stringify(url))}; 1 }`, true);
+        for (let i = 0; i < 40 && state.others < 3 * (index + 1); i++) await pause(25);
+        assert.equal(state.others, 3 * (index + 1), `${what}: the preflight, GET and HEAD were answered`);
+        await until(`!!${prompt}?.querySelector('.browser-sign-in-refused')`);
+        await pause(200);
+        await write(PASSWORD);
+        await pause(200);
+        assert.equal(await keys(), '', `${what}: the page received nothing`);
+        assert.match(await notice(), HELD, what);
+        await checkOwner(what);
+      }
+      await fill(NAME, 'wrong');
+      await press('Enter');
+      await pause(1_700);
+      assert.equal(await js(`!!${prompt}`), false, `${what}: three tries are the limit`);
+      assert.equal(owner, null, what);
+    }
+
+    // The user's click in the page ends what was held, and what the panel said.
+    {
+      const what = 'a click in the page after the prompt went';
+      await site.clearAuthCache();
+      const { page, keys } = await opener();
+      await ask(page, at('basic.sign-in.test'), true);
+      await fill('ha', 'half');
+      await inPage(page, "document.getElementById('asks').remove()");
+      await until("/is gone/.test(document.getElementById('held-keys').textContent)");
+      // Nothing the page does counts as one.
+      await inPage(page, "window.focus(); document.getElementById('secret').focus(); window.open('about:blank')?.close(); const d = document.createElement('dialog'); document.body.append(d); d.showModal(); d.close()");
+      await pause(300);
+      const { tabs } = await browserState();
+      for (const { id, url } of tabs) if (url !== page.getURL()) await call('close', id);
+      assert.match(await notice(), HELD, 'the page cannot end it by itself');
+      await clickInPage(page);
+      assert.equal(await notice(), '', `${what}: nothing says that keys are ignored`);
+      await press('k');
+      await pause(100);
+      assert.equal(await keys(), 'k', `${what}: and they are not`);
+      await checkOwner(what);
+    }
+    {
+      const what = 'Sign in, a click in the page, then refused';
+      const { page, keys } = await opener();
+      await ask(page, at('slow.sign-in.test', '/ask'), true);
+      await fill(NAME, 'wrong');
+      await press('Enter');
+      await until(`!${prompt}`);
+      await clickInPage(page);
+      await until(`!!${prompt}?.querySelector('.browser-sign-in-refused')`);
+      assert.equal(await notice(), '', what);
+      await press('k');
+      await pause(100);
+      assert.equal(await keys(), 'k', what);
+      assert.equal(await js(`${prompt}.querySelector('input').value`), '', what);
+    }
+
+    // A slow page is there while the user is in another program.
+    {
+      const what = 'another program in front';
+      await site.clearAuthCache();
+      await opener();
+      await clickOn('#browser-address');
+      await until("document.activeElement?.id === 'browser-address'");
+      await js("document.querySelector('#browser-address').select()");
+      const url = at('bank.sign-in.test', '/late');
+      await write(url);
+      await press('Enter');
+      const other = osFocus ? new BrowserWindow({ width: 300, height: 200 }) : null;
+      if (other) other.focus(); else window.isFocused = () => false;
+      await loaded(url);
+      await pause(400);
+      assert.equal(owner, null, `${what}: the page is not given the keyboard`);
+      assert.equal(window.isFocused(), false, `${what}: and stays in front`);
+      other?.destroy();
+      if (osFocus) window.focus(); else { window.isFocused = () => true; await js("dispatchEvent(new Event('focus')); 1"); }
+      for (let i = 0; i < 80 && !owner; i++) await pause(25);
+      assert.equal(owner?.getURL(), url, `${what}: the page has it once the user is back`);
+      await checkOwner(what);
+    }
+
     // The user leaves half way through a password, with each shortcut.
     const first = await selectedChat();
     if (await js("document.querySelectorAll('[data-bot-id]').length") < 2) {
@@ -230,11 +336,37 @@ export async function checkPromptKeyboard({ app, window, webContents, osFocus, s
     await until("document.getElementById('held-keys').textContent === ''");
     await write('q');
     await until("/q$/.test(document.querySelector('#browser-address').value)");
-    for (const { id } of (await browserState()).tabs) await call('close', id);
+
+    // Gizmo's window is loaded again half way through a password.
+    {
+      const what = 'the window loaded again';
+      const { page } = await opener();
+      await ask(page, at('basic.sign-in.test'), true);
+      await fill('ha', 'half');
+      const again = new Promise(resolve => window.webContents.once('did-finish-load', resolve));
+      window.webContents.reload();
+      await again;
+      if (!osFocus) await js('document.hasFocus = () => true; 1');
+      await until(`!!document.getElementById('input') && !!${prompt}`);
+      await pause(300);
+      assert.notEqual(await js('document.activeElement?.id'), 'input', `${what}: the message box does not take the keyboard`);
+      await write('way');
+      await pause(100);
+      assert.deepEqual([await value('#input'), await value('.browser-sign-in input')], ['', ''], `${what}: the rest is typed nowhere`);
+      for (const { id } of (await browserState()).tabs) await call('close', id);
+      // Without a prompt it does.
+      const bare = new Promise(resolve => window.webContents.once('did-finish-load', resolve));
+      window.webContents.reload();
+      await bare;
+      await until("!!document.getElementById('input')");
+      if (await js("!document.querySelector('#browser-address')")) await until("document.activeElement?.id === 'input'");
+      await pause(500);
+    }
     if (elsewhere) console.log(`Another program had the system's focus at ${elsewhere} of the checks; they were skipped.`);
     // Nobody else uses a CI runner.
     if (process.env.CI) assert.equal(elsewhere, 0);
   } finally {
+    if (!osFocus) delete window.isFocused;
     app.off('web-contents-created', onCreated);
     for (const contents of watched.keys()) if (!contents.isDestroyed()) delete contents.focus;
     await js('delete document.hasFocus; 1');
