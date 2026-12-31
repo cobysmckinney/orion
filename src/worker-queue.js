@@ -17,7 +17,7 @@ export function serveJobs(run) {
       const result = await runInWorkspace(scope, () => withBotKnowledge(scope.botId, () => run(input, check)));
       parentPort.postMessage({ result });
     } catch (error) {
-      parentPort.postMessage({ error: error.message });
+      parentPort.postMessage({ error: error.message, code: typeof error.code === "string" ? error.code : undefined });
     }
   });
 }
@@ -65,8 +65,8 @@ export function createWorkerQueue(url, {
     };
     thread.on("error", fail);
     thread.once("exit", code => fail(new Error(label + " worker exited (" + code + ").")));
-    thread.on("message", ({ result, error }) => {
-      if (thread === worker) finish(error ? new Error(error) : null, result);
+    thread.on("message", ({ result, error, code }) => {
+      if (thread === worker) finish(error ? Object.assign(new Error(error), code && { code }) : null, result);
     });
   }
 

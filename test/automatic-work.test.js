@@ -205,6 +205,35 @@ for (const mode of ["native", "bridge"]) {
   });
 }
 
+test("automatic work stays quiet, except for one notice when it finds a sign-in expired", async t => {
+  const bot = make();
+  const lapsed = [{ name: "graph_request", args: { path: "/me/messages" } }, { error: "x", sign_in_required: true, sign_in_expired: true, not_executed: true }];
+  const steps = [];
+  for (const ownerNotifies of [true, false]) {
+    const { scheduler, notices } = runner(t, null, { ownerNotifies, async runJob(job, settings) {
+      const { id, mission } = parseMissionArgument(missionArgument(job.id, settings.automatic));
+      return runJobHere(id, { automatic: mission, limitMs: settings.timeoutMs, createAgent: ui => ({
+        approvalMode: "auto", start: async () => {}, quit: async () => {}, setDirectory() {},
+        async submit() { for (const [tool, result] of steps) ui.toolFinished(tool, result); ui.message("GIZMO", "Done."); ui.endRun("Finished"); },
+        sessionSnapshot: () => ({ messages: [{ role: "user", content: "Fixture" }], taskNotes: [] }),
+      }) });
+    } });
+    const run = async () => { const job = findJob(bot.id); await scheduler.startMission(job, missionFor(job), () => true); };
+    await run();
+    assert.equal(findJob(bot.id).last_status, "Finished");
+    assert.deepEqual(notices, []);
+    steps.push(lapsed);
+    await run();
+    await run();
+    assert.equal(findJob(bot.id).last_status, "Partial");
+    assert.deepEqual(notices.map(notice => notice.message), ["Sign-in expired: Microsoft 365. Sign in under Settings, Accounts."]);
+    steps.length = 0;
+    removeTree(join(CONFIG_DIR, "sign-in-notices.json"));
+    scheduler.stop();
+    await scheduler.idle();
+  }
+});
+
 test("approval rules still check the real source behind a private reference", async t => {
   const bot = make();
   const name = "Weekly_status_report_for_leadership_2026.txt";

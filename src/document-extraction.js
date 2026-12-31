@@ -15,6 +15,7 @@ import { MAX_ITEMS, MAX_ITEM_CHARS } from './ooxml-package.js';
 import { searchQuery, searchItems, searchNote } from './document-search.js';
 import { MAX_DOCUMENT_BYTES as MAX_BYTES } from './constants.js';
 import { createWorkerQueue } from './worker-queue.js';
+import { failureField } from './run-causes.js';
 import { workspaceConversation, workspaceDirectory } from './workspace.js';
 import { botKnowledge } from './bot-knowledge.js';
 
@@ -441,7 +442,7 @@ function documentOf(args, excerpt) {
   if (!format) throw new Error('Unsupported document format; text, CSV, TSV, PDF, DOCX, XLSX and PPTX only.');
   return { path, format, sha: null };
 }
-const unavailable = (error, excerpt) => ({ error: error.message, complete: false, warnings: [excerpt ? 'Excerpt unavailable.' : 'Extraction unavailable.'] });
+const unavailable = (error, excerpt) => ({ error: error.message, ...failureField(error), complete: false, warnings: [excerpt ? 'Excerpt unavailable.' : 'Extraction unavailable.'] });
 // extract_document (excerpt false) or read_document_excerpt (true), for every
 // format. Handles stay with the host across worker retirement. Agent calls
 // have a signal and use the worker. Direct library calls can still run inline.
