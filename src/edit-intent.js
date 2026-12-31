@@ -2,8 +2,8 @@
 // the same file is usually the corrected one, but it can also be an unrelated
 // change, and then the failed one is still to be done. So nothing counts as
 // its retry (src/task-evidence.js) until
-//   - later edits added most of the words it was to add, or removed them if
-//     it was only to remove some,
+//   - later edits added most of the words it was to add, or removed half of
+//     those it was only to remove,
 //   - or the whole file was written again,
 //   - or the file holds the lines it was to add (src/agent/written-files.js),
 //   - or the user sent new instructions and the file was edited after them.
@@ -23,11 +23,18 @@ const waiting = new Map();
 export const squash = (text) => text.replace(/[^\S\n]+/g, "");
 const linesOf = (text) => squash(String(text ?? "")).split("\n").map((line) => line.trim()).filter(Boolean);
 
-// "fooBar_12" is foo, Bar, 12. A script without word spaces goes by character.
+// "fooBar_12" is foo, bar, 12, and "1,000" is 1000: a retry often corrects
+// capitals too. A script without word spaces goes by character.
 const WORD = /\p{Lu}?\p{Ll}+|\p{Lu}+|\p{N}+|\p{Lo}/gu;
+const THOUSANDS = /(\p{N}),(?=\p{N}{3}(?!\p{N}))/gu;
 function countWords(lines) {
   const counts = new Map();
-  for (const line of lines) for (const [word] of line.matchAll(WORD)) counts.set(word, (counts.get(word) ?? 0) + 1);
+  for (const line of lines) {
+    for (const [found] of line.replace(THOUSANDS, "$1").matchAll(WORD)) {
+      const word = found.toLowerCase();
+      counts.set(word, (counts.get(word) ?? 0) + 1);
+    }
+  }
   return counts;
 }
 
@@ -86,7 +93,9 @@ export function laterEdit(actionId, args = {}) {
     // "qty = 1" to 2 is not "price = 1" to 2.
     const elsewhere = kept.size && edit.kept.size && !shares(kept, edit.kept);
     if (!elsewhere) for (const word of words) if (edit.todo.has(word)) edit.done.add(word);
-    if (edit.done.size * 2 <= edit.todo.size) return;
+    // Half of a removal is enough: what followed the name was often a guess.
+    const share = edit.done.size / edit.todo.size;
+    if (edit.kind === "removed" ? share < 0.5 : share <= 0.5) return;
   }
   waiting.delete(actionId);
 }
