@@ -107,6 +107,8 @@ const SITE_PAGES = { '/site/orders': SITE_ORDERS, '/site/card': SITE_CARD, '/sit
 const teachingMode = process.argv.includes('--teaching');
 if (teachingMode) Object.assign(SITE_PAGES, teachingPages);
 const signInMode = process.argv.includes('--sign-in');
+// With --sign-in: only who has the keyboard around a prompt.
+const keyboardOnly = process.argv.includes('--keyboard-only');
 if (signInMode) useSignInHosts(app);
 // Files the invoice page's links download; slow.bin ends when the test
 // calls finishSlowDownload().
@@ -4028,7 +4030,7 @@ try {
     const { BROWSER_PROFILE_DIR } = await import('../src/constants.js');
     const { browserHost } = await import('../src/browser/host.js');
     const parts = { app, window, webContents, osFocus, session, profile: BROWSER_PROFILE_DIR, js, until, click: clickBot, shot, browserState, browserHost, selectedChat };
-    await checkSignIn({ ...parts,
+    if (!keyboardOnly) await checkSignIn({ ...parts,
       heldReply: async () => {
         heldExplanation = null;
         await send('Hold the explanation request open');
@@ -4038,7 +4040,7 @@ try {
     await checkPromptKeyboard(parts);
     assert.deepEqual(errors, []);
     result = 0;
-    console.log('Windows sign-in for exact hosts only, and Basic, Digest, NTLM, frame and proxy sign-in in the Browser panel passed.');
+    console.log('Windows sign-in for exact hosts only, and Basic, Digest, NTLM, frame and proxy sign-in in the Browser panel passed, and who has the keyboard around a prompt.');
     return;
   }
   // Artifacts: documents Gizmo creates as files, their cards in the reply

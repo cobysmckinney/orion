@@ -12,7 +12,7 @@ const COMMAND = MAC ? 'meta' : 'control';
 const PAUSE_MS = 1_600;
 const HELD = /Click, or pause and press Tab\.$/;
 
-export async function checkPromptKeyboard({ app, window, webContents, osFocus, session, profile, js, until, shot, browserState }) {
+export async function checkPromptKeyboard({ app, window, webContents, osFocus, session, profile, js, until, click, shot, browserState, selectedChat }) {
   const server = await signInServer();
   const { at } = server, site = session.fromPath(profile);
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -20,6 +20,11 @@ export async function checkPromptKeyboard({ app, window, webContents, osFocus, s
   const prompt = "document.querySelector('.browser-sign-in')";
   const value = selector => js(`document.querySelector(${JSON.stringify(selector)})?.value ?? ''`);
   const notice = () => js("document.getElementById('held-keys')?.textContent ?? 'none on the page'");
+
+  const openPanel = async () => {
+    if (!await js("!!document.querySelector('#browser-address')")) await click('#browser-toggle');
+    await until("!!document.querySelector('#browser-address')");
+  };
 
   // Who has the keyboard: a page's contents, or null for Gizmo's window.
   let owner = null;
@@ -80,7 +85,8 @@ export async function checkPromptKeyboard({ app, window, webContents, osFocus, s
     const page = await loaded(url);
     await inPage(page, RECORD);
     await until(`document.querySelector('.browser-tab.selected') && !${prompt}`);
-    return { page, tab, keys: () => page.executeJavaScript('window.keys') };
+    // The frame's own call: a page's waits while the next one is on its way.
+    return { page, tab, keys: () => page.mainFrame.executeJavaScript('window.keys') };
   };
   const ask = (page, url, frame) => inPage(page, frame
     ? `const f = document.createElement('iframe'); f.id = 'asks'; f.src = ${JSON.stringify(url)}; document.body.append(f)`
@@ -96,6 +102,7 @@ export async function checkPromptKeyboard({ app, window, webContents, osFocus, s
   };
 
   try {
+    await openPanel();
     // A name and password are refused, and typed again without a click.
     for (const proxy of [false, true]) for (const frame of [false, true]) {
       const what = `${frame ? 'frame' : 'top page'}, ${proxy ? 'proxy' : 'site'}`;
@@ -143,8 +150,11 @@ export async function checkPromptKeyboard({ app, window, webContents, osFocus, s
     await site.setProxy({ mode: 'direct' });
 
     // The user leaves half way through a password, with each shortcut.
-    const main = await js("document.querySelector('#input') && window.orion.bots.view().then(view => view.bots.length)");
-    if (main < 2) await js("window.orion.bots.create({ name: 'Second', mission: 'Wait.', schedule: null }).then(() => 1)");
+    const first = await selectedChat();
+    if (await js("document.querySelectorAll('[data-bot-id]').length") < 2) {
+      await js("window.orion.bots.create({ name: 'Second', mission: 'Wait.', schedule: null }).then(() => 1)");
+      await until("document.querySelectorAll('[data-bot-id]').length > 1");
+    }
     const leave = {
       'a new tab': [['T', [COMMAND]], '#browser-address'],
       'the next bot': [['Tab', ['control']], '#input'],
@@ -152,13 +162,11 @@ export async function checkPromptKeyboard({ app, window, webContents, osFocus, s
       'closing the panel': [['W', [COMMAND]], '#input'],
       'the panel’s own shortcut': [['B', [COMMAND, 'shift']], '#input'],
     };
-    const first = await js("window.orion.chats.list().then(({ activeChatId }) => activeChatId)");
     for (const [what, [[key, modifiers], field]] of Object.entries(leave)) for (const frame of [false, true]) {
       await site.clearAuthCache();
-      await js(`window.orion.chats.select(${JSON.stringify(first)}).then(() => 1)`);
+      await js(`window.orion.chats.activate(${JSON.stringify(first)}).then(() => 1)`);
       await until("!!document.querySelector('#browser-toggle')");
-      if (!await js("!!document.querySelector('.browser-panel, #browser-address')")) await js("document.querySelector('#browser-toggle').click()");
-      await until("!!document.querySelector('#browser-address')");
+      await openPanel();
       const { page } = await opener();
       await ask(page, at('basic.sign-in.test'), frame);
       await fill('ha', 'half');
@@ -174,9 +182,8 @@ export async function checkPromptKeyboard({ app, window, webContents, osFocus, s
       await until(`document.querySelector('${field}').value === ''`);
       await checkOwner(what);
     }
-    await js(`window.orion.chats.select(${JSON.stringify(first)}).then(() => 1)`);
-    if (!await js("!!document.querySelector('#browser-address')")) await js("document.querySelector('#browser-toggle').click()");
-    await until("!!document.querySelector('#browser-address')");
+    await js(`window.orion.chats.activate(${JSON.stringify(first)}).then(() => 1)`);
+    await openPanel();
 
     // A typed address: the page gets the keyboard, once it is there.
     const addresses = {

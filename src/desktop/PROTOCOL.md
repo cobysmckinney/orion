@@ -541,6 +541,7 @@ a different bot's browser.
 | `find(tabId, text, forward = true, next = false)` | `true` | Find in page (at most 200 characters, case ignored). `next` moves to the next (`forward`) or previous match of the same text; otherwise a new search starts. Matches arrive as `browser-find` events. |
 | `stopFind(tabId)` | `true` | Ends find in page, keeping the match selected. |
 | `setBounds(bounds)` | `true` | `{ x, y, width, height }` (whole pixels inside the window's content, at least 50 x 50): where the shown tab's page is drawn. `null` hides it; the tab keeps running out of sight. The page is a native layer above the app's own content, so send `null` while anything is drawn over the page area. |
+| `focusPage(tabId)` | boolean | Gives the page the keyboard. `false`, and nothing happens, while the tab is not on display, a prompt (dialog, certificate, sign-in) waits in it, or a sign-in was sent and the site has not replied. The panel decides when to ask (src/desktop/renderer/prompt-keyboard.js); nothing else gives a page the keyboard but a click in it. |
 | `answerDialog(tabId, dialogId, accept, text = null)` | boolean | Answers the displayed page dialog with OK (`true`) or Cancel and up to 2,000 characters of prompt text. Returns `false` if `dialogId` no longer matches the waiting dialog. |
 | `chooseCertificate(tabId, requestId, index = null)` | boolean | Answers a site's request for a client certificate (a smart card's, or one installed on this computer): `index` is the chosen one's place in the request's `choices`, `null` continues without a certificate. `false` when that request is no longer waiting. Only the user answers; the browser tool cannot. |
 | `signIn(tabId, requestId, name, password = '')` | boolean | Answers a site or proxy that asks for a user name and password (`tab.signIn`): HTTP Basic, Digest, NTLM or Negotiate. A `null` name cancels. They go to Electron's sign-in callback only: never saved, logged, sent back in a view or given to a model. `false` when that request is no longer waiting. Only the user answers; the browser tool cannot. |
@@ -598,9 +599,13 @@ Tab = { id, title, url, loading, canGoBack, canGoForward,
         certificate, // a site waiting for the user's client certificate, or null:
                     // { id, site, choices: [{ name, issuer, serial, expires, expired, uses: string[] }] }
         signIn,     // a site or proxy waiting for the user's name and password, or null:
-                    // { id, site, proxy, embedded, page, encrypted, refused }. embedded: a part of
+                    // { id, site, proxy, embedded, page, encrypted, refused, newPage }. embedded: a part of
                     // the page asks (page: that page's host when it is another one). refused:
-                    // the last answer was not accepted. Never what the user typed.
+                    // the last answer was not accepted. newPage: the tab goes on to another page once
+                    // it is answered. Never what the user typed.
+        signInSent, // what the site made of the last name and password: 'sent' (no
+                    // reply yet), 'accepted' or ''
+        commits,    // pages shown in this tab so far
         byAgent,    // Gizmo opened it (it counts toward Gizmo's 8 in the chat)
         unloaded,   // its page was unloaded to save memory; it loads again when shown
         link,       // the link under the pointer, or null: { url, agent } (agent: Gizmo's own
@@ -672,6 +677,11 @@ waiting; after 3 failed or cancelled answers to one place it is cancelled
 without a prompt until the user reloads or enters an address. A request that
 goes away is cancelled.
 
+A page gets the keyboard when the user clicks in it, or by `focusPage`. Nothing
+else moves it there: not a load, an answered request or `setBounds`. The panel
+calls `focusPage` by the one rule in `src/desktop/renderer/prompt-keyboard.js`,
+which reads the shown tab's requests, `signInSent` and `commits`.
+
 Global events: `browser-state` `{ view }` whenever tabs, loading, titles,
 dialogs, certificate or sign-in requests or downloads change; `browser-bookmarks`
 `{ bookmarks }` (a `Bookmark[]`) when the user or Gizmo saved or removed
@@ -684,7 +694,8 @@ or asks the user to look at a tab (`requested: true`; always open it);
 open its editor), `next-tab` / `previous-tab`
 Ctrl+PageDown / PageUp; Cmd works as Ctrl): run it as the panel would;
 `browser-find` `{ tab, active, matches }` with find in page's count (`active`
-is the shown match, from 1); `app-shortcut`
+is the shown match, from 1); `browser-user-load` `{ tab }` when the user chose a
+page from a native menu, as the panel cannot see that; `app-shortcut`
 `{ action, index? }` when one of the app's own shortcuts was pressed while a
 page had the keyboard (`action` is an id from `src/desktop/shortcuts.js`,
 `index` 0-8 for Ctrl+1..9). The app's page has the keyboard by then; run the
@@ -1349,6 +1360,7 @@ in main.
 | `browser.find(tabId, text, forward = true, next = false)` | `browser:find` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`); `text`: text of 1 to 200 characters; `forward`: a boolean (default `true`); `next`: a boolean (default `false`) | Invalid find. |
 | `browser.stopFind(tabId)` | `browser:find-stop` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`) | |
 | `browser.setBounds(bounds)` | `browser:bounds` | `bounds`: `{ x, y, width, height }` (whole numbers from 0 to 20000) or `null` | Invalid browser bounds. |
+| `browser.focusPage(tabId)` | `browser:focus-page` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`) | |
 | `browser.answerDialog(tabId, dialogId, accept, text = null)` | `browser:dialog` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`); `dialogId`: a safe integer, at least 1; `accept`: a boolean; `text`: `null` or text of at most 2000 characters (default `null`) | Invalid dialog answer. |
 | `browser.chooseCertificate(tabId, requestId, index = null)` | `browser:certificate` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`); `requestId`: a certificate request id (`/^c[1-9][0-9]{0,8}$/`); `index`: `null` or a safe integer, from 0 to 49 (default `null`) | Invalid certificate choice. |
 | `browser.signIn(tabId, requestId, name, password = '')` | `browser:sign-in` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`); `requestId`: a sign-in request id (`/^s[1-9][0-9]{0,8}$/`); `name`: `null` or text of 1 to 256 characters; `password`: text of at most 1024 characters (default `''`) | Invalid sign-in answer. |

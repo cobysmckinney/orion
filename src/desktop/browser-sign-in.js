@@ -62,7 +62,9 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
     // The same load asks again after a password was sent: it was not taken.
     const shown = { ...asker, refused: details?.firstAuthAttempt === false && tab.signInTries.get(triesKey)?.sent === true };
     const key = signInKey(shown, info);
-    const load = { id: requestAsking(tab, contents.id, details?.url, details?.firstAuthAttempt === false), url: details?.url, callback };
+    // The tab goes on to another page once this is answered.
+    const newPage = details?.isMainFrame === true && details?.isRequestForNavigation === true;
+    const load = { id: requestAsking(tab, contents.id, details?.url, details?.firstAuthAttempt === false), url: details?.url, callback, newPage };
     const waiting = tab.signInRequests.find((request) => request.key === key);
     if (waiting && waiting.loads.length < MAX_JOINED) { waiting.loads.push(load); return; }
     if (waiting || tab.signInRequests.length >= MAX_SIGN_IN_REQUESTS) { callback(); return; }
@@ -139,7 +141,7 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
     view(tab) {
       const request = tab.signInRequests[0];
       if (!request) return null;
-      return { id: request.id, ...request.shown };
+      return { id: request.id, ...request.shown, newPage: request.loads.some((load) => load.newPage) };
     },
     // What became of the user's last answer: "sent" while the site has not
     // replied, "accepted" once it let them in, "" otherwise.

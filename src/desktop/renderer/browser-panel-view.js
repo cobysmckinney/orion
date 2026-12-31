@@ -390,7 +390,7 @@ function signInOf(request) {
   const site = text(request?.site, 300);
   if (!site || typeof request.id !== 'string' || !/^s[1-9][0-9]{0,8}$/.test(request.id)) return null;
   return { id: request.id, site, page: text(request.page, 300), proxy: request.proxy === true,
-    embedded: request.embedded === true, encrypted: request.encrypted === true, refused: request.refused === true };
+    embedded: request.embedded === true, encrypted: request.encrypted === true, refused: request.refused === true, newPage: request.newPage === true };
 }
 
 // What the sign-in prompt says: who asks, where from, and what to know

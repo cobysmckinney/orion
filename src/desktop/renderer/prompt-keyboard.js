@@ -39,10 +39,10 @@ export function createPromptKeyboard({ focusPage = () => {}, now = Date.now } = 
   // has gone to who asks, whether keys were dropped, what kind of prompt went
   // and in which tab.
   let hold = {};
-  let answer = null; // the sign-in that was sent: { id, tab, embedded, commits }
+  let answer = null; // the sign-in that was sent: { id, tab, newPage, commits }
   let answered = null; // the id of the prompt the user answered last
   let wanted = null; // the page the user wants to be in: { tab, after, over }
-  let leaving = 0; // until when the user's own shortcut may take the prompt away
+  let leaving = 0; // until when the user's own shortcut may take the prompt away, unless they go on here
   let facts = NOTHING, isDisplayed = false;
   let notice = "";
   const listeners = new Set();
@@ -84,10 +84,10 @@ export function createPromptKeyboard({ focusPage = () => {}, now = Date.now } = 
     if (facts.prompts.length || facts.sent === "sent") return undefined;
     // Keys pressed meanwhile were for a prompt, and more may follow.
     if (facts.sent !== "accepted" || hold.typed) return start("held", { typed: hold.typed });
-    const { tab, embedded, commits } = answer;
+    const { tab, newPage, commits } = answer;
     free();
     // The page that is signed in to, not the one it was opened from.
-    return want(tab, embedded ? null : commits);
+    return want(tab, newPage ? commits : null);
   }
 
   const keyboard = {
@@ -113,12 +113,13 @@ export function createPromptKeyboard({ focusPage = () => {}, now = Date.now } = 
 
     // The user answered a prompt. how: "sent" (a name and password),
     // "answered" (a dialog: the page goes on), "loads" (a certificate: a page
-    // follows) or "cancelled". embedded: a part of the page asked.
-    answered(id, how, { embedded = false } = {}) {
+    // follows) or "cancelled". newPage: the sign-in is for the
+    // page the tab goes on to, not for a part of the one it shows.
+    answered(id, how, { newPage = true } = {}) {
       free();
       answered = id;
       wanted = null;
-      if (how === "sent") { answer = { id, tab: facts.tab, embedded, commits: facts.commits }; start("sent", { kind: "sign-in" }); }
+      if (how === "sent") { answer = { id, tab: facts.tab, newPage, commits: facts.commits }; start("sent", { kind: "sign-in" }); }
       else if (how !== "cancelled") want(facts.tab, how === "loads" ? facts.commits : null);
       settle();
     },
@@ -147,7 +148,7 @@ export function createPromptKeyboard({ focusPage = () => {}, now = Date.now } = 
     },
 
     // A click, or what else shows that the user knows where the keyboard is.
-    release() { free(); wanted = null; settle(); },
+    release() { free(); wanted = null; leaving = 0; settle(); },
     // A shortcut, pressed here or in a page.
     shortcut(action) {
       free();
@@ -165,6 +166,7 @@ export function createPromptKeyboard({ focusPage = () => {}, now = Date.now } = 
       const command = (mac ? event.metaKey : event.ctrlKey && !event.metaKey) && !event.altKey;
       const action = shortcutFor(event, { mac })?.id ?? (command ? browserShortcut(String(event.key).toLowerCase(), event.shiftKey) : null);
       if (action) { keyboard.shortcut(action); return "pass"; }
+      leaving = 0;
       if (state === "free") { if (inControl) wanted = null; return "pass"; }
       const verdict = heldKey(event.key);
       settle();

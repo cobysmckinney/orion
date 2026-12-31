@@ -347,7 +347,7 @@ function SignInPrompt({ tab, onError }) {
     if (accept && !name.current.value.trim()) { name.current.focus(); return; }
     const typed = accept ? [name.current.value, password.current.value] : [null, ''];
     password.current.value = '';
-    sendAnswer(`${tab.id}:${signIn.id}`, accept ? 'sent' : 'cancelled', api.browser.signIn(tab.id, signIn.id, ...typed), onError, { embedded: signIn.embedded });
+    sendAnswer(`${tab.id}:${signIn.id}`, accept ? 'sent' : 'cancelled', api.browser.signIn(tab.id, signIn.id, ...typed), onError, { newPage: signIn.newPage });
   };
   return <BrowserPrompt id={`${tab.id}:${signIn.id}`} tab={tab.id} kind="sign-in" card={card} className="browser-sign-in" label={asks} armed={armed} onAccept={() => answer(true)} onCancel={() => answer(false)}
     asks={asks} asksId={`${id}-asks`} asksClass="browser-sign-in-asks">

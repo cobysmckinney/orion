@@ -77,14 +77,13 @@ A setting Gizmo does not know always makes the whole policy invalid, in this and
 
 Before broad deployment, use a managed test computer and a disposable account with your organization's usual policies. Record the build, policy, runtime and result for each check. Use test data. Keep credentials, account names, conversation content, card details, checklist findings, host names and screenshots of internal sites out of test reports. File each failure as its own issue.
 
-**Not yet tested on a real managed computer:** the rows from Start folder to Files behind links. Security keys, Windows Hello and sites that require a managed device have not been tested at all, so it is not known whether they work in Gizmo's browser. Until you have checked them, finish such a sign-in in your usual browser. The other rows have been checked only with stand-ins. Never type a PIN for someone else, and never make Gizmo's browser report itself as a different one to pass a check.
+**Not yet tested on a real managed computer:** the Windows sign-in row and the rows from Start folder to Files behind links. Windows sign-in has been checked only against test servers on one computer, never with Kerberos or a real domain account. Security keys, Windows Hello and sites that require a managed device have not been tested at all, so it is not known whether they work in Gizmo's browser. Until you have checked them, finish such a sign-in in your usual browser. The other rows have been checked only with stand-ins. Never type a PIN for someone else, and never make Gizmo's browser report itself as a different one to pass a check.
 
 | Check | Passing result |
 | --- | --- |
 | Fresh install and upgrade | An ordinary user can launch the approved runtime. The version reported to deployment tools agrees with the active release. Existing chats and settings survive an upgrade. |
 | Restrictions | A blocked tool stays unavailable. A required approval still appears with Auto and an allow rule. An unattended call is refused. Removing a restriction takes effect after restart. |
 | Windows sign-in | On a domain-joined computer, open sites that use Kerberos and sites that use NTLM, with hosts that are and are not on the allowed list, directly and through the company proxy. Only listed hosts get the Windows sign-in; the proxy itself may get it too, as in Edge. Any other host, also a subdomain or one a listed site redirects to, asks for a name and password. |
-| Browser sign-in | Record separately whether security keys, Windows Hello and device-based conditional access work. |
 | Microsoft 365 | Use a test tenant to check the configured cloud and permissions. Verify the recipient list and file before any share and confirm that denying it leaves the item private. |
 | Recovery | Stop an in-progress task, reopen the app and inspect uncertain effects before continuing. Exercise signed rollback and verify the older build can open the same data. |
 | Start folder | Sign out and in, then open a chat from the tray. It works in the home folder, also after an update restart. |

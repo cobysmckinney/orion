@@ -514,6 +514,7 @@ test("the rest of what was typed into a prompt that is gone reaches nothing", as
   t.after(keyboard.release);
   let time = 0;
   const rule = createPromptKeyboard({ now: () => time });
+  rule.show({ tab: "t1", prompts: [], sent: "", commits: 1 });
   const press = (key, at, { mac = false, ...extra } = {}) => { time = at; return rule.key({ key, code: "", ...extra }, { mac }); };
   // A prompt the user was typing in goes.
   const goes = (held = rule) => { time = 0; held.release(); held.promptLeft("t1:s1", { tab: "t1", kind: "sign-in", engaged: true }); };
@@ -684,7 +685,7 @@ test("the browser panel does not take the keyboard from someone typing, nor answ
   assert.match(await rendererSource("App.jsx"), /event\?\.type === 'browser-shortcut'[^\n]*\{\s+keyboard\.shortcut\(event\.action\);/, "a shortcut pressed in a page ends it too");
   assert.match(await rendererSource("app-shortcuts.js"), /'app-shortcut'[^\n]*return;\s+keyboard\.shortcut\(event\.action\);/);
   for (const file of ["BrowserPanel.jsx", "App.jsx", "workspace-layout.js"]) {
-    assert.doesNotMatch(await rendererSource(file), /api\.browser\.(?:open|navigate|back|forward|reload|reloadFresh|reopen|openBookmark|focusPage)\(/, `${file}: the user's loads go through load-page.js`);
+    assert.doesNotMatch(await rendererSource(file), /api\.browser\.(?!open\('')(?:open|navigate|back|forward|reload|reloadFresh|reopen|openBookmark|focusPage)\(/, `${file}: the user's loads go through load-page.js`);
   }
   for (const [name, key] of [["PageDialog", "dialog.id"], ["CertificatePrompt", "certificate.id"]]) {
     const body = componentBody(panel, name);

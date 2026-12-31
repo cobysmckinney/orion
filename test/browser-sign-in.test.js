@@ -144,7 +144,7 @@ test("a sign-in waits for the user, and what they type reaches only the site", {
   const asked = challenge(tab.contents, { url });
   assert.deepEqual([asked.prevented, asked.answers], [true, []], "held, not cancelled by Electron");
   const shown = tab.shown();
-  assert.deepEqual(shown, { id: shown.id, site: "portal.example:8080", proxy: false, embedded: false, page: "", encrypted: false, refused: false });
+  assert.deepEqual(shown, { id: shown.id, site: "portal.example:8080", proxy: false, embedded: false, page: "", encrypted: false, refused: false, newPage: true });
 
   // What the model gets: that the site asks, and that only the user can answer.
   const result = await browser.run("press", { tab: tab.id, key: "Tab" }, {});
@@ -450,7 +450,7 @@ test("the prompt names a frame of another site, a proxy and a connection that is
   // The renderer shows only a well-formed request, and treats what is missing as unsafe.
   const view = browserViewOf({ tabs: [{ id: "t1", signIn: { id: "s1", site: "a.example" } }, { id: "t2", signIn: { id: "c1", site: "a.example" } }],
     waiting: [{ chat: "chat-0123456789ab", kind: "sign-in" }] });
-  assert.deepEqual(view.tabs.map((tab) => tab.signIn), [{ id: "s1", site: "a.example", page: "", proxy: false, embedded: false, encrypted: false, refused: false }, null]);
+  assert.deepEqual(view.tabs.map((tab) => tab.signIn), [{ id: "s1", site: "a.example", page: "", proxy: false, embedded: false, encrypted: false, refused: false, newPage: false }, null]);
   assert.equal(view.waiting[0].kind, "sign-in");
 });
 

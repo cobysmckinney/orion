@@ -25,7 +25,7 @@ const WHO = [
 // The window: the browser manager, the rule, and what BrowserPanel.jsx does
 // with both. focus: what has the keyboard as far as the system knows.
 async function openWindow(browser, { embedded, proxy }) {
-  let time = 1_000_000, focus = "gizmo", shown = [], panel = true, facts = null, chat = "chat-aaaaaaaaaaaa";
+  let time = 1_000_000, focus = "gizmo", shown = [], panel = true, facts = null, used = false, chat = "chat-aaaaaaaaaaaa";
   const refused = proxy ? 407 : 401;
   browser.showChat(chat);
   browser.attachWindow(new StandInWindow());
@@ -37,31 +37,32 @@ async function openWindow(browser, { embedded, proxy }) {
       const view = browserViewOf(browser.view());
       const tab = panel ? view.tabs.find(({ id }) => id === view.activeTabId) : null;
       const prompts = [["dialog", tab?.dialog], ["certificate", tab?.certificate], ["sign-in", tab?.signIn]].filter(([, prompt]) => prompt)
-        .map(([kind, prompt]) => ({ id: `${tab.id}:${prompt.id}`, wire: prompt.id, tab: tab.id, kind }));
+        .map(([kind, prompt]) => ({ id: `${tab.id}:${prompt.id}`, wire: prompt.id, tab: tab.id, kind, newPage: prompt.newPage }));
       for (const gone of shown.filter(({ id }) => !prompts.some((each) => each.id === id))) {
-        keyboard.promptLeft(gone.id, { ...gone, engaged: focus === "prompt" });
+        keyboard.promptLeft(gone.id, { ...gone, engaged: focus === "prompt" && used });
         if (focus === "prompt") focus = "gizmo";
       }
       const next = panel ? { tab: tab?.id ?? null, prompts: prompts.map(({ id }) => id), sent: tab?.signInSent ?? "", commits: tab?.commits ?? 0 } : null;
       if (JSON.stringify(next) !== JSON.stringify(facts)) keyboard.show(next);
       facts = next;
-      if (focus === "gizmo" && prompts.some(({ id }) => !shown.some((each) => each.id === id))) focus = "prompt";
+      if (focus === "gizmo" && prompts.some(({ id }) => !shown.some((each) => each.id === id))) { focus = "prompt"; used = false; }
       shown = prompts;
       return w;
     },
     display(on = true) { browser.user.setBounds(on ? { x: 0, y: 0, width: 600, height: 400 } : null); keyboard.displayed(on); return w.sync(); },
     pass(ms) { time += ms; return w; },
     // What the user does.
-    click(where) { keyboard.release(); focus = where; return w.sync(); },
+    click(where) { keyboard.release(); focus = where; used = true; return w.sync(); },
     key(key, extra) {
       const verdict = keyboard.key({ key, code: "", ...extra }, { inControl: focus !== "body" });
+      used = true;
       if (verdict === "land") focus = shown.length ? "prompt" : "gizmo";
       return verdict;
     },
     shortcut(key, work, extra) { assert.equal(w.key(key, { ctrlKey: true, ...extra }), "pass"); focus = shown.length ? focus : "gizmo"; work(); return w.sync(); },
     async answer(name = NAME) {
-      const [{ id, wire, tab, kind }] = shown;
-      if (kind === "sign-in") { keyboard.answered(id, name === null ? "cancelled" : "sent", { embedded }); browser.user.signIn(tab, wire, name, name === null ? "" : PASSWORD); }
+      const [{ id, wire, tab, kind, newPage }] = shown;
+      if (kind === "sign-in") { keyboard.answered(id, name === null ? "cancelled" : "sent", { newPage }); browser.user.signIn(tab, wire, name, name === null ? "" : PASSWORD); }
       else if (kind === "certificate") { keyboard.answered(id, "loads"); browser.user.chooseCertificate(tab, wire, null); }
       else { keyboard.answered(id, "answered"); await browser.user.answerDialog(tab, wire, true); }
       await settle(2);
@@ -162,7 +163,9 @@ const TABLE = [
   ["new tab (Ctrl+T)", (w) => { typing(w); w.shortcut("t", () => w.openTab("")); }, "gizmo"],
   ["next tab (Ctrl+Page Down)", (w) => { const other = w.openTab(); w.browser.user.activate(w.tab); typing(w.sync()); w.shortcut("PageDown", () => w.browser.user.activate(other)); }, "gizmo"],
   ["a text size shortcut does not leave", (w) => { typing(w); w.shortcut("=", () => w.openTab()); }, "nowhere"],
-  ["a shortcut long before does not either", (w) => { typing(w); w.shortcut("j", () => {}).click("prompt").pass(10_000); w.openTab(); w.sync(); }, "nowhere"],
+  ["a shortcut long before does not either", (w) => { typing(w); w.shortcut("j", () => {}).pass(10_000); w.openTab(); w.sync(); }, "nowhere"],
+  ["nor one before the user went on in the prompt", (w) => { typing(w); w.shortcut("j", () => {}).click("prompt"); w.openTab(); w.sync(); }, "nowhere"],
+  ["also by the keyboard", (w) => { typing(w); w.shortcut("j", () => {}); w.key("s"); w.openTab(); w.sync(); }, "nowhere"],
   ["bot switched by itself", (w) => { typing(w); w.showBot("chat-bbbbbbbbbbbb"); }, "nowhere"],
   ["bot switched by the user (Ctrl+2)", (w) => { typing(w); w.shortcut("2", () => w.showBot("chat-bbbbbbbbbbbb")); }, "gizmo"],
   ["next bot (Ctrl+Tab)", (w) => { typing(w); w.shortcut("Tab", () => w.showBot("chat-bbbbbbbbbbbb")); }, "gizmo"],
@@ -179,6 +182,7 @@ const TABLE = [
   ["typed address, page uncovered later", async (w) => { await w.typeAddress("https://typed.example/", { covered: true }); w.display(); }, "page"],
   ["typed address, a request before the page is uncovered", async (w) => { await w.typeAddress("https://typed.example/", { covered: true }); w.ask().display(); }, "prompt"],
   ["typed address, user types elsewhere before it is uncovered", async (w) => { await w.typeAddress("https://typed.example/", { covered: true }); w.key("x"); w.display(); }, "gizmo"],
+  ["typed address, a request comes and goes before the page is there", async (w) => { await w.typeAddress(PORTAL, { loads: false }); w.ask().fail().commit(); }, "gizmo"],
   ["typed address from the start page", async (w) => {
     w.click("gizmo");
     const opened = w.keyboard.expectPage(null), tab = w.openTab("https://typed.example/");
