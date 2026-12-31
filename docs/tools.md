@@ -124,6 +124,24 @@ The [Trackers tab](bots-and-schedules.md#keep-a-tracker-across-chats) and the `t
 
 Creation, row changes and exports each need interactive approval. Create a blank table or supply the reviewed CSV’s path, `source_sha256` from `extract_document` and all headers in order with their types. A row edit names its `row_id` and `version`. Undo names the tracker revision. Give each creation or change a new `operation_id` and reuse it with identical arguments to retrieve the original receipt on retry. On conflict, read again. Export writes all rows of the specified revision to a new CSV.
 
+### write_document(path, markdown, sheets, overwrite)
+
+Writes a new Word file from Markdown or a new Excel file from rows of values (tool group `documents`, loaded with a turn that names a Word or Excel file). It writes values only, never formulas.
+
+### edit_document(path, destination, cells, add_rows, replace_formulas, replace, overwrite)
+
+Changes part of an existing `.docx`, `.docm`, `.xlsx` or `.xlsm` file and keeps the rest (tool group `documents`). The result goes to a new file at `destination`, with the same extension. To replace the original, `destination` is the same path and `overwrite` is `true`. The approval lists each change with its old and new value. All changes in a request are made, or none.
+
+Everything that is not changed is copied byte for byte: styles, charts, pivot tables, comments, pictures, macros and parts Gizmo does not know. Macros are never created or run, and links to other files are never followed.
+
+- `cells` (Excel): each `{sheet, cell, value}`. `cell` is an address or a name defined in the workbook. The cell keeps its style. A value like `2026-12-30` becomes a date in a cell formatted as one. Text starting with `=` stays text. A cell with a formula is refused unless `replace_formulas` is `true`.
+- `add_rows` (Excel): each `{table, rows}` or `{sheet, rows}`. A table grows with its rows, and its formula columns are filled in when the formula does not depend on the row's address. The request is refused if something is in the way below the table, or if the table has a totals row.
+- `replace` (Word): each `{text}` with one of `find` (exact text, replaced everywhere in the body, headers, footers and notes), `control` (the title or tag of a content control), or `table`, `row` and `cell` as `extract_document` numbers them. Text that Word split into several pieces is found too, and the new text gets the formatting of the first piece.
+
+Gizmo does not calculate. It sets the workbook to recalculate when Excel opens it. Until then the stored formula results are out of date, and the result says so. A pivot table shows its old data until it is refreshed. Charts, formulas, validation and conditional formatting that name a fixed range keep it, so they may not include added rows. The result says that too.
+
+Encrypted and digitally signed files are refused, as are protected sheets and documents, files with a password to modify, locked or data-linked content controls, and Word paragraphs with tracked changes. Older `.doc` and `.xls` files and Strict Open XML files must be saved in the current format first. Limits: 500 cells and 1,000 new rows, or 200 replacements in one request.
+
 ## Artifacts
 
 ### create_artifact(type, title, path, overwrite, html, page, slides, theme)
@@ -138,7 +156,7 @@ The Files panel and PDF printer work offline. They run the page's own scripts bu
 
 The file goes to `path` (its folder must exist), or to `~/.orion/artifacts` (the chat's working folder when one is chosen) under a name made from the title. An existing file is replaced only with `overwrite: true`, which is also how a document is revised; a protected file, or one with several hard links, never is. The request is checked completely before anything is written, and a refused request changed nothing. In Ask mode the approval names the document and its file, not its content. Limits: 100 slides, 3,000,000 characters of HTML.
 
-Word and Excel files are `write_document`'s; a workbook it saves is shown as an artifact too. `extract_document` reads a PDF or a presentation made this way: a deck's slide text, tables and notes, with a warning that its charts were left out. `show_artifact` reads a deck back with its chart data.
+Word and Excel files are made by `write_document` and changed by `edit_document`; a workbook they save is shown as an artifact too. `extract_document` reads a PDF or a presentation made this way: a deck's slide text, tables and notes, with a warning that its charts were left out. `show_artifact` reads a deck back with its chart data.
 
 ### show_artifact(path, title)
 

@@ -235,7 +235,7 @@
     "src/message-input.js": "9b344dd95e1c9a8687fdda8953bbd4061dc822f3b1090027a80fb0b72321ec95",
     "src/model-profiles.js": "875e2992962bd4502adf5ecbdf61f4ffaec60c20c1bb8d8f72dd592b97b7a9f1",
     "src/optional-skills/catalog.js": "1e011e81caf68825658adcafd0c46a62b907eda1c9769fc1952ae9912749b612",
-    "src/optional-skills/everyday-workflows.js": "0107c7a7eb812adbcbe3c878be8f55895dee789b0c78f653660424313c83d3bd",
+    "src/optional-skills/everyday-workflows.js": "a2c2e0ad61a274920971d078e2d60a8c334d354750551c709cd09e454b279cb4",
     "src/optional-skills/windows-workflows.js": "2fb54240497f20eacf077b2910364120c96af47432c1551f0fb37173df8aafff",
     "src/optional-skills/workflows.js": "6b254a7c24008bd3efc9189e2067db343d4bad7e064aa33b1e69ba9de7ee57cf",
     "src/outcomes.js": "cd2850de77660b96a7b1165afcf4a2dfd8164dc91415597b43c66a553bd1a18b",
@@ -264,8 +264,8 @@
   },
   "outputs": {
     "assets/index-CizQfO3Q.css": "6b304584fd9223255d19851293835d6a450bf3c403abfa5de3963b4c7dc61987",
-    "assets/index-Tb82W0rj.js": "85e1ad3b05b48bb485b6e2ade70c146eb1d6dcaf81184e3ee3041e95f3dc6f88",
+    "assets/index-DBjIzF-E.js": "dbfef8e1bacc1c04f49740baa6a2af3130a9eea236475da2d174142bc3cf4eb0",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "e9eb66a529bac3ab175cab44ac7df28731aaaf13d85088d681b6095c50da9f2e"
+    "index.html": "5c22a5e725906945ff9db225d68c09b95787cb843af245b45200134254ba2022"
   }
 }

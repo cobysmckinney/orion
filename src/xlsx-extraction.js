@@ -53,7 +53,7 @@ function xmlRead(xml, open, text, close, check) {
     close(tag) { close?.(tag, stack.at(-1), stack.length); stack.pop(); },
   }, check, 'XLSX');
 }
-function sharedStrings(xml, check) {
+export function sharedStrings(xml, check) {
   // phonetic: inside <rPh>, a reading aid (furigana) that is not cell text.
   // piece: the text of the <t> being read, decoded when it closes (an _xHHHH_ escape never spans two).
   const strings = []; let current = null, piece = '', root = false, phonetic = false;
