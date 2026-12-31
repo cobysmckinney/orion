@@ -49,6 +49,7 @@ function machineA() {
   write(join(edith, "browser", "Local Storage", "leveldb", "000003.log"), "site-data-marker");
   write(join(edith, "browser", "Login Data"), "password-marker");
   write(join(edith, "bookmarks.json"), JSON.stringify({ version: 1, bookmarks: [{ url: "https://example.com/", title: "Example" }] }));
+  write(join(edith, "labs.json"), JSON.stringify({ version: 1, choices: { "some-lab": false } }));
   write(join(edith, "browser-visits.json"), JSON.stringify({ version: 1, visits: [
     { url: "https://user:visit-password-marker@example.org/page#part", title: "Example page", at: RECENT, by: "user", chat: "chat-1" },
     { url: "https://old.example/", title: "Too old", at: "2020-01-01T00:00:00.000Z", by: "agent" }] }));
@@ -90,7 +91,7 @@ test("an export holds the allowlist without keys, and never reads connections.js
   }
   assert.ok(!existsSync(join(result.folder, DATA_FOLDER, "browser")), "never the browser profile");
   for (const path of ["memory/office.md", "skills/invoice.md", "skills/.history/invoice/1.md", "bots/bot-1/notebook.md", "sessions/2026-11-01-chat.json", "schedule.json",
-    "bookmarks.json", "browser-visits.json", "desktop-preferences.json"]) {
+    "bookmarks.json", "browser-visits.json", "desktop-preferences.json", "labs.json"]) {
     assert.ok(existsSync(join(result.folder, DATA_FOLDER, path)), path);
   }
   assert.ok(!existsSync(join(result.folder, DATA_FOLDER, "scheduler.lock")));
@@ -454,6 +455,7 @@ test("valid JSON that the stores cannot load never displaces local data or its b
     ["hosts.json", { hosts: [{ name: "local" }] }, { hosts: 42 }],
     ["usage.json", { days: {} }, { days: [] }],
     ["bookmarks.json", { bookmarks: [] }, null],
+    ["labs.json", { choices: { local: true } }, { choices: [] }],
   ];
   for (const [name, local, broken] of files) {
     write(join(dataDir({ home: source }), name), JSON.stringify(broken));
@@ -932,6 +934,7 @@ test("an export from this release round-trips its preferences and history throug
   const visits = createVisitStore({ path: join(edith, "browser-visits.json") });
   assert.deepEqual(visits.list().map(({ url, title }) => [url, title]), [["https://example.org/page", "Example page"]]);
   assert.ok(existsSync(join(edith, "bookmarks.json")));
+  assert.deepEqual(JSON.parse(readFileSync(join(edith, "labs.json"), "utf8")), { version: 1, choices: { "some-lab": false } });
 });
 
 test("an export from 6.4 (without preferences or history) still imports", () => {

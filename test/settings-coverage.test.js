@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { markup } from "./fixtures/renderer-components.js";
 import { SETTINGS } from "../src/settings-registry.js";
-import { SETTINGS_TABS, settingsTab, settingsPointer, tabAfterKey, findSettings } from "../src/desktop/renderer/settings-tabs.js";
+import { SETTINGS_TABS, shownTabs, settingsTab, settingsPointer, tabAfterKey, findSettings } from "../src/desktop/renderer/settings-tabs.js";
 
 const { SettingsPanel } = await import("../src/desktop/renderer/SettingsPanel.jsx");
 const settings = await window.orion.getSettings();
@@ -89,10 +89,10 @@ test("six everyday sections plus Advanced, available in both the rail and compac
   const advanced = /<div role="tablist"[^>]*aria-label="Advanced settings">(.*?)<\/div>/.exec(html)?.[1] ?? "";
   const labels = (part) => [...part.matchAll(/id="settings-tab-([^"]+)"/g)].map((match) => settingsTab(match[1])[1]);
   assert.deepEqual(labels(plain), ["General", "AI model", "Accounts", "Updates", "Data and transfer", "Rules"]);
-  assert.deepEqual(labels(advanced), ["Behavior", "Model details", "Web search", "Extensions"]);
+  assert.deepEqual(labels(advanced).filter((label) => label !== "Labs"), ["Behavior", "Model details", "Web search", "Extensions"]);
   assert.match(html, /<details><summary>Advanced/);
   const menu = /<select class="settings-compact"[^>]*>(.*?)<\/select>/.exec(html)?.[1] ?? "";
-  assert.deepEqual([...menu.matchAll(/<option value="([^"]+)"/g)].map(m => m[1]), SETTINGS_TABS.map(([id]) => id));
+  assert.deepEqual([...menu.matchAll(/<option value="([^"]+)"/g)].map(m => m[1]), shownTabs("general").map(([id]) => id));
   // Only the chosen tab takes Tab; the arrows move between the rest.
   assert.equal([...html.matchAll(/role="tab"[^>]*tabindex="0"/g)].length, 1);
   assert.match(html, /id="settings-tab-general"[^>]*aria-selected="true"/);
@@ -103,10 +103,11 @@ test("the arrow keys, Home and End move along both groups and wrap", () => {
   assert.equal(tabAfterKey("models", "ArrowDown"), "connections");
   assert.equal(tabAfterKey("permissions", "ArrowDown"), "behavior", "from the last plain tab into Advanced");
   assert.equal(tabAfterKey("behavior", "ArrowUp"), "permissions");
-  assert.equal(tabAfterKey("subagents", "ArrowRight"), "general", "wraps");
-  assert.equal(tabAfterKey("general", "ArrowLeft"), "subagents");
+  const last = shownTabs("general").at(-1)[0];
+  assert.equal(tabAfterKey(last, "ArrowRight"), "general", "wraps");
+  assert.equal(tabAfterKey("general", "ArrowLeft"), last);
   assert.equal(tabAfterKey("behavior", "Home"), "general");
-  assert.equal(tabAfterKey("general", "End"), "subagents");
+  assert.equal(tabAfterKey("general", "End"), last);
   assert.equal(tabAfterKey("general", "Enter"), null);
 });
 
@@ -130,7 +131,7 @@ test("a settings search favors direct matches and includes folded sections and c
     ["show usage and cost", "behavior", "show-usage"],
     ["usage and cost", "model-details", "prices"], ["API URL", "models", "providers"],
   ]) assert.deepEqual(findSettings(query)[0]?.slice(0, 2), [tab, anchor], query);
-  for (const [id, label] of SETTINGS_TABS) {
+  for (const [id, label] of shownTabs("general")) {
     assert.ok(findSettings(label).some(([dest]) => dest === id), label);
   }
 });

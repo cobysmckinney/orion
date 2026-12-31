@@ -8,6 +8,7 @@ const paths = {
   network: <><rect x="9" y="3" width="6" height="5" rx="1"/><path d="M12 8v4H5v4m7-4h7v4"/><rect x="2" y="16" width="6" height="5" rx="1"/><rect x="16" y="16" width="6" height="5" rx="1"/></>,
   accessibility: <><circle cx="12" cy="4.5" r="2"/><path d="M4 8l8 1.5L20 8M12 10v5m-4 6 4-6 4 6"/></>,
   sliders: <><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></>,
+  flask: <path d="M9 3h6M10 3v6.5L4.6 18a2 2 0 0 0 1.7 3h11.4a2 2 0 0 0 1.7-3L14 9.5V3M7.5 15h9"/>,
   dice: <><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M8 8h.01M16 8h.01M8 16h.01M16 16h.01M12 12h.01" strokeWidth="3"/></>,
   plus: <path d="M12 5v14M5 12h14" />,
   search: <><circle cx="10.8" cy="10.8" r="6.5" /><path d="m16 16 4 4" /></>,

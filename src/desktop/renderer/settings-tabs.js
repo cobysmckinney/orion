@@ -1,6 +1,8 @@
 import { searchWords } from './search-view.js';
 import { editDistance } from '../../core/edit-distance.js';
 import { APP_INFO } from '../../apps/directory.js';
+import { LABS } from '../../labs/list.js';
+import { labAnchor, labTab, LABS_TAB } from '../../labs/rules.js';
 
 // Stable ids for links in approvals, help and saved messages.
 // [id, label, icon, group] drives the rail and the compact menu.
@@ -15,7 +17,19 @@ export const SETTINGS_TABS = [
   ['model-details', 'Model details', 'pulse', 'advanced'],
   ['web', 'Web search', 'globe', 'advanced'],
   ['subagents', 'Extensions', 'agents', 'advanced'],
+  [LABS_TAB, 'Labs', 'flask', 'advanced'],
 ];
+
+// The tabs to choose from. Labs waits for its first experiment, and shows
+// without one only to someone a link brought there.
+export function shownTabs(current, labs = LABS) {
+  const experiments = labs.some(lab => !lab.graduated);
+  return SETTINGS_TABS.filter(([id]) => id !== LABS_TAB || experiments || current === LABS_TAB);
+}
+
+// Where a link to a tab leads now. A feature that has left Labs took its
+// switch to another tab; the link to its old row follows it.
+export const linkedTab = (tab, anchor, labs = LABS) => tab === LABS_TAB ? labTab(anchor, labs) : tab;
 
 // The tab's [id, label, icon, group], or null for an id no tab has.
 export function settingsTab(tab) {
@@ -68,7 +82,14 @@ const destinations = [
   ['subagents', 'custom-tools', 'Custom tools', 'personal extensions'],
   ['behavior', 'learning', 'Learning', 'learn memory skills auto suggest work mistakes stop'],
   ['system', 'legacy-roles', 'Earlier bot agreements', 'teamwork pairs roles history review forget'],
+  ...labDestinations(LABS),
 ];
+
+// Each Lab where its switch is, and the page itself while it has any.
+export function labDestinations(labs) {
+  const rows = labs.map(lab => [lab.graduated?.tab ?? LABS_TAB, labAnchor(lab.id), lab.name, lab.description]);
+  return rows.some(([tab]) => tab === LABS_TAB) ? [[LABS_TAB, '', 'Labs', 'experiments experimental features beta preview try'], ...rows] : rows;
+}
 
 // Treat common phrases and configuration keys alike. Use the original
 // phrase for ranking and accept a single typo only after exact search fails.
@@ -104,7 +125,7 @@ export function findSettings(query) {
 // The tab arrow keys, Home and End move to from `tab` along the rail (both
 // groups, in order, wrapping), or null for a key the rail does not use.
 export function tabAfterKey(tab, key) {
-  const ids = SETTINGS_TABS.map(([id]) => id);
+  const ids = shownTabs(tab).map(([id]) => id);
   if (key === 'Home') return ids[0];
   if (key === 'End') return ids.at(-1);
   const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[key];

@@ -7,7 +7,8 @@
 // Feature modules declare the groups (src/features/index.js), the batch
 // ledger's included. Must not import tool-definitions.js, which imports
 // LOAD_TOOLS_DEFINITION from here.
-import { FEATURE_TOOL_GROUPS, FEATURE_CORE_GUIDANCE } from "./features/index.js";
+import { FEATURE_TOOL_GROUPS, featureCoreGuidance } from "./features/index.js";
+import { isLabOn } from "./labs/store.js";
 import { toolDefinition } from "./features/tool-definition.js";
 
 export const LOAD_TOOLS_NAME = "load_tools";
@@ -17,16 +18,30 @@ export const TOOL_GROUPS = Object.freeze([...FEATURE_TOOL_GROUPS]);
 const GROUP_BY_ID = new Map(TOOL_GROUPS.map((group) => [group.id, group]));
 const GROUP_BY_TOOL = new Map(TOOL_GROUPS.flatMap((group) => group.tools.map((tool) => [tool, group.id])));
 
-export const LOAD_TOOLS_DEFINITION = toolDefinition(LOAD_TOOLS_NAME,
+// load_tools offering these groups.
+const loadToolsDefinition = (groups) => toolDefinition(LOAD_TOOLS_NAME,
   "Load on-demand tool groups listed under TOOL GROUPS. Their tools become available from your next " +
     "step and stay loaded for this conversation. Calling a listed tool directly also loads its group.",
   {
     groups: {
-      type: "array", minItems: 1, maxItems: TOOL_GROUPS.length || 1,
-      items: { type: "string", enum: TOOL_GROUPS.length ? TOOL_GROUPS.map((group) => group.id) : ["none"] },
+      type: "array", minItems: 1, maxItems: groups.length || 1,
+      items: { type: "string", enum: groups.length ? groups.map((group) => group.id) : ["none"] },
       description: "Group ids, e.g. [\"health\"].",
     },
   }, ["groups"]);
+
+// The standard definition names no Lab. withLabGroups adds the groups of the
+// Labs that are on (a Set of ids) to a definition list that has the loader.
+const STANDARD_GROUPS = TOOL_GROUPS.filter((group) => group.lab === undefined);
+export const LOAD_TOOLS_DEFINITION = loadToolsDefinition(STANDARD_GROUPS);
+export function withLabGroups(definitions, on) {
+  const groups = TOOL_GROUPS.filter((group) => group.lab === undefined || on.has(group.lab));
+  if (groups.length === STANDARD_GROUPS.length) return definitions;
+  return definitions.map((definition) => definition.function.name === LOAD_TOOLS_NAME
+    ? { ...definition, function: loadToolsDefinition(groups).function } : definition);
+}
+
+const groupOn = (group) => group.lab === undefined || isLabOn(group.lab);
 
 // The group id a tool belongs to, or null for a core tool.
 export function toolGroupOf(name) {
@@ -97,12 +112,12 @@ export function toolGroupCatalog(definitions, active, { inResult = false } = {})
 // WORKFLOW FOCUS lines: core features always, a group's only while loaded.
 export function toolGuidanceLines(active) {
   const loaded = activeSet(active);
-  return [...FEATURE_CORE_GUIDANCE, ...TOOL_GROUPS.filter((group) => loaded.has(group.id)).flatMap((group) => group.guidance)];
+  return [...featureCoreGuidance(), ...TOOL_GROUPS.filter((group) => loaded.has(group.id) && groupOn(group)).flatMap((group) => group.guidance)];
 }
 
 // One line per group for /tools: id, state and tool names.
 export function toolGroupStatusLines(active) {
   const loaded = activeSet(active);
-  return TOOL_GROUPS.map((group) =>
+  return TOOL_GROUPS.filter(groupOn).map((group) =>
     `${group.id} [${loaded.has(group.id) ? "loaded" : "on demand"}] ${group.title}: ${group.tools.join(", ")}`);
 }

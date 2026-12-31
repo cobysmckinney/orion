@@ -86,6 +86,16 @@ Pages keeps its deployment artifact for two days. The sealed Windows build stays
 
 The Pages cache tracks the format-2 bridge targets and the desktop runtime. Changes to current release envelopes reuse those downloads. The Windows release build and upgrade checks use Node built-ins. Staging reads a signed manifest to reuse published dependencies or runs a production install in a temporary folder, without restoring an archived dependency tree from Actions.
 
+## Labs
+
+An unfinished feature ships switched off as a Lab. To add one:
+
+1. Add an entry to `src/labs/list.js`: id, name, a one-sentence description, tracking issue, the release line it arrived in and a review date. `test/labs.test.js` fails when one is missing or the review date has passed.
+2. Put `lab: "<id>"` on its feature module in `src/features/`. While the Lab is off, the feature hooks leave out its tools, tool group, guidance, context, notes, actions, request hooks and background work, and refuse a call already on its way. A bundled skill names the id in `src/built-in-skills.js`.
+3. Anything outside a feature module (an IPC handler, a page, a scheduler step) asks `isLabOn("<id>")` from `src/labs/store.js` each time. Do not keep the answer.
+
+With the Lab off, `test/request-budget.test.js` must pass unchanged. To graduate a Lab, add `graduated: { since, tab }` to its entry. It is then on unless someone turned it off, its switch moves to that Settings tab and old links follow. Never move a shipped feature into Labs, which would turn it off for the people who use it.
+
 ## Evals
 
 `npm run eval` measures how well Gizmo does real tasks with a real model: the same agent engine as the app, against one of your saved providers (the active one unless `--provider <id>` names another), each run in a temporary home and workspace, never your own data folder or files. It records pass or fail by each task's own checks (a run where no tool ran and the reply holds tool calls or results written as text fails, #964), rounds, tool calls, prompt, cached, cache-write and completion tokens, weighted tokens, wall time and the reply's shape, as one JSON line per run in `eval/results/` (not committed): counts and verdicts only, never conversation, file or page text, and never a key.

@@ -12,6 +12,7 @@ import { startScheduler, sendRunNotification, spawnJobProcess } from '../schedul
 import { providerReachable } from '../provider-reachable.js';
 import * as data from './data.js';
 import { machinePolicy } from '../machine-policy.js';
+import { labsView, setLab } from '../labs/store.js';
 import * as learning from './learning-data.js';
 import { groupDuties, forgetGroupDuties, workflowSettings, manageProcedure } from './group-duties.js';
 import { legacyRoles, forgetLegacyRoles } from '../learning/teamwork.js';
@@ -736,6 +737,8 @@ function installSettingsHandlers() {
       ...(chat?.agent.ready ? { toolMode: chat.agent.toolMode } : {}) };
   };
   handle('get-settings', settingsSnapshot);
+  handle('labs:get', () => labsView());
+  handle('labs:set', (id, on) => setLab(id, on));
   // Endpoint, key and tool mode belong to providers (provider-save/use-model).
   handle('save-settings', orderedSettingsWriter(async values => {
     const changes = desktopSettingsChanges(values);
