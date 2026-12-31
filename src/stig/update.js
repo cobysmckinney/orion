@@ -1,0 +1,94 @@
+// Changes to a checklist: which rules, what they were, and the file with
+// only those values replaced. Every edit is a splice of the original text,
+// and the result is read back and compared with the original before anything
+// is saved.
+import { isDeepStrictEqual } from "node:util";
+import { encodeText } from "../binary.js";
+import { cklEdit } from "./ckl.js";
+import { cklbEdit } from "./cklb.js";
+import { findRule, parseChecklist, ruleName } from "./checklist.js";
+import { EDITABLE, refuse, sameLines, STATUS_NAMES, LIMITS } from "./format.js";
+import { clipLine } from "../plain-text.js";
+
+export const MAX_CHANGES = 200;
+const EDITS = { ckl: cklEdit, cklb: cklbEdit };
+const FIELDS = new Set(["rule", "stig", ...EDITABLE]);
+// Text that only repeats the status is not evidence for it.
+const NO_EVIDENCE = /^(?:(?:this |it )?(?:is )?not ?a ?finding|n\/?a|none|compliant|pass(?:ed)?|ok(?:ay)?|yes|done|tbd|see comments?)$/i;
+const saysNothing = (text) => NO_EVIDENCE.test(text.trim().replaceAll("_", " ").replace(/[.!]+$/, ""));
+
+export const setsNotAFinding = (args) => Array.isArray(args?.changes) && args.changes.some((change) => change?.status === "not_a_finding");
+
+// Checked before the file is read. The evidence for Not a Finding is the
+// finding_details of the same change, so it is reviewed and then saved.
+export function checkChanges(changes) {
+  if (!Array.isArray(changes) || !changes.length) refuse("Name at least one rule to change.");
+  if (changes.length > MAX_CHANGES) refuse(`Change at most ${MAX_CHANGES} rules at a time.`);
+  for (const change of changes) {
+    if (!change || typeof change !== "object" || Object.keys(change).some((key) => !FIELDS.has(key))) refuse("A change has rule, stig, status, finding_details and comments, and nothing else.");
+    if (typeof change.rule !== "string" || !change.rule.trim()) refuse("Each change needs a rule id.");
+    const name = clipLine(change.rule, 60);
+    if (change.stig !== undefined && typeof change.stig !== "string") refuse(`The stig of rule ${name} must be text.`);
+    if (change.status !== undefined && !STATUS_NAMES.includes(change.status)) refuse(`The status of rule ${name} can be ${STATUS_NAMES.join(", ")}.`);
+    for (const field of ["finding_details", "comments"]) {
+      if (change[field] === undefined) continue;
+      if (typeof change[field] !== "string") refuse(`The ${field} of rule ${name} must be text.`);
+      if (change[field].length > LIMITS.writtenChars) refuse(`The ${field} of rule ${name} is longer than ${LIMITS.writtenChars.toLocaleString("en-US")} characters, the limit.`);
+    }
+    if (EDITABLE.every((field) => change[field] === undefined)) refuse(`Say what to change for rule ${name}: status, finding_details or comments.`);
+    if (change.status === "not_a_finding" && (!change.finding_details?.trim() || saysNothing(change.finding_details))) {
+      refuse(`Rule ${name} needs evidence in finding_details to be set to Not a Finding: what was checked and what it showed. Ask the user for it. Never infer it.`);
+    }
+  }
+}
+
+// The rules as they are and as they will be: { review, edits, expected }.
+export function planUpdate(checklist, changes) {
+  checkChanges(changes);
+  const seen = new Set(), edits = [], review = [], expected = new Map();
+  for (const change of changes) {
+    const { rule, stig } = findRule(checklist, change);
+    if (seen.has(rule)) refuse(`Rule ${ruleName(rule)} is named twice. Put its changes together.`);
+    seen.add(rule);
+    const status = change.status ?? rule.status;
+    if (status === "not_a_finding" && change.finding_details !== undefined && !change.finding_details.trim()) {
+      refuse(`Rule ${ruleName(rule)} is Not a Finding. Its finding_details are the evidence and cannot be emptied.`);
+    }
+    const values = Object.fromEntries(EDITABLE.filter((field) => change[field] !== undefined).map((field) => [field, sameLines(change[field])]));
+    const changed = EDITABLE.filter((field) => values[field] !== undefined && values[field] !== sameLines(rule[field]));
+    for (const field of changed) edits.push(EDITS[checklist.format](checklist.source, rule, field, values[field]));
+    expected.set(rule, Object.fromEntries(changed.map((field) => [field, values[field]])));
+    review.push({ stig: clipLine(stig.id || stig.title, 100), rule: ruleName(rule), rule_id: rule.rule_id, title: clipLine(rule.title, 160), severity: rule.severity,
+      old_status: rule.status, new_status: status, changed, replaces: changed.filter((field) => field !== "status" && rule[field].trim()),
+      ...Object.fromEntries(["finding_details", "comments"].filter((field) => values[field] !== undefined).map((field) => [field, values[field]])) });
+  }
+  if (!edits.length) refuse("The checklist already says all of this. There is nothing to change.");
+  return { review, edits, expected };
+}
+
+function splice(text, edits) {
+  const parts = [];
+  let at = 0;
+  for (const { from, to, text: written } of edits.toSorted((a, b) => a.from - b.from)) {
+    parts.push(text.slice(at, from), written);
+    at = to;
+  }
+  return parts.join("") + text.slice(at);
+}
+
+const comparable = ({ places, status_in_file, ...rule }) => ({ ...rule, finding_details: sameLines(rule.finding_details), comments: sameLines(rule.comments) });
+
+// The new file's bytes, read back whole: the same system, STIGs and rules,
+// with nothing different but what was asked for.
+export function updatedBytes(checklist, { edits, expected }, check) {
+  const bytes = encodeText(splice(checklist.source.text, edits), checklist.source);
+  if (bytes.length > LIMITS.bytes) refuse(`The updated checklist would be larger than ${LIMITS.bytes / 1_000_000} MB, the limit.`);
+  const written = parseChecklist(bytes, checklist.format, check);
+  const same = isDeepStrictEqual(written.system, checklist.system) && written.stigs.length === checklist.stigs.length && checklist.stigs.every((stig, index) => {
+    const { rules, ...about } = stig, { rules: writtenRules, ...writtenAbout } = written.stigs[index];
+    return isDeepStrictEqual(about, writtenAbout) && rules.length === writtenRules.length &&
+      rules.every((rule, at) => isDeepStrictEqual(comparable({ ...rule, ...expected.get(rule) }), comparable(writtenRules[at])));
+  });
+  if (!same) refuse("Gizmo did not read the updated checklist back as it meant to write it, so nothing was saved. This is a fault in Gizmo.");
+  return bytes;
+}

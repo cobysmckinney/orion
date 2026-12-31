@@ -10,6 +10,8 @@ Posting a [Gizmo issue](guide/when-something-goes-wrong.md#report-a-bug-or-sugge
 
 With the Lab [Let Gizmo change itself](desktop.md#let-gizmo-change-itself) on, a change to a Gizmo setting or to your conversations also always requires **Allow once**. The prompt shows the old and new value or lists each conversation and its change.
 
+With the Lab [STIG checklists](desktop.md#stig-checklists) on, setting a rule to Not a Finding always requires **Allow once**. The prompt lists each rule with its old and new status and the evidence. Unattended runs cannot do it.
+
 In desktop chats, a bot asks before [inviting another bot](bots-and-schedules.md#invite-bots-to-a-message). Choose **Always allow… → Always allow for all bots** to let any lead or guest share the current message and board posts with other bots automatically. Returning guests can also receive their own previous contribution and original shared request. After a successful reply, this saves **Bot invitations** (`ask_bot` with operation `invite`) in **Settings → Permissions**. Remove it there to restore prompts. A general Allow rule for a tool or for all tools doesn’t enable automatic invitations.
 
 ## What an approval says

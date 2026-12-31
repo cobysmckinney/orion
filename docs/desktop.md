@@ -278,6 +278,14 @@ With this Lab on, a chat in the desktop app can propose two kinds of change. Giz
 
 If something changed while the request was open, Gizmo saves nothing and says so. Each bot sees only its own conversations. Scheduled runs, helpers and the terminal cannot make these changes.
 
+### STIG checklists
+
+With this Lab on, ask Gizmo about a STIG Viewer checklist, a `.ckl` or `.cklb` file. For example: “Which high findings are still open in web01.ckl?”, “What changed since last month’s checklist?” or “Export the open findings to Excel”. Gizmo can also change the status, finding details and comments of the rules you name. It saves [a new file](tools.md#stig-checklists) and leaves the rest as it was.
+
+To set a rule to Not a Finding, give the evidence: what was checked and what it showed. Gizmo never makes it up. It shows you each rule with its old and new status and that evidence, and saves it only after you approve.
+
+What Gizmo reads goes to your AI provider, including host names, addresses and findings. Check that your provider is approved for them first. Open an updated checklist in STIG Viewer before you submit it.
+
 ## Keyboard shortcuts
 
 Use Cmd instead of Ctrl on a Mac, except for Ctrl+Tab. Each works anywhere in the window, also while a page in the browser has the keyboard; none approves or denies a request. Help lists them too.
