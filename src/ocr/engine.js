@@ -205,11 +205,31 @@ const sideways = ({ lines }) => {
 // fewer characters than there are on the page is read again by itself, and
 // called unsure when that does not settle it.
 const NUMBER = /^[$€£(-]{0,2}\d[\d.,/-]*\d[)]?$/;
+// In type where every character is as wide as the next, a number falls apart at
+// its point or comma: "1,577." for 1,577.64, or "9,710." and "69". The rest
+// stands beside it, as a word or as marks nobody read. A sentence that ends in
+// "1,200." has neither.
+const GROUPS = String.raw`[$€£(-]{0,2}\d{1,3}(?:,\d{3})*`;
+const CUT_AFTER = new RegExp(`^${GROUPS}[.,]$`), CUT_BEFORE = /^[.,]\d[\d.,]*[)]?$/, WHOLE_BEFORE = new RegExp(`^${GROUPS}$`);
+const restFits = (text, rest) => (text.endsWith(".") ? /^\d\d[)]?$/ : /^\d{3}(?:[.,)]|$)/).test(rest);
+function cutShort(raster, word, words) {
+  const after = CUT_AFTER.test(word.text);
+  if (!after && !CUT_BEFORE.test(word.text)) return false;
+  const reach = Math.round(height(word) * 1.2), middle = (word.top + word.bottom) / 2;
+  const box = { top: Math.max(0, word.top), bottom: Math.min(raster.height, word.bottom),
+    left: Math.max(0, after ? word.right : word.left - reach), right: Math.min(raster.width, after ? word.right + reach : word.left) };
+  const beside = words.find((other) => other !== word && other.top < middle && other.bottom > middle && other.left < box.right && other.right > box.left);
+  if (beside) return after ? restFits(word.text, beside.text) : WHOLE_BEFORE.test(beside.text);
+  return hasInk(raster, box, words);
+}
+
 // In smaller print the marks run together or fall apart.
 const MAX_READ_AGAIN = 60, COUNTED_HEIGHT = 20;
 function checkNumbers(engine, raster, lines) {
   let again = 0;
-  for (const word of lines.flat()) {
+  const words = lines.flat();
+  for (const word of words) {
+    if (cutShort(raster, word, words)) { word.confidence = Math.min(word.confidence, 0.5); continue; }
     if (!NUMBER.test(word.text)) continue;
     const { raster: part, count } = wordMarks(raster, word);
     if (word.text.length === count || (word.text.length < count && height(word) < COUNTED_HEIGHT)) continue;

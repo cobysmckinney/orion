@@ -170,6 +170,27 @@ test("a number with more or fewer characters than the page has is read again, an
   assert.deepEqual(words(line("15360"), [[["15360", 20, 20, 200, 60, 0.9]]]), [{ text: "15360", confidence: 0.5 }]);
 });
 
+test("a number cut at its point or comma is called unsure, a sentence that ends in one is not", () => {
+  // "1,577" and a point, and in some pages two digits after it.
+  const page = (rest) => {
+    const drawn = fill(twoLines(), 190, 190, 400, 60, 255);
+    for (const left of [200, 240, 272, 304]) fill(drawn, left, 200, 26, 40, 0);
+    fill(drawn, 229, 230, 8, 14, 0); fill(drawn, 336, 232, 8, 8, 0);
+    if (rest) for (const left of [362, 394]) fill(drawn, left, 200, 26, 40, 0);
+    return drawn;
+  };
+  const sure = (rest, ...words) => readPage(engineWith([words, SECOND]), page(rest)).words.filter(({ confidence }) => confidence > 0.5).map(({ text }) => text).slice(0, -2);
+  const amount = ["1,577.", 195, 195, 346, 245], cents = ["64", 358, 195, 424, 245];
+  assert.deepEqual(sure(true, amount), [], "the cents were not read");
+  assert.deepEqual(sure(true, amount, cents), ["64"], "the cents stand apart");
+  assert.deepEqual(sure(false, amount), ["1,577."], "the end of a sentence");
+  assert.deepEqual(sure(true, amount, ["We", 358, 195, 424, 245]), ["1,577.", "We"], "the next sentence");
+  assert.deepEqual(sure(true, ["In", 200, 195, 260, 245], ["2026,", 268, 195, 346, 245], ["14", 358, 195, 424, 245]), ["In", "2026,", "14"], "a year and a number");
+  // The first digits are missing.
+  assert.deepEqual(sure(true, [",577.64", 227, 195, 424, 245]), []);
+  assert.deepEqual(sure(true, ["1", 195, 195, 226, 245], [",577.64", 227, 195, 424, 245]), ["1"]);
+});
+
 test("a line cut in pieces is put together, and columns stay apart", () => {
   const word = (text, left, right, top = 0) => ({ text, left, right, top, bottom: top + 40, confidence: 0.9 });
   const lines = [[word("ivery", 262, 340)], [word("next", 0, 80, 100)], [word("report", 0, 120), word("del", 200, 260)], [word("column", 500, 620)]];

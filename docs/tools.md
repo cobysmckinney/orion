@@ -138,12 +138,12 @@ A page with a text layer and a picture over a quarter of it or more, such as a s
 | File size | 100 MB |
 | Pages read in one call | 10; the result names the rest, for another call with `pages`, such as `"11-20"` |
 | Size of one picture | 40 million pixels (a letter page at 600 dpi is 34 million) |
-| Memory | 900 MB, then the page is given up |
+| Memory | 900 MB, then the page is given up. A noisy photo can reach the engine's own limit sooner |
 | Time | 60 seconds for a page, 3 minutes for a call |
 
 Only pictures on a page are read. Text hidden or cropped by the PDF can still be read. Pages tilted up to 45 degrees are straightened. One document is read at a time.
 
-Known to go unnoticed at times: very pale print on grainy paper, a stamp crossed by a table's lines, a stray letter from a photo, and a fax picture that is cut off and stored with black and white exchanged. Text photographed on a wooden desk or at an angle is often misread; the page is then marked.
+Known to go unnoticed at times: a wrong or missing digit in clear print, most often in typewriter fonts, very pale print on grainy paper, a stamp crossed by a table's lines, a stray letter from a photo, and a fax picture that is cut off and stored with black and white exchanged. Text photographed on a wooden desk or at an angle is often misread; the page is then marked.
 
 ### batch_begin, batch_interpret, batch_read, batch_report
 
