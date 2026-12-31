@@ -50,6 +50,7 @@ export function createAppsFeature(service = appService) {
     group: {
       id: "apps", title: "Connected apps",
       summary: "Read connected apps such as Gmail, Google Calendar, Drive, Slack, Notion and Linear.",
+      about: "Look things up in the apps you connected, such as Gmail, Slack, Notion or Linear.",
     },
     definitions: [
       toolDefinition("apps_list", "List connected apps and their read operations. Pass an app ID for its available inputs and descriptions.",

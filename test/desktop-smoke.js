@@ -2137,6 +2137,10 @@ try {
     await checkMemoryReview(id, saved, bot);
     await checkSchedulePanel(saved);
     await checkBotComputer(id, saved, bot);
+    const { checkBotStart } = await import('./helpers/bot-start-smoke.js');
+    await checkBotStart({ js, until, click: clickBot, open: label => botOptions(id, label), shot, bot, dialog,
+      back: async () => { await clickBot('#place-back'); await until("!document.querySelector('.bots-page')"); },
+      chatId: await js('window.orion.chats.list().then(view => view.activeChatId)') });
     await botOptions(id, 'Scheduled tasks');
     const mission = '.row[data-task-id="' + id + '"]';
     await clickBot(mission + ' [title="Pause schedule"]');

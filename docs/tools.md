@@ -2,7 +2,7 @@
 
 Gizmo runs tools on this computer with your account’s privileges. The shell and custom tools can access files and programs available to your account. Review custom code before installing it. See [Approvals](approvals.md) for when Gizmo asks before acting.
 
-Gizmo loads the browser, bots, connected apps, Microsoft Graph and Windows admin tool groups when a task needs them.
+Gizmo loads the browser, bots, connected apps, Microsoft Graph and Windows admin tool groups when a task needs them. A bot can start with the groups you choose for it: see [Starting tools](bots-and-schedules.md#starting-tools).
 
 A message that clearly asks for your mail, calendar, trackers or a connected app by name loads that group with the first request, which saves a step. “Check my inbox”, “What meetings do I have tomorrow?” and “Search Slack for the outage thread” do this. The account must be connected and open to the current bot, and scheduled tasks need scheduled access. A scheduled task also starts with the groups that most of its last three successful runs used, until you change its instructions. Loading a group doesn’t give Gizmo permission to do anything. Your approval rules still decide each step.
 

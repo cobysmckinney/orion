@@ -3299,15 +3299,30 @@ async function checkBotProfiles() {
   try { await reflow('compact bot settings'); } finally { window.setContentSize(...profileSize); }
   await until("innerWidth > 760", 'restore the bot settings window');
   const folderTab = 'Folder and browser profile';
-  for (const section of ['Profile', 'Tasks', 'Memory', 'Trackers', folderTab]) {
+  // The demo's recorded runs have no tool groups to choose from.
+  await js(`(() => {
+    const groups = ['documents', 'graph'].map(id => ({ id, title: 'Tools ' + id, about: 'Work with files.', chosen: false, chats: true, runs: true, tokens: 800 }));
+    orion.bots.startingTools = async () => ({ groups });
+    orion.bots.setStartingTool = async (bot, id, on) => { groups.find(group => group.id === id).chosen = on; return { groups: structuredClone(groups) }; };
+  })()`);
+  for (const section of ['Profile', 'Tasks', 'Memory', 'Trackers', 'Starting tools', folderTab]) {
     await selectBotTab(section);
+    if (section === 'Starting tools') await until("!!document.getElementById('starting-tool-documents')?.offsetWidth", 'the tool groups load');
     const required = { Profile: ['.bot-appearance .preview-button', '.bot-appearance .avatar-shapes button',
       '.bot-appearance .avatar-colors button', '.bot-editor input', 'input[name=specialty]', '.bot-starters button', '.show-instructions', '.bot-editor textarea'],
       Tasks: ['#new-task'], Memory: ['.bot-notebook .page-header [aria-expanded]', '.bot-notebook .page-header .primary-button',
         '[aria-label="Relevant facts"] .page-header .primary-button'],
       Trackers: ['.trackers .page-actions .outline-button:nth-child(2)', '.trackers .page-actions .primary-button'],
+      'Starting tools': ['#starting-tool-documents', '#starting-tool-graph'],
       [folderTab]: ['#bot-own-folder', '#bot-own-browser'] };
     await check('bot ' + section, { from: 'place-back', required: required[section] });
+    if (section === 'Starting tools') {
+      await js("document.getElementById('starting-tool-graph').focus()");
+      await press(' ', 32);
+      await until("document.getElementById('starting-tool-graph').checked && document.activeElement.id === 'starting-tool-graph'",
+        'choosing a group saves it and keeps the keyboard there');
+      assert.match(await js("document.querySelector('#bot-starting-tools [role=status]').textContent"), /about 800 tokens/);
+    }
     if (section === folderTab) {
       await js("document.getElementById('bot-own-folder').focus()");
       await press(' ', 32);

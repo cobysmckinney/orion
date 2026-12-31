@@ -1,6 +1,7 @@
 import { Worker } from 'node:worker_threads';
 import { ownerOf, isBotJob } from '../bot-tasks.js';
 import { readJobs } from '../schedule.js';
+import { lookAtFolders } from '../saved-folder.js';
 
 // One desktop reader owns the disposable cache. A failed reader rejects
 // outstanding requests and a refresh builds a fresh index from the files.
@@ -49,7 +50,7 @@ export async function reportView(view, bots = false) {
   try { jobs = readJobs().filter(job => bots ? ownerOf(job) : !isBotJob(job)); }
   catch { return view(new Map()); } // The page reports a damaged schedule.
   let results;
-  try { results = await loadRunSummaries(jobs); }
+  try { [results] = await Promise.all([loadRunSummaries(jobs), lookAtFolders(jobs)]); }
   catch {
     // Creating or editing the task may already have succeeded. Show the
     // current tasks; a refresh retries only the report read.

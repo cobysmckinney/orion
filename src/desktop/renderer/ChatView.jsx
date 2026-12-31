@@ -503,6 +503,10 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
     <div className={empty ? 'chat-body landing' : 'chat-body'} data-prompt={chat.prompt ? 'open' : undefined} data-side={chat.side ? 'open' : undefined}>
     <div id="conversation" ref={conversation} onScroll={onScroll} tabIndex={-1} aria-label="Messages">
       <div className="conversation-inner">
+        {bot?.systemFolder && <div className="background-banner hstack" role="status">
+          <span>{bot.name}’s folder is <span className="folder-path">{bot.workspace}</span>, {bot.systemFolder}.</span>
+          <Button small onClick={() => actions.manageBot(bot.id, 'computer')}>Check folder</Button>
+        </div>}
         {bot?.folderUnavailable && <div className="background-banner hstack" role="alert">
           <span>{bot.name} can’t open its working folder.</span>
           <Button small onClick={() => actions.manageBot(bot.id, 'computer')}>Check folder</Button>
@@ -557,9 +561,12 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
       {/* Not a live region: the window's one (Announcer.jsx) says when a reply starts, needs an answer, ends or fails (#759). */}
       <div id="status" className={activeTurn || !phaseText ? 'sr-only' : 'status-line truncate'} aria-hidden={activeTurn ? 'true' : undefined}>{phaseText}</div>
       {workspaceMismatch && <div className="continuing-chip hstack" role="status">
-        <span>Gizmo opened in a different folder. File paths may have changed.</span>
-        <button type="button" className="link-button" disabled={summary.status === 'working'}
-          onClick={() => actions.resumeHere(summary.sessionId)}>Continue here</button>
+        <span>{summary.systemFolder ? <>This chat worked in <span className="folder-path">{summary.systemFolder.folder}</span>, {summary.systemFolder.what}.</>
+          : 'Gizmo opened in a different folder.'} File paths may have changed.</span>
+        {summary.systemFolder && <button type="button" className="link-button" disabled={summary.status === 'working'}
+          onClick={() => actions.resumeHere(summary.sessionId, 'home')}>Use home folder</button>}
+        {(!summary.systemFolder || summary.systemFolder.here) && <button type="button" className="link-button" disabled={summary.status === 'working'}
+          title={summary.systemFolder?.here} onClick={() => actions.resumeHere(summary.sessionId)}>Continue here</button>}
       </div>}
       {!busy && !waiting && <ContinuingChip continuation={chat.continuation} onResume={() => actions.submit(chat.id, '/continue', []).catch(report)}
         onNewTask={event => previewStart(true, event.currentTarget)} />}

@@ -252,6 +252,7 @@ export default {
     title: "Gizmo's browser",
     summary: "Use this bot's browser in the desktop app. The user can watch and take over in the Browser panel. " +
       "Load it for any website task beyond reading a public page: signed-in sites, web apps, forms, multi-step browsing.",
+    about: "Work on websites in this bot’s browser: signed-in sites, forms and web apps.",
   },
   guidance:
     "Browser: work on websites with the browser tool (Gizmo's own browser), not the user's browser. Snapshot before acting and act on its refs; " +

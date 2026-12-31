@@ -136,7 +136,8 @@ const ready = ({ offers } = {}) => (!offers || offers("tracker_read")) && listTr
 
 export default {
   name: "trackers",
-  group: { id: "trackers", title: "Local trackers", summary: "Keep editable tables with this bot across chats. Count and total matching rows." },
+  group: { id: "trackers", title: "Local trackers", summary: "Keep editable tables with this bot across chats. Count and total matching rows.",
+    about: "Read and update the tables this bot keeps." },
   groupReady: (_state, access) => ready(access),
   requiredGroups(_state, { userText, request = userText, access } = {}) {
     const cue = trackerCue(request);
