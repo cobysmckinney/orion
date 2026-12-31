@@ -181,7 +181,10 @@ test("an ordinary page whose address mentions a sign-in is not one that asks for
   const url = "https://docs.example.invalid/sso/setup", tab = "t1", long = "How to set up single sign-on. ".repeat(100);
   const opened = browse({ operation: "open", url }, { ok: true, url, tab });
   const more = [{ name: "list_files", args: { path: "." } }, { items: [], has_more: true }];
-  assert.equal((await simulate(create(), [opened, more])).causes[0].cause, "other");
+  // One page of a long list matters only to a task that watches for changes.
+  assert.equal((await simulate(create({ notificationMode: "changes" }), [opened, more])).causes[0].cause, "other");
+  const report = await simulate(create(), [opened, more]);
+  assert.deepEqual([report.outcome, report.causes], ["Finished", undefined]);
   assert.deepEqual(seen([opened]), []);
   assert.deepEqual(seen([browse({ operation: "open", url: "https://accounts.example.invalid/list" }, { ok: true, url: "https://accounts.example.invalid/list", tab })]), []);
   assert.deepEqual(seen([opened, browse({ operation: "read", tab }, { ok: true, url, tab, total_chars: long.length, offset: 0, text: long })]), []);

@@ -7,6 +7,7 @@ import { workspaceDirectory } from "./workspace.js";
 import { canonicalJson, isToolFailure, toolOperationKey } from "./tool-results.js";
 import { GENERAL_CAUSE_TEXT } from "./run-causes.js";
 import { partialSource, unavailableSource } from "./source-coverage.js";
+import { isFailedLook } from "./failed-looks.js";
 
 export const MAX_CHECKS = 16;
 export const STEP_PROBLEM = GENERAL_CAUSE_TEXT;
@@ -27,6 +28,50 @@ function incomplete(result, paged, pageFailures) {
     return isToolFailure(remaining) || partialSource(remaining, true);
   }
   return isToolFailure(result) || unavailableSource(result) || partialSource(result, paged);
+}
+
+const failedRead = result => isToolFailure(result) || unavailableSource(result);
+const refusedStep = result => Boolean(!result || result.denied || result.approval_status || result.outcome_unknown ||
+  result.sign_in_required || result.sign_in_expired || result.needs_user);
+const notFound = result => result?.failure === "not_found" || result?.exists === false || [404, 410].includes(result?.http_status ?? result?.status);
+
+// What is left of a run's problems once Gizmo has allowed for ordinary work,
+// for a task that reports what it found and was not asked to watch for
+// changes (src/task-continuity.js):
+//   failed  a source or step that did not work and was not done after all
+//   gaps    a source that answered, but not in a way that can be compared:
+//           one page of a long list, a cached copy, too many sources
+//   gone    addresses that were not there, when the same tool then found
+//           what it needed somewhere else
+function createLeniency() {
+  const failed = new Map();
+  const gaps = new Map();
+  const gone = new Map();
+  let refusals = 0, fresh = false;
+  return {
+    worked(tool, key) {
+      fresh ||= Boolean(key);
+      failed.delete(`tool:${tool.name}`);
+      for (const entries of [failed, gaps, gone]) entries.delete(key);
+      for (const entry of gone.values()) if (entry.tool === tool.name) entry.elsewhere = true;
+    },
+    missed(tool, key, result, problem, didFail) {
+      if (isFailedLook(tool)) return;
+      // A later command or browser step can put an earlier one right.
+      const id = key && !["run_shell", "browser"].includes(tool.name) ? key : `tool:${tool.name}`;
+      if (refusedStep(result)) failed.set(`refused:${++refusals}`, problem);
+      else if (didFail && key && notFound(result)) gone.set(key, { tool: tool.name, elsewhere: false });
+      else if (didFail) failed.set(id, problem);
+      else {
+        fresh = true;
+        gaps.set(key ?? id, problem === STEP_PROBLEM ? "A source returned only part of its information." : problem);
+      }
+    },
+    result: () => ({
+      failed: failed.values().next().value ?? ([...gone.values()].some(entry => !entry.elsewhere) ? STEP_PROBLEM : undefined),
+      gap: gaps.values().next().value, open: [...gaps.keys()], gone: [...gone.keys()], fresh,
+    }),
+  };
 }
 
 function stale(result, start) {
@@ -167,6 +212,7 @@ export function observeTask(start, requiredSources) {
   const aliases = new Map();
   const pages = new Map();
   const omittedPages = new Set();
+  const leniency = createLeniency();
   let runProblem;
   // Compare items by selected source as date ranges and page links change.
   // Only the brief's coverage tracker knows when all pages have been read.
@@ -192,6 +238,7 @@ export function observeTask(start, requiredSources) {
       const key = !brief && sourceKey(tool, result);
       if (key && checks.size >= MAX_CHECKS && !checks.has(key)) {
         runProblem = "This run checked too many sources for a complete comparison.";
+        leniency.missed(tool, null, result, failedRead(result) ? STEP_PROBLEM : runProblem, failedRead(result));
         return;
       }
       // Only the line coverage check may consume these two page markers.
@@ -211,17 +258,21 @@ export function observeTask(start, requiredSources) {
           (graph && result.data?.responses?.some(row => incomplete(row, paged, pageFailures) || incomplete(row?.body, paged, pageFailures)))) {
         problem = STEP_PROBLEM;
       }
-      if (!problem && !key) return;
+      const didFail = failedRead(result) || failedRead(result?.data) ||
+        Boolean(graph && result?.data?.responses?.some(row => failedRead(row) || failedRead(row?.body)));
+      if (!problem && !key) return leniency.worked(tool, null);
       const value = problem ? null : file ? fileReading(file, files, key, tool.args) : reading(tool, result);
       if (value == null) {
         // A fresh read can replace only its own unresolved receipt. A
         // refusal, action or unknown effect still needs review.
         if (problem && checks.get(key)?.hash) files.delete(key);
         problem ??= "A source did not return a comparable result.";
+        leniency.missed(tool, key, result, problem, didFail);
         if (!key || name === "run_shell" || result?.denied || result?.approval_status || result?.outcome_unknown) runProblem = problem;
         else checks.set(key, { problem });
         return;
       }
+      leniency.worked(tool, key);
       // Accept the old, argument-specific key when this exact read repeats
       // after an upgrade. Only the new source key goes into the next save.
       if (file && aliases.size < MAX_CHECKS && (tool.args?.path || tool.args?.filename) && sourceKey(tool) === key) {
@@ -231,7 +282,10 @@ export function observeTask(start, requiredSources) {
       const items = result.files ?? result.items ?? result.results ?? result.matches ?? result.data?.items;
       const label = name === "app_read" && /^[a-z0-9_]{1,36}$/.test(result.action) ? result.action.replaceAll("_", " ") : sources[name];
       checks.set(key, { key, label, hash: fingerprint(value), ...(Array.isArray(items) && { count: items.length }) });
-    } catch { runProblem = "A source could not be compared."; }
+    } catch {
+      runProblem = "A source could not be compared.";
+      leniency.missed(tool, null, result, runProblem, failedRead(result));
+    }
   }
   function result() {
     if (omittedPages.size) runProblem ??= "Too many pages for a complete comparison.";
@@ -249,7 +303,8 @@ export function observeTask(start, requiredSources) {
         hash: fingerprint(rows.map(page => page.hash).sort()), count: rows.reduce((total, page) => total + page.count, 0) });
     }
     const entries = [...checks.values()];
-    return { problem: runProblem ?? entries.find(entry => entry.problem)?.problem, checks: entries.filter(entry => !entry.problem), aliases };
+    return { problem: runProblem ?? entries.find(entry => entry.problem)?.problem, checks: entries.filter(entry => !entry.problem), aliases,
+      ...(!brief && { lenient: leniency.result() }) };
   }
   return { observe, briefItems, result };
 }
@@ -260,7 +315,7 @@ export function describeCheck(check) {
 
 export function compareChecks(previous, { problem, checks, aliases }) {
   if (problem) return { problem };
-  if (!checks.length) return { problem: previous && "No fresh check was recorded this time." };
+  if (!checks.length) return { problem: previous && "No fresh check was recorded this time.", missed: Boolean(previous) };
   if (!previous) return { comparison: "First verified check", changes: [] };
   const current = new Set(checks.map(check => check.key));
   const earlier = new Map(previous.checks.map(check => [aliases?.get(check.key) ?? check.key, check]));
@@ -270,7 +325,8 @@ export function compareChecks(previous, { problem, checks, aliases }) {
   const missing = [...earlier.keys()].filter(key => !current.has(key));
   const searches = checks.filter(check => check.label === sources.web_search && !earlier.has(check.key));
   if (missing.length > searches.length || missing.some(key => earlier.get(key).label !== sources.web_search)) {
-    return { problem: "The run did not repeat all previously verified checks." };
+    return { problem: "The run did not repeat all previously verified checks.", missed: true,
+      changes: checks.filter(check => earlier.has(check.key) && earlier.get(check.key).hash !== check.hash).map(check => check.label + " · contents changed") };
   }
   const changes = [];
   for (const check of checks) {
@@ -281,4 +337,22 @@ export function compareChecks(previous, { problem, checks, aliases }) {
   }
   if (missing.length) return { comparison: "Search criteria changed since the last verified check", changes };
   return { comparison: changes.length ? "Changed since the last verified check" : "No change in verified checks", changes };
+}
+
+// The same comparison for a task that was not asked to watch for changes.
+// Reading different pages each day, or one page of a long list, is how such
+// a task works: the report stands, and only the comparison says what it could
+// not cover (soft). A source that failed is still a gap in the report, as is
+// one that was there before and is gone.
+export function compareLeniently(previous, observed) {
+  const { failed, gap, gone, fresh, open } = observed.lenient;
+  const before = new Set(previous?.checks.map(check => observed.aliases?.get(check.key) ?? check.key));
+  if (failed || gone.some(key => before.has(key))) return { problem: failed ?? STEP_PROBLEM };
+  const compared = compareChecks(previous, { checks: observed.checks, aliases: observed.aliases });
+  if (!gap && !compared.missed) return compared;
+  // The next run compares with what this one read. A source it could only
+  // read in part keeps its last complete reading.
+  const kept = previous?.checks.filter(check => open.includes(observed.aliases?.get(check.key) ?? check.key)) ?? [];
+  return { problem: gap ?? compared.problem, soft: true, fresh, changes: compared.changes ?? [],
+    baseline: [...observed.checks, ...kept].slice(0, MAX_CHECKS) };
 }

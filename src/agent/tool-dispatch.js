@@ -25,11 +25,13 @@ import { toolStarted } from "../watchdog-state.js";
 import { captureUndo, observeCall } from "./reply-record.js";
 import { scopedApproval } from "../approval-scopes.js";
 import { authoredSkillName, settleSkillRequest } from "../learning/skill-request.js";
-import { refusalKeys, MAX_DENIALS } from "../task-evidence.js";
+import { isKnowledgeWrite, refusalKeys, MAX_DENIALS } from "../task-evidence.js";
 import { workspaceDirectory } from "../workspace.js";
 import { featurePreflight, featureToolLocation, assessFeatureTool, prepareFeatureCall, bindFeatureCall, checkFeatureCall, notifyFeatureEvidence, featureResultImage,
   FEATURE_UNRECORDED_TOOLS, ownToolArgs } from "../features/index.js";
 import { imageMessageForFile } from "../agent-tools.js";
+import { onlyLooked } from "../read-only-commands.js";
+import { isFailedLook, noteFailedLook } from "../failed-looks.js";
 
 export const DELEGATE_TOOL_NAME = "delegate_task";
 // Subagents started by one reply that run at the same time.
@@ -328,7 +330,7 @@ export function installToolDispatch(ctx) {
     const evidence = ctx.activeTaskEvidence;
     const denials = evidence?.denials;
     const definition = toolset.definitions.find((candidate) => candidate.function?.name === tool.name);
-    let keys, editTarget, selection, equivalent, editArgs;
+    let keys, editTarget, selection, equivalent;
     function denialKeys() {
       if (keys) return keys;
       const args = ownToolArgs(tool.name, tool.args);
@@ -336,18 +338,19 @@ export function installToolDispatch(ctx) {
       let targets;
       try { targets = definition?.approvalTargets?.(args); } catch { /* Normal validation handles malformed input. */ }
       ({ keys, editTarget, selection, equivalent } = refusalKeys(name, args, targets));
-      if (editTarget) editArgs = args;
       return keys;
     }
-    // A retry is always a fresh, one-time decision, even if another
-    // file was just granted access to the entire workspace. The durable
-    // denial still protects later proposals, other frames and restarts.
+    // The user's latest message reopens what they refused before it
+    // (src/agent/refusal-review.js). A retry is always a fresh decision
+    // about this one call, even if another file was just granted access to
+    // the entire workspace. A second refusal holds until their next message.
     const review = current.reconsider;
-    // “Ask again” is about the previous proposal, including its exact
-    // change. A different edit must be requested in its own right.
-    const retry = review?.keys.size && (review.revision
-      ? denialKeys().some(key => review.keys.has(key)) && editArgs && review.revision(editArgs, denials.has(selection))
-      : denialKeys().every(key => review.keys.has(key)) && review.matches(tool));
+    const knowledge = isKnowledgeWrite(tool.name);
+    const reopened = knowledge ? review?.knowledge?.keys : review?.keys;
+    const refusalMarks = () => [...denialKeys(), selection, equivalent].filter(Boolean);
+    const retry = Boolean(reopened?.size) && (knowledge
+      ? denialKeys().every(key => reopened.has(key)) && review.knowledge.matches(tool)
+      : refusalMarks().some(key => reopened.has(key)));
     let confirmedRetry = false;
     const refusedBy = (set, exception) => {
       if (!set?.size) return false;
@@ -359,7 +362,7 @@ export function installToolDispatch(ctx) {
     // proposal was waiting for the prompt or its final dispatch.
     const deniedBefore = () => !confirmedRetry && root?.policy?.admitProposal?.(root, tool) ||
       refusedBy(ctx.ui.previousDenials) ||
-      refusedBy(denials, retry && (confirmedRetry || current.reconsider === review) ? review.keys : null);
+      refusedBy(denials, retry && (confirmedRetry || current.reconsider === review) ? reopened : null);
     // remembered: the answer also saves a rule, so it approves this call too.
     const recordDecision = (answer, remembered) => {
       // A parallel tool can use up the budget during a prompt. Still
@@ -367,14 +370,15 @@ export function installToolDispatch(ctx) {
       if (!denials || proposalChanged()) return;
       if (retry) {
         confirmedRetry = answer === true;
-        // Each distinct edit still requires its own fresh approval. A
-        // second refusal protects that file for the rest of this turn.
-        if (!review.revision) current.reconsider = null;
-        else if (!confirmedRetry) review.keys.delete(editTarget);
+        if (knowledge) review.knowledge = null;
+        else {
+          for (const key of refusalMarks()) reopened.delete(key);
+          if (confirmedRetry) evidence.withdrawRefusal(refusalMarks());
+        }
       }
       if (answer === false) {
         const refused = denialKeys();
-        evidence.recordRefusal([...refused, ...[selection, equivalent].filter(Boolean)], editTarget, tool.name);
+        evidence.recordRefusal([...refused, ...[selection, equivalent].filter(Boolean)], tool.name);
       }
       if (answer === false || answer === true || remembered) root?.policy?.onApprovalDecision?.(root, tool, answer !== false);
     };
@@ -707,7 +711,7 @@ export function installToolDispatch(ctx) {
           const reason = state === "outcome_unknown" ? "has an unknown outcome"
             : state === "not_executed" ? "did not run"
             : state === "failed" ? "failed" : "did not meet its condition";
-          sequenceFailure = { reason: `(${tool.name}) ${reason}`, readOnly: readOnly(turn, tool) };
+          sequenceFailure = { reason: `(${tool.name}) ${reason}`, readOnly: onlyRead(turn, tool) };
         }
       }
       unsaved = true;
@@ -809,6 +813,7 @@ export function installToolDispatch(ctx) {
       if (undo) await undo;
       if (!isCurrent(current)) return;
       const durationMs = Date.now() - (toolStarts.get(tool) ?? Date.now());
+      if (await failedWhileLooking(tool, raw, signal)) noteFailedLook(tool);
       const { result, preview, observed } = await boundedOutcome(raw, tool, signal);
       if (!isCurrent(current)) return;
       turn.runningTools.delete(tool);
@@ -823,7 +828,7 @@ export function installToolDispatch(ctx) {
 
   // Display-only receipts must never interrupt the dispatch sequence.
   function recordActivity(turn, tool, result, failed) {
-    try { observeCall(ctx, turn, tool, result, failed, readOnly(turn, tool)); }
+    try { observeCall(ctx, turn, tool, result, failed, onlyRead(turn, tool)); }
     catch { if (turn.current?.turn?.replyRecord) turn.current.turn.replyRecord.more = true; }
   }
 
@@ -911,6 +916,16 @@ export function installToolDispatch(ctx) {
     catch { turn.sink.activity(`The image from ${tool.name} could not be read; only its text result was sent to the model.`); }
   }
 
+  // A search that found nothing or a file that is not there ends with a
+  // failing exit code, but the command could not have changed anything: it
+  // leaves no unfinished change behind. A command Gizmo does not know to be
+  // a look (npm test, a script) that failed still does.
+  async function failedWhileLooking(tool, result, signal) {
+    if (tool.name !== "run_shell" || result?.error || typeof result?.exit_code !== "number" || toolResultState(result, tool) !== "failed") return false;
+    try { return await onlyLooked(tool.args?.command, { signal }); } catch { return false; }
+  }
+  const onlyRead = (turn, tool) => isFailedLook(tool) || readOnly(turn, tool);
+
   // Host receipts and target-bound observations remain distinct from a
   // verified postcondition; graphical inspection alone proves no expected value.
   function trackVerification(turn, tool, result) {
@@ -918,7 +933,14 @@ export function installToolDispatch(ctx) {
     // target postcondition. Exclusive skill installation checks itself, and
     // a delegation's effects are its subagent's own recorded calls.
     if (recordsEvidence(tool) && !result.blocked_by_unknown && !result.blocked_by_running && !result.blocked_by_verification && !featureRefusals.has(tool)) {
+      if (isFailedLook(tool)) {
+        turn.taskEvidence.discard(actionIds.get(tool));
+        turn.ownActions?.delete(actionIds.get(tool));
+        actionIds.delete(tool);
+        return;
+      }
       const reading = readOnly(turn, tool);
+      if (!reading) turn.current.acted = true;
       if (!reading && !result.not_executed && !failedToolState(toolResultState(result, tool))) ctx.dependencies?.doneSteps?.note(tool);
       turn.taskEvidence.record(tool.name, tool.args, result, reading ? "read-only" : "mutating", actionIds.get(tool), tool.id,
         reading ? inspectionKey(turn, tool) : null);

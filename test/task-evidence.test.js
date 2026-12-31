@@ -26,13 +26,13 @@ const fileTarget = value => typeof value === 'string' && value.length ? canonica
 const revisionA = 'a'.repeat(64), revisionB = 'b'.repeat(64);
 test('the latest refusal can protect a learning retry across a restart without saving any arguments', () => {
   const first = createTaskEvidence('refusals');
-  first.recordRefusal([revisionA], null, 'save_skill');
+  first.recordRefusal([revisionA], 'save_skill');
   const saved = first.snapshot();
   assert.equal(saved.learningRefusal, true);
   assert.ok(!JSON.stringify(saved).includes('save_skill'));
   const loaded = createTaskEvidence('refusals', validTaskEvidence(saved));
   assert.equal(loaded.learningRefusal, true);
-  loaded.recordRefusal([revisionB], revisionB, 'edit_file');
+  loaded.recordRefusal([revisionB], 'edit_file');
   assert.equal(loaded.learningRefusal, false);
   assert.deepEqual([...loaded.refusedProposal()], [revisionB]);
   assert.equal(loaded.snapshot().learningRefusal, undefined);

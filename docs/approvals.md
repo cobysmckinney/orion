@@ -31,7 +31,7 @@ An approval leads with what will happen, in plain words that Gizmo's code writes
 
 These are written for shell deletes and moves, file changes, saved documents, browser forms that are filled in or sent, public Gizmo issues and Microsoft 365 requests. Other tools keep their usual description. The exact request stays visible for mandatory reviews, risky commands and Administrator actions. For routine actions, open Details. The desktop card, the terminal and the plain line-by-line terminal show the same lines.
 
-On the desktop card, **Don't allow** has the focus for risky, Administrator and mandatory reviews. The approval buttons wait a moment before accepting a click. If you decline, Gizmo won’t ask again for that operation in the same task without new instructions. Simply resuming the task keeps that decision. If you decline a title change and then ask Gizmo to fix the date in the same file, it can ask about the date. The title change stays blocked.
+On the desktop card, **Don't allow** has the focus for risky, Administrator and mandatory reviews. The approval buttons wait a moment before accepting a click. If you decline, Gizmo won’t try that operation again until you send another message. Simply resuming the task keeps that decision.
 
 ## Choose who can use a permission
 
@@ -50,7 +50,7 @@ Open **Settings → Permissions** and filter **Task and bot permissions** by bot
 
 In the terminal, press **y** to allow once or **n** to decline. When offered, **t** means this task, **b** this bot and **a** all bots. In the full-screen terminal you can also select a choice with the arrow keys and Enter. **No** is selected initially, and Esc declines. The line-by-line terminal treats an empty line or any unrecognized answer as a refusal. File edits show a diff. Risky requests list the findings.
 
-Declining an action stops repeated prompts for it in the same task. If you change your mind, tell Gizmo “Ask again” or “Try again, please.” This reopens only the most recent decision for a fresh one-time confirmation. For a file edit or skill save, Gizmo asks about the original change. Asking to retry a different step, such as reading a file, leaves that refusal in place. You can still decline. Earlier refusals still apply. A plain “continue” or a change to the checklist leaves the refusal in place.
+Declining an action stops it, and any reworded version of it, for the rest of that reply. Your next message, in any words and any language, lets Gizmo ask about it again. It always asks: a declined action never runs because of an allow rule, and you can decline again. A plain “continue” leaves the refusal in place. A memory, skill or notebook change you declined stays declined until you ask for that kind of save. Block rules are not affected.
 
 You can also request different edits to the same file. Say what to keep and what to change, for example “Keep the title and change the date.” Put quotation marks around file names with spaces or punctuation and include the folder when names repeat. Each revised edit needs its own one-time confirmation, even if you later allowed changes across the folder. Check the file and proposed changes before confirming.
 

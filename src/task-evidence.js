@@ -39,9 +39,9 @@ export function denialKey(name, args = {}) {
   }
   return operationHash(name, args);
 }
-// A denial holds this whole file against reworded retries until the user
-// revises the task. Even then the exact refused edit stays refused. Ignore
-// descriptions, preconditions and spelling variations of the same path.
+// A denial holds this whole file against reworded retries until the user's
+// next message (src/agent/refusal-review.js). Ignore descriptions,
+// preconditions and spelling variations of the same path.
 export function refusalKeys(name, args, targets) {
   // Labels, categories and provenance can change without changing the
   // preference. Hold the content too, but only an exact proposal is
@@ -515,14 +515,11 @@ export function validTaskEvidence(value) {
         nextChild < subrecords.length) return null;
   }
   if (value.denials !== undefined && (!Array.isArray(value.denials) || value.denials.length > MAX_DENIALS || !value.denials.every(revision))) return null;
-  for (const subset of [value.heldEditTargets, value.lastRefusal]) {
-    if (subset !== undefined && (!Array.isArray(subset) || subset.length > MAX_DENIALS ||
-        !subset.every(key => value.denials?.includes(key)))) return null;
-  }
+  const last = value.lastRefusal;
+  if (last !== undefined && (!Array.isArray(last) || last.length > MAX_DENIALS || !last.every(key => value.denials?.includes(key)))) return null;
   return { version: 1, taskId: value.taskId, actions, observations,
     ...(pendingActions.length && { pendingActions }),
     ...(value.denials?.length && { denials: [...value.denials] }),
-    ...(value.heldEditTargets?.length && { heldEditTargets: [...value.heldEditTargets] }),
     ...(value.lastRefusal && { lastRefusal: [...value.lastRefusal] }),
     ...(value.lastRefusal?.length && value.learningRefusal === true && { learningRefusal: true }),
     ...(value.denials?.length && value.knowledgeHeld === true && { knowledgeHeld: true }),
@@ -577,7 +574,6 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   const excludedActionIds = own?.excludedActionIds ?? [];
   const isRoot = family === null;
   const denials = new Set(own?.denials);
-  const heldEditTargets = new Set(own?.heldEditTargets);
   // One prompt can cover multiple targets. "Ask me again" refers to that
   // decision, never to all the other refusals in a long-running task.
   let lastRefusal = own?.lastRefusal ?? (denials.size === 1 ? [...denials] : []);
@@ -733,20 +729,38 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
       if (pendingActions[i].excluded && pendingActions[i].inspectedAt) pendingActions.splice(i, 1);
     }
   }
+  // A current value can attest only the latest eligible write to a target.
+  // It cannot prove that earlier writes ever took effect.
+  // A refusal never reached the file. An uncertain write still might have.
+  // Only observations linked to a retained verification are persisted.
+  function attest(target, observedRevision, observedAt) {
+    const action = recordedActions(ledger).findLast(item => item.target === target &&
+      item.state !== 'not_executed' && !wroteNothing(item));
+    if (action?.state !== 'submitted' || action.settledBy || action.expectedRevision !== observedRevision) return;
+    const observation = { target, revision: observedRevision, observedAt };
+    action.state = 'verified';
+    action.verification = { observation, predicate: 'revision_equal' };
+    observations.push(observation);
+    if (pendingActions.includes(action)) compact(pendingActions);
+    else trimObservations();
+  }
   const ledger = {
     taskId,
     denials,
-    heldEditTargets,
     get learningRefusal() { return learningRefusal; },
     get knowledgeHeld() { return knowledgeHeld; },
-    recordRefusal(keys, editTarget, name) {
+    recordRefusal(keys, name) {
       for (const key of keys) if (denials.size < MAX_DENIALS) denials.add(key);
       lastRefusal = [...new Set(keys)].filter(key => denials.has(key));
       learningRefusal = lastRefusal.length > 0 && isKnowledgeWrite(name);
       knowledgeHeld ||= learningRefusal;
-      if (editTarget && denials.has(editTarget)) heldEditTargets.add(editTarget);
     },
     refusedProposal() { return new Set(lastRefusal); },
+    // The user was asked again and said yes: the usual rules apply from here.
+    withdrawRefusal(keys) {
+      for (const key of keys) denials.delete(key);
+      lastRefusal = lastRefusal.filter(key => denials.has(key));
+    },
     objective: taskObjective,
     actions,
     pendingActions,
@@ -760,7 +774,6 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
         ...(denials.size && { lastRefusal: [...lastRefusal] }),
         ...(learningRefusal && { learningRefusal }),
         ...(knowledgeHeld && !learningRefusal && { knowledgeHeld }),
-        ...(heldEditTargets.size && { heldEditTargets: [...heldEditTargets] }),
         ...(taskObjective !== undefined ? { objective: taskObjective } : {}), excludedActionIds: [...excludedActionIds],
         ...(droppedUnresolved ? { droppedUnresolved } : {}),
         ...(isRoot && family.nextChild ? { nextChild: family.nextChild, subrecords: family.children.map(child => child.snapshot()) } : {}) };
@@ -841,25 +854,31 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
         if (FILE_OBSERVATIONS.has(name) && observed) {
           const target = fileTarget(args.filename ?? args.path ?? args.file_path);
           const observedRevision = revision(result.revision);
-          const observation = { target, revision: observedRevision, observedAt };
-          // Only observations linked to a retained verification are persisted.
-          if (target && observedRevision) {
-            // A current value can attest only the latest eligible write to a target.
-            // It cannot prove that earlier writes ever took effect.
-            // A refusal never reached the file. An uncertain write still might have.
-            const action = recordedActions(ledger).findLast(item => item.target === target &&
-              item.state !== 'not_executed' && !wroteNothing(item));
-            if (action?.state === 'submitted' && !action.settledBy && action.expectedRevision === observedRevision) {
-              action.state = 'verified';
-              action.verification = { observation, predicate: 'revision_equal' };
-              observations.push(observation);
-              if (pendingActions.includes(action)) compact(pendingActions);
-              else trimObservations();
-            }
-          }
+          if (target && observedRevision) attest(target, observedRevision, observedAt);
         }
         return null;
       }
+    },
+    // Gizmo's own look at a file it wrote (src/agent/written-files.js). Unlike
+    // a read by the model it releases no unknown effect for a retry.
+    attestRevision(target, observedRevision) {
+      const observedAt = stamp();
+      if (revision(observedRevision)) for (const record of familyRecords()) record.attestOwn(target, observedRevision, observedAt);
+    },
+    attestOwn: attest,
+    // A failed attempt whose work was then done another way.
+    settle(actionId) {
+      if (!ledger.ownsAction(actionId) && !pendingActions.some(action => action.id === actionId)) {
+        return isRoot && family.children.some(child => child.settle(actionId));
+      }
+      const waiting = pendingActions.findIndex(action => action.id === actionId);
+      if (waiting >= 0) pendingActions.splice(waiting, 1);
+      else {
+        const action = actions.find(item => item.id === actionId);
+        if (!RETRIED_STATES.has(action.state)) return false;
+        action.settledBy = 'self';
+      }
+      return true;
     },
     // callId: the model's id of the call, when it has one (callNotes).
     record(name, args = {}, result = {}, effect = 'read-only', actionId = null, callId = null, inspectionKey = null) {

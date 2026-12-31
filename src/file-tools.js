@@ -15,6 +15,7 @@ import { deleteApprovalChanged, destructiveTarget, moveSourceRevision } from "./
 import { retryBusyFile, retryBusyFileSync } from "./file-destination.js";
 import { finishLinkedMove, moveFileByCopy } from "./file-move.js";
 import { beforeFileChange, rememberFileChange } from "./file-undo.js";
+import { moveToTrash, trashAvailable, TRASH_NAME } from "./trash.js";
 import { join, basename, dirname, relative } from "node:path";
 import {
   MAX_SEARCH_RESULTS, MAX_GLOB_RESULTS, DEFAULT_SEARCH_TIMEOUT_MS,
@@ -538,6 +539,9 @@ export function fileInfoTool(args = {}) {
   return info;
 }
 
+// Puts the item in the Recycle Bin or Trash where the desktop app offers it
+// (src/trash.js), and otherwise deletes it for good, as the result says.
+// Returns a promise only in the first case.
 export function deletePathTool(args = {}, { signal } = {}) {
   let target;
   try { target = destructiveTarget(args.path || "."); }
@@ -560,29 +564,51 @@ export function deletePathTool(args = {}, { signal } = {}) {
     return { path: target, error: "The file or folder changed or could not be checked during approval. Review it again. Nothing was deleted.", not_executed: true };
   }
 
-  if (stats.isDirectory() && !recursive) {
+  let empty = false;
+  if (stats.isDirectory()) {
     let entries = [];
     try {
       entries = readdirSync(target);
+      empty = !entries.length;
     } catch {}
-    if (entries.length > 0) {
+    if (entries.length > 0 && !recursive) {
       return {
         path: target,
         error: `Directory is not empty (${entries.length} entries). Pass recursive: true to delete it and its contents.`,
       };
     }
   }
+  // A link holds nothing to get back, and a trash may follow it.
+  if (trashAvailable() && !stats.isSymbolicLink()) return trashPath(target, stats, { recursive, empty });
+  return deletePermanently(target, stats, recursive);
+}
 
+const deleted = (target, stats) => ({
+  path: target,
+  action: stats.isDirectory() ? "directory_deleted" : "file_deleted",
+  deleted_type: stats.isDirectory() ? "dir" : "file",
+  size_bytes: stats.isDirectory() ? null : stats.size,
+});
+
+async function trashPath(target, stats, { recursive, empty }) {
+  try {
+    await moveToTrash(target);
+    return { ...deleted(target, stats), moved_to: TRASH_NAME };
+  } catch (error) {
+    // One file goes as it always did. A whole folder is too much to lose for
+    // good when the user expects to find it again.
+    if (!stats.isDirectory() || empty) return deletePermanently(target, stats, recursive);
+    return { path: target, error: `The folder could not be moved to the ${TRASH_NAME} (${error.message}). ` +
+      "Look at the folder before anything else. Deleting it for good needs a shell command the user approves.", ...failureField(error) };
+  }
+}
+
+function deletePermanently(target, stats, recursive) {
   try {
     // A link (also a junction) is removed itself, never what it points to.
     if (stats.isDirectory() && !recursive) rmdirSync(target);
     else removeTreeSync(target);
-    return {
-      path: target,
-      action: stats.isDirectory() ? "directory_deleted" : "file_deleted",
-      deleted_type: stats.isDirectory() ? "dir" : "file",
-      size_bytes: stats.isDirectory() ? null : stats.size,
-    };
+    return { ...deleted(target, stats), permanent: true };
   } catch (err) {
     return { path: target, error: err.message };
   }

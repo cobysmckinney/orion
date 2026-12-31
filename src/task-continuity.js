@@ -7,12 +7,12 @@ import { closingDigest, notificationMode, recurringTask, taskNotice } from "./ta
 import { isBotJob } from "./bot-tasks.js";
 import { eligibleStart } from "./schedule-spec.js";
 import { progressNote } from "./task-notes.js";
-import { compareChecks, describeCheck, fingerprint, MAX_CHECKS, STEP_PROBLEM } from "./task-observations.js";
+import { compareChecks, compareLeniently, describeCheck, fingerprint, MAX_CHECKS, STEP_PROBLEM } from "./task-observations.js";
 import { needsReview } from "./run-outcome.js";
 import { causesKey, causesText } from "./run-causes.js";
 import { isSuccess, partialOutcome } from "./outcomes.js";
 import { redactText } from "./learning/redact.js";
-import { MAIL_ONLY, requiredBriefSources } from "./daily-brief.js";
+import { isDailyBrief, MAIL_ONLY, requiredBriefSources } from "./daily-brief.js";
 
 const SUCCESS_LIMIT = 8;
 const LIMITS = { processed: 16, observations: 6, outstanding: 6, markers: 4 };
@@ -196,19 +196,24 @@ function requiresAction(text) {
   return /\b(?:(?:needs?|requires?|awaiting) (?:your )?(?:attention|review|approval|action)|(?:action|review|attention|approval) (?:is )?(?:needed|required)|please (?:check|review|confirm|sign in))\b/i.test(requests);
 }
 
-function evaluate(record, observed, previous) {
+// A task that alerts on changes, and a brief that promises its sources, must
+// be able to stand behind every comparison. Other tasks report what they find.
+const watchesChanges = job => notificationMode(job) === "changes" || isDailyBrief(job);
+
+function evaluate(record, observed, previous, strict = true) {
   const { attempted, verified } = record.actionCounts ?? {};
   const gap = attempted > verified ? "An action still needs verification." : null;
   const result = needsReview(record) ? { problem: "The run needs review." }
-    : compareChecks(previous?.verified, observed);
+    : strict || !observed.lenient ? compareChecks(previous?.verified, observed) : compareLeniently(previous?.verified, observed);
   // A failed check explains why coverage is incomplete even if some
   // attempted operations were never dispatched or read back.
   // The steps that failed can say why (src/step-causes.js).
-  const named = result.problem === STEP_PROBLEM && causesKey(record.causes) && causesText(record.causes);
+  const { soft } = result;
+  const named = result.problem === STEP_PROBLEM && !soft && causesKey(record.causes) && causesText(record.causes);
   const problem = named || result.problem || gap;
   const comparison = problem || result.comparison || "No comparable source check";
   const checked = Boolean(!problem && result.comparison);
-  const changes = checked ? result.changes : [];
+  const changes = checked || soft ? result.changes : [];
   const agreed = checked && previous?.verified && !changes.length;
   // Preserve the session. Do not repeat an unsupported all-clear in a
   // report, the next task's context or either path to notifications.
@@ -216,10 +221,13 @@ function evaluate(record, observed, previous) {
   const reply = contradicted ? qualifyComparison(record.reply, comparison) : record.reply;
   // A submission can have finished without a read-back receipt. Keep the
   // engine's outcome and report while withholding its checkpoint.
-  const partial = !needsReview(record) && Boolean(result.problem || (contradicted && !checked));
+  const partial = !needsReview(record) && Boolean((result.problem && !soft) || (contradicted && !checked && !(soft && result.fresh)));
   const outcome = partial ? partialOutcome(record.outcome) : record.outcome;
   return { record: { ...record, outcome, reply: partial && !contradicted ? [comparison, reply].filter(Boolean).join("\n\n") : reply },
-    checked, comparison, changes, attention: Boolean(gap || partial || needsReview(record)) };
+    checked, comparison, changes, attention: Boolean(gap || partial || needsReview(record)),
+    // What a run that finished with only a gap in its comparison leaves for
+    // the next one to compare with.
+    ...(soft && result.fresh && !gap && !partial && { baseline: result.baseline }) };
 }
 
 // The schedule ends as its last automatic run starts, or when none can start
@@ -267,17 +275,18 @@ function advance(job, record, observed, notes, accountKey) {
   // A sign-in outage may hide the mailbox temporarily. Keep its verified
   // baseline for recovery, but only a matching account can reuse it.
   const previous = currentHistory(job, accountKey ?? undefined);
-  const result = evaluate(record, observed, previous);
-  const { checked, comparison, changes, attention } = result;
+  const result = evaluate(record, observed, previous, watchesChanges(job));
+  const { checked, comparison, changes, attention, baseline } = result;
+  const advances = checked || Boolean(baseline);
   const at = record.finished;
   const last = { at, outcome: result.record.outcome, summary: line(result.record.reply, 240), comparison, changes };
   const successes = [...(previous?.successes ?? [])];
   if (!attention) successes.push(last);
   const proposed = progress(previous, notes);
-  const details = checked ? proposed : notesOf(previous);
+  const details = advances ? proposed : notesOf(previous);
   // An incomplete check may discover work, but cannot clear existing
   // commitments or mark anything processed.
-  if (!checked) details.outstanding = [...new Set([...details.outstanding, ...proposed.outstanding])].slice(0, LIMITS.outstanding);
+  if (!advances) details.outstanding = [...new Set([...details.outstanding, ...proposed.outstanding])].slice(0, LIMITS.outstanding);
   const mode = notificationMode(job);
   const requested = requiresAction(result.record.reply);
   const decision = taskNotice(mode, previous?.digest, {
@@ -294,7 +303,7 @@ function advance(job, record, observed, notes, accountKey) {
   const continuity = {
     revision: randomUUID(), scope: scope(job), last, successes: successes.slice(-SUCCESS_LIMIT), ...details,
     accountKey: accountKey ?? previous?.accountKey,
-    verified: checked ? { at, checks: observed.checks } : previous?.verified,
+    verified: checked ? { at, checks: observed.checks } : baseline?.length ? { at, checks: baseline } : previous?.verified,
     digest: decision.digest, ...digest,
   };
   return { record: result.record, decision, continuity };

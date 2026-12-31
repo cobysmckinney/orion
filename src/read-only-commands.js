@@ -927,7 +927,9 @@ function bashArgumentProblem(program, words) {
 // starts with a known read-only program, no redirection to files, no
 // writing modes of programs that have one, and no expansion that can run
 // code or carry text past these checks.
-export function bashReadOnlyProblem(command, suffix = "The command must be read-only.") {
+// looks: more programs to accept, by name, with what is wrong with their
+// arguments (LOCAL_LOOKS). Never pass it for a command that is yet to run.
+export function bashReadOnlyProblem(command, suffix = "The command must be read-only.", looks = {}) {
   const text = String(command ?? "");
   if (/`|\$\(|<\(|>\(/.test(text)) return `Refused: command substitution is not allowed here. ${suffix}`;
   // Any descriptor's output to a file (1>file, 2>>file); /dev/null and
@@ -948,6 +950,11 @@ export function bashReadOnlyProblem(command, suffix = "The command must be read-
     if (!words.length) continue;
     if (words[0].includes("/") && !BASH_SYSTEM_PROGRAM.test(words[0])) { blocked.push(`${words[0]} (a program outside the system folders)`); continue; }
     const program = words[0].replace(/^.*\//, "");
+    if (Object.hasOwn(looks, program)) {
+      const problem = looks[program](words.slice(1));
+      if (problem) blocked.push(problem);
+      continue;
+    }
     if (!BASH_READ_ONLY.has(program)) { blocked.push(program); continue; }
     const problem = bashArgumentProblem(program, words);
     if (problem) blocked.push(problem);
@@ -959,4 +966,35 @@ export function bashReadOnlyProblem(command, suffix = "The command must be read-
   }
   const unique = [...new Set(blocked)];
   return unique.length ? `Refused: ${unique.slice(0, 8).join(", ")} ${unique.length === 1 ? "is" : "are"} not known to be read-only. ${suffix}` : null;
+}
+
+// ---------------------------------------------------------------------------
+// Whether a local command that already ran only looked
+
+// Programs people search and compare files with on their own computer. This
+// list never lets a command run: it only tells a search that found nothing
+// from a change that failed (src/agent/tool-dispatch.js). The checks above,
+// which do decide what may run on a read-only host, do not know it.
+const GIT_LOOKS = new Set(["status", "log", "show", "diff", "grep", "ls-files", "ls-tree", "rev-parse", "blame", "describe", "cat-file", "merge-base", "rev-list", "show-ref", "check-ignore"]);
+const anything = () => null;
+function gitProblem(args) {
+  let index = 0;
+  while (args[index] === "-C" || args[index] === "--no-pager") index += args[index] === "-C" ? 2 : 1;
+  if (!GIT_LOOKS.has(args[index])) return `git ${args[index] ?? ""}`.trim();
+  return args.some((word) => longOption(word, ["output", "ext-diff", "open-files-in-pager"]) || /^-O/.test(word)) ? "git writing a file or running a program" : null;
+}
+const LOCAL_LOOKS = {
+  cd: anything, fgrep: anything, diff: anything, cmp: anything, findstr: anything, git: gitProblem,
+  // --pre runs a program on every file.
+  rg: (args) => (args.some((word) => longOption(word, ["pre", "hostname-bin"])) ? "rg running a program" : null),
+};
+// One plain program with plain arguments reads the same in PowerShell.
+const PLAIN_COMMAND = /^[^;|&<>`$(){}\r\n]+$/;
+
+export async function onlyLooked(command, { platform = process.platform, signal } = {}) {
+  if (typeof command !== "string" || !command.trim()) return false;
+  if (platform !== "win32") return !bashReadOnlyProblem(command, "", LOCAL_LOOKS);
+  const program = /^\s*(rg|git|findstr)(?:\.exe)?\s/i.exec(command)?.[1].toLowerCase();
+  if (program && PLAIN_COMMAND.test(command)) return !LOCAL_LOOKS[program](command.trim().split(/\s+/).slice(1));
+  return !await powerShellReadOnlyProblem(command, { signal });
 }

@@ -243,5 +243,8 @@ export function joinFacts(earlier, facts) {
 export function joinChecks(earlier, observed) {
   if (!earlier || !observed) return observed;
   const checks = new Map([...(earlier.checks ?? []), ...observed.checks].map(check => [check.key, check]));
-  return { ...observed, problem: observed.problem ?? earlier.problem, checks: [...checks.values()] };
+  const joined = { ...observed, problem: observed.problem ?? earlier.problem, checks: [...checks.values()] };
+  // What was missing before the wait keeps the strict comparison.
+  if (earlier.problem) delete joined.lenient;
+  return joined;
 }

@@ -195,7 +195,7 @@ export const ALL_TOOL_DEFINITIONS = withFeatureParameters([
       path: param.string("Path to inspect."),
     }, ["path"]),
   toolDefinition("delete_path",
-    "Delete a file or, when recursive is true, a directory tree. This cannot be undone. " +
+    "Delete a file or, when recursive is true, a directory tree. Restorable only if the result has moved_to. " +
       "When only some files are obsolete, delete those, not the directory.",
     {
       path: param.string("File or directory to delete."),

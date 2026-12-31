@@ -111,7 +111,8 @@ test("after batch_begin the other batch tools need only revision, and batch_expo
   const handlers = features.bindFeatureHandlers(states, "restored", { taskId: () => saved.taskId });
   const resumed = handlers.batch_report({ revision: saved.inputRevision }, { signal: new AbortController().signal });
   assert.equal(resumed.action, "batch_reported");
-  assert.deepEqual(resumed.counts, report.counts);
+  // Gizmo looked at the written file itself when the turn ended.
+  assert.deepEqual(resumed.counts, { ...report.counts, verified: 1 });
   serialized.binding.parameters.extra = "twenty-one";
   assert.throws(() => validateBatch(serialized), /schema/);
   assert.throws(() => validateBatch({ ...saved, binding: { ...saved.binding, extra: 1 } }), /schema/);

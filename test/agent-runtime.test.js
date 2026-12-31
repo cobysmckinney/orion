@@ -334,7 +334,7 @@ for (const mode of ['native', 'bridge']) test(`${mode} links only exact CSV outp
   await retry.submit(`/resume ${saved.id}`);
   await retry.submit(`/continue ${state.taskEvidence.taskId} retry`);
   assert.equal(retry.sessionSnapshot().taskEvidence.actions.length, state.taskEvidence.actions.length + 1);
-  assert.equal(retry.sessionSnapshot().taskBatch.rows[1].effect.state, 'applied');
+  assert.equal(retry.sessionSnapshot().taskBatch.rows[1].effect.state, 'verified');
   assert.equal(readFileSync(b, 'utf8'), 'retry');
   writeFileSync(source, `id,destination\na,${a}\nb,${a}\n`);
   let editedCalls = 0;
@@ -1131,10 +1131,11 @@ test("reading another file does not clear a pending file mutation", async () => 
     round++;
     if (round === 1) return tool("edit_file", { path: pathA, old_str: "", new_str: "new" });
     if (round === 2) return tool("read_file", { filename: pathB });
+    writeFileSync(pathA, "changed since");
     return final("Done");
   }, [], ui);
   await agent.submit("write A and inspect B");
-  assert.equal(readFileSync(pathA, "utf8"), "new");
+  assert.equal(readFileSync(pathA, "utf8"), "changed since");
   assert.deepEqual(ui.events.filter(e => e[0] === "endRun"), [["endRun", "Partial"]], JSON.stringify(ui.events));
 });
 
@@ -1169,6 +1170,7 @@ test('two file writes with only one read-back remain partial', async () => {
     if (round === 1) return tool('edit_file', { path: pathA, old_str: '', new_str: 'A' });
     if (round === 2) return tool('edit_file', { path: pathB, old_str: '', new_str: 'B' });
     if (round === 3) return tool('read_file', { filename: pathA });
+    writeFileSync(pathB, 'changed since');
     return final();
   }, [], ui);
   await agent.submit('write two files, inspect one');
@@ -1196,8 +1198,10 @@ for (const [scenario, writes, reads, outstanding] of [
     if (steps.length) return steps.shift();
     if (String(messages.at(-1).content).includes("one bounded follow-up")) {
       offers++;
-      if (outstanding) return read(outstanding);
+      if (outstanding) { writeFileSync(path(outstanding), outstanding); return read(outstanding); }
     }
+    // Another program changes the file before Gizmo looks, then puts it back.
+    if (outstanding && !offers) writeFileSync(path(outstanding), "in between");
     return final();
   }, [], ui);
   await agent.submit("Edit and check the files");
@@ -1662,14 +1666,14 @@ for (const mode of ['native', 'bridge']) {
     const api = async () => {
       requests++;
       if (requests === 1) return issue(write('first'));
-      if (requests === 2) return final('done');
+      if (requests === 2) { writeFileSync(target, 'changed since'); return final('done'); }
       if (requests === 3) return issue(write('second'), ['fixture_read', {}]);
       return final('still unverified');
     };
     const ui = mockUi(); ui.endRun = outcome => ui.events.push(['endRun', outcome]);
     const { agent } = await agentWith(api, [read], ui);
     await agent.submit('Write once and inspect');
-    assert.equal(readFileSync(target, 'utf8'), 'first');
+    assert.equal(readFileSync(target, 'utf8'), 'changed since');
     assert.equal(reads, 1);
     assert.equal(requests, 4);
     assert.equal(agent.sessionSnapshot().taskEvidence.actions.length, 1);
@@ -1685,19 +1689,22 @@ test("an applied update ends verification and the new work gets its own read-onl
   const { agent } = await agentWith(async () => {
     switch (++requests) {
       case 1: return write("first");
-      case 2: return final("First file created.");
+      case 2:
+        writeFileSync(path("first"), "changed since");
+        return final("First file created.");
       case 3:
         await agent.submit("/update Create the second file too");
         return write("discarded");
       case 4: return write("second");
-      case 5: return final("Second file created.");
+      case 5:
+        writeFileSync(path("second"), "changed since");
+        return final("Second file created.");
       case 6: return write("unrequested");
       default: return final("Still unverified.");
     }
   });
   await agent.submit("Create the first file");
-  assert.equal(readFileSync(path("first"), "utf8"), "first");
-  assert.equal(readFileSync(path("second"), "utf8"), "second");
+  assert.equal(existsSync(path("second")), true);
   assert.equal(existsSync(path("discarded")), false);
   assert.equal(existsSync(path("unrequested")), false);
   assert.equal(agent.sessionSnapshot().taskEvidence.actions.length, 2);
@@ -1718,13 +1725,17 @@ test("a final answer after a change with no way to verify it finishes without a 
   assert.deepEqual(ui.events.filter((event) => event[0] === "endRun"), [["endRun", "Finished"]]);
 });
 
-test("an edit never read back is Partial and the note names the file; a failed change is Blocked", async () => {
+test("an edit that no longer holds is Partial and the note names the file; a failed change is Blocked", async () => {
   const target = join(workspace, `unchecked-${Date.now()}.txt`);
   let turn = 0;
   const ui = mockUi();
   ui.endRun = (outcome) => ui.events.push(["endRun", outcome]);
   // The verification follow-up round reads nothing back here.
-  const { agent } = await agentWith(async () => (++turn === 1 ? callWith("edit_file", { path: target, old_str: "", new_str: "x" }) : final("Done")), [], ui);
+  const { agent } = await agentWith(async () => {
+    if (++turn === 1) return callWith("edit_file", { path: target, old_str: "", new_str: "x" });
+    writeFileSync(target, "changed since");
+    return final("Done");
+  }, [], ui);
   await agent.submit("write the file");
   const notes = ui.events.filter((event) => event[0] === "message" && event[1] === "SYSTEM").map((event) => String(event[2]));
   assert(notes.some((text) => text.includes(`Not checked yet: edit_file on ${basename(target)}.`)), notes.join("\n"));
@@ -2493,6 +2504,7 @@ test("an update_plan call after an edit still gets the read-back follow-up", asy
     if (text.includes("one bounded follow-up")) offered = true;
     if (requests === 1) return callWith("edit_file", { path: target, old_str: "", new_str: "x" }, "e1");
     if (requests === 2) return callWith("update_plan", { items: [{ text: "Write the file", status: "done" }] }, "p1");
+    writeFileSync(target, "changed since");
     return final("Done");
   });
   await agent.submit("write the file and mark the plan");

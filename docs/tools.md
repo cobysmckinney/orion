@@ -44,6 +44,8 @@ Search text, find paths, or inspect metadata. Name matching supports exact names
 
 ### make_directory, move_path, copy_path, delete_path
 
+In the desktop app `delete_path` moves the item to the Recycle Bin (Windows) or Trash (macOS, Linux), and its result says so with `moved_to`. A single file or an empty folder on a drive without one is deleted for good, marked `permanent`; a folder with contents there is left alone. The terminal and scheduled runs have no Recycle Bin, so their deletes are `permanent`. A link is removed itself, never what it points to. Shell commands do not use the Recycle Bin.
+
 `move_path` and `copy_path` never overwrite an existing destination. `copy_path` copies a file or a whole folder; it refuses Gizmo's private files as a source, also inside a folder, and removes a folder copy that fails or is stopped. Gizmo's own files and dangerous deletes or moves of a folder above them are refused. On Windows these tools and `edit_file` refuse a name with ":" after the drive (an NTFS alternate data stream such as `notes.txt:hidden`): it would change a file the name does not appear to mention.
 
 ## Shell

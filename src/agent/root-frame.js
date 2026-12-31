@@ -28,7 +28,7 @@ import { hostLine, isHostRequestStart, unwrapInlineCode } from "../host-requests
 import { createTaskEvidence, denialKey, taskOutcome, isKnowledgeWrite, holdKnowledge, releaseKnowledge, reviewKey, temporaryKey, uneditableKey, isVerifiable, openActions, describeActions } from "../task-evidence.js";
 import { attachmentRecord, imagePartsFor } from "../attachments.js";
 import { userMessageView } from "./history-view.js";
-import { applyFeatureMessage, featureRequiredGroups, restoreFeatureSessionFields } from "../features/index.js";
+import { applyFeatureMessage, featureRequiredGroups, notifyFeatureEvidence, restoreFeatureSessionFields } from "../features/index.js";
 import { isContinuation } from "../built-in-skills.js";
 import { forgetTaskPermissions } from "../approval-scopes.js";
 import { DELEGATE_TOOL_NAME } from "./tool-dispatch.js";
@@ -37,6 +37,7 @@ import { TaskPaused } from "./request.js";
 import { reconsideration } from "./refusal-review.js";
 import { dispatchReviewAction } from "./review-action.js";
 import { dispatchComparison } from "./research-comparison.js";
+import { checkWrittenFiles } from "./written-files.js";
 import { frameState, repetitionState } from "./turn-loop.js";
 import { startBotBoard } from "./bot-board.js";
 import { endsTurnWithDone, withoutDoneCalls } from "./mark-done.js";
@@ -68,6 +69,8 @@ export function openActionsNotice(outcome, open) {
   }
   return `Not checked yet: ${describeActions(open)}. Read the result back before relying on it.`;
 }
+
+const RECORDED_FAILURES = new Set(["failed", "not_executed"]);
 
 // What a saved session may hold (src/sessions.js). The root frame compacts
 // before its history gets there (frame.storage).
@@ -164,7 +167,23 @@ export function installRootFrame(ctx) {
     if (added.length) message.tool_groups = added;
   }
 
-  async function runTurn(text, current, { attachments, attachmentText, accepted, board, independent, direction, quote, authoring }, linkedTaskId = null) {
+  // A message sent after a task ended with a failed step can be about
+  // something else. Remember what was already open then: a reply that tries
+  // no change of its own is not judged by it (leftOpen).
+  function openBefore() {
+    const open = openActions(ctx.activeTaskEvidence);
+    return open.length && open.every(action => RECORDED_FAILURES.has(action.state))
+      ? { outcome: ctx.openTask?.outcome ?? taskOutcome(ctx.activeTaskEvidence), ids: new Set(open.map(action => action.id)) } : null;
+  }
+
+  // The outcome the task keeps while this reply only talked, or null.
+  function leftOpen(turn, open) {
+    const { earlier, acted } = turn.current;
+    return earlier && !acted && open.length && open.every(action => earlier.ids.has(action.id)) ? earlier.outcome : null;
+  }
+
+  async function runTurn(text, current, { attachments, attachmentText, accepted, board, independent, direction, quote, authoring, plain }, linkedTaskId = null) {
+    if (linkedTaskId && plain && !ctx.isHeadless() && !isContinuation(text)) current.earlier = openBefore();
     // Only an explicit host-validated link carries obligations across turns.
     // New tasks retain conversation history, but never inherit prior effects.
     if (linkedTaskId && direction) current.reconsider = reconsideration(ctx.activeTaskEvidence, text);
@@ -379,7 +398,7 @@ export function installRootFrame(ctx) {
       const retry = direction?.retry;
       // Permit only the same proposal to reach the normal, mandatory
       // confirmation. A different skill or revised content stays blocked.
-      if (retry && retry === turn.current.reconsider && retry.matches(tool) &&
+      if (retry && retry === turn.current.reconsider?.knowledge && retry.matches(tool) &&
           retry.keys.has(denialKey(tool.name, tool.args))) return null;
       if (direction?.declined || ctx.knowledgeHolds.includes(denialKey(tool.name, tool.args))) {
         return { error: "The user declined saving this knowledge. Do not retry without new direction.",
@@ -425,6 +444,9 @@ export function installRootFrame(ctx) {
     },
     onFinal(turn, reply, round) {
       if (clarifyLocalAccess(turn, reply, round)) return { continue: true };
+      if (checkWrittenFiles(turn.taskEvidence)) {
+        notifyFeatureEvidence(ctx.featureStates, turn.taskEvidence, { taskId: turn.taskEvidence.taskId, signal: turn.signal });
+      }
       if (needsVerificationFollowUp(turn, round)) {
         turn.verificationFollowUp = true;
         turn.history.push({ role: 'user', content: `${CLIENT_NOTE_PREFIX}\nHost evidence has an unverified submitted action. You have one bounded follow-up within this request's remaining tool rounds. Use read-only operations to check an exact target and expected result where possible; do not submit, repeat, or modify anything. If verification is unavailable, report the gap honestly. This verification phase ends if the user revises the task.` });
@@ -546,7 +568,8 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
   // memory) leave no warning: the task is Finished, not Verified.
   function reportFinalReply(turn, reply) {
     const open = openActions(turn.taskEvidence);
-    if (open.length) {
+    turn.current.leftOpen = leftOpen(turn, open);
+    if (open.length && !turn.current.leftOpen) {
       turn.current.needsVerification = true;
       const outcome = turn.current.evidenceOutcome = taskOutcome(turn.taskEvidence);
       ui.message("SYSTEM", openActionsNotice(outcome, open));

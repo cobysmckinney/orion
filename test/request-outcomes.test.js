@@ -187,7 +187,9 @@ for (const denied of [false, true]) {
     assert.deepEqual(openTask, { taskId: taskEvidence.taskId, outcome: "Blocked" });
     await agent.submit("Explain what happened");
     assert.equal(agent.sessionSnapshot().taskEvidence.taskId, taskEvidence.taskId);
-    assert.equal(events("endRun").at(-1)[0], "Blocked");
+    // The answer itself is finished. The task it was about stays open.
+    assert.equal(events("endRun").at(-1)[0], "Finished");
+    assert.deepEqual(agent.sessionSnapshot().openTask, { taskId: taskEvidence.taskId, outcome: "Blocked" });
   });
 }
 

@@ -55,6 +55,7 @@ import { desktopSettingsSnapshot, desktopSettingsChanges, changesNeedIdleChats, 
 import { withSearchKeyOwner } from '../search-key.js';
 import { validateTaskCorrection, combineFollowUps, validateSideQuestion } from './task-update.js';
 import { useClipboard } from '../clipboard.js';
+import { useTrash } from '../trash.js';
 import { pruneRetiredCuaFolders } from '../image-store.js';
 import { readProviders } from '../providers.js';
 import { routingView } from '../load-balancer.js';
@@ -1514,6 +1515,8 @@ app.whenReady().then(async () => {
   await preferences.ensure().catch(error => recordDiagnostic('store_write_failed', { store: 'desktop-preferences', error }));
   // The clipboard tools use Electron's clipboard, which only this process has.
   useClipboard(clipboard);
+  // So does the Recycle Bin or Trash that delete_path moves things to.
+  useTrash(shell);
   Menu.setApplicationMenu(null);
   app.dock?.setIcon(appIcon);
   // The theme and text size chosen in Settings, General, from the first frame
