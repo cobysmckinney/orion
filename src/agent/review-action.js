@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { consumeProposal } from '../review-proposals.js';
 import { makeDirectoryTool } from '../file-tools.js';
 import { editFileTool } from '../tools.js';
+import { toolResultState } from '../tool-results.js';
 import { fileRevision, fileRevisionOnDisk } from '../file-writes.js';
 
 const messages = {
@@ -16,7 +17,16 @@ const messages = {
   uncertain: 'I could not confirm what happened. Check the destination before doing anything else.',
 };
 
+const stepMessages = {
+  completed: 'Done. The step ran and reported no error.',
+  denied: 'You declined this step. Nothing ran. The task won’t ask for it again until you change its instructions.',
+  blocked: 'The step did not run. Check the task and its permissions before trying again.',
+  failed: 'The step ran and reported an error. Check the result above.',
+  uncertain: 'I could not confirm what happened. Check the result before running this step again.',
+};
+
 export async function startReviewAction(ctx, request) {
+  if (request?.step) return startStep(ctx, request);
   const folder = request?.text === null;
   const name = folder ? 'make_directory' : 'edit_file';
   if (!consumeProposal(request) || ctx.closed || ctx.operation || !ctx.ready || ctx.openTask || ctx.isHeadless() ||
@@ -41,6 +51,34 @@ export async function startReviewAction(ctx, request) {
     },
   });
   return state;
+}
+
+// The very call a scheduled run skipped (src/skipped-steps.js), sent through
+// the ordinary dispatch once the user asked for it.
+async function startStep(ctx, request) {
+  const { name, args } = request.step;
+  if (!ctx.ready || ctx.closed || ctx.operation || ctx.openTask || ctx.isHeadless() || typeof ctx.ui.confirmTool !== 'function' ||
+      !consumeProposal(request)) throw new Error('Open an idle chat with the task’s bot before approving this step.');
+  const tool = { id: randomUUID(), name, args: structuredClone(args) };
+  if (!request.stillValid(tool)) {
+    ctx.ui.message('SYSTEM', stepMessages.blocked);
+    return 'blocked';
+  }
+  let state = 'uncertain';
+  await ctx.startRequest({ kind: 'review', state: 'Reviewing a skipped step', taskTurn: true, checkpointAfter: true,
+    async run(current) {
+      current.review = request;
+      current.reviewTool = tool;
+      await ctx.runTurn('Approve the step the scheduled task skipped.', current, { attachments: [], attachmentText: '', accepted() {} });
+      state = current.reviewState ?? 'uncertain';
+    },
+  });
+  return state;
+}
+
+function stepDisposition(result, tool) {
+  if (result?.approval_status === 'denied') return 'denied';
+  return { submitted: 'completed', not_executed: 'blocked', failed: 'failed' }[toolResultState(result, tool)] ?? 'uncertain';
 }
 
 function disposition(result, { target, text }, evidence) {
@@ -74,6 +112,14 @@ export async function dispatchReviewAction(ctx, turn) {
     },
   }, [current.reviewTool]);
   if (!ctx.isCurrent(current)) return;
+  if (current.review.step) {
+    current.reviewState = result ? stepDisposition(result, current.reviewTool) : 'uncertain';
+    const content = stepMessages[current.reviewState];
+    turn.history.push({ role: 'assistant', content });
+    ctx.ui.message('GIZMO', content);
+    ctx.ui.follow();
+    return;
+  }
   current.reviewState = disposition(result, current.review, turn.taskEvidence);
   const verified = current.reviewState === 'completed';
   const receipt = turn.replyRecord?.actions.at(-1);

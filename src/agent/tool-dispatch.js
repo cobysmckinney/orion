@@ -96,14 +96,17 @@ export const yieldToEventLoop = () => new Promise((resolve) => setImmediate(reso
 
 const riskCategories = (risk) => [...new Set(risk.findings.map((finding) => finding.category))].join("/").slice(0, 80);
 
+// The user can still approve the step (src/skipped-steps.js).
+const KEPT_STEP = " Gizmo keeps this step in Needs review, where the user can approve it.";
+
 // Scheduled runs have nobody to approve a risky command: refuse it with the
 // reason and the ways forward, instead of a generic "user denied".
-function headlessRiskDenial(risk) {
+function headlessRiskDenial(risk, kept) {
   return {
     error: `Not executed: this shell command was flagged as risky (${risk.findings.map((finding) => finding.label).join("; ")}) `
       + "and this unattended run has no one to approve it. Do not retry or work around it. Tell the user so they can run it "
       + "in an interactive Gizmo session and choose Always allow there, which saves a rule for this exact command in this folder "
-      + `to ${APPROVALS_PATH}.`,
+      + `to ${APPROVALS_PATH}.${kept ? KEPT_STEP : ""}`,
     denied: true, risk, not_executed: true, approval_status: "skipped",
   };
 }
@@ -179,12 +182,12 @@ function subagentElevationDenial(tool, agent) {
 
 // An unattended task has nobody to approve a restricted step. Distinguish
 // the reason from an explicit denial by the user.
-function headlessApprovalDenial(tool, source) {
+function headlessApprovalDenial(tool, source, kept) {
   const why = source === "default" ? "this task requires approval for changes"
     : source === "rule" ? `an approval rule in ${APPROVALS_PATH} says to ask first` : "it asks before every call";
   return {
     error: `Not executed: ${tool.name} needs the user's approval (${why}), and this unattended run has no one to approve it. ` +
-      "Nobody was asked. Do not retry or work around it. Tell the user so they can run it directly with a bot in Gizmo.",
+      "Nobody was asked. Do not retry or work around it. Tell the user so they can run it directly with a bot in Gizmo." + (kept ? KEPT_STEP : ""),
     denied: true, not_executed: true, approval_status: "skipped",
   };
 }
@@ -308,7 +311,7 @@ export function installToolDispatch(ctx) {
     const proposalRefusal = () => proposalChanged() ? updateRejection() : current.deadline?.expired ? deadlineRejection() : null;
     const context = { signal: turn.signal, requestId: current.id, generation: current.generation,
       actionId: actionIds.get(tool) ?? null, replyId: turn.replyRecord?.id,
-      ...(current.review && { singleDirectory: true }),
+      ...(current.review && !current.review.step && { singleDirectory: true }),
       scheduled: Boolean(ctx.dependencies?.scheduledJob),
       authorizedSkillName: authoredSkillName(ctx, tool.args), conversationId: ctx.conversationId,
       // What a running /learn task learns from ("" otherwise): save_skill
@@ -414,6 +417,9 @@ export function installToolDispatch(ctx) {
       return { error: preflight.message, not_executed: true,
         ...(errors.length ? { syntax_errors: errors.slice(0, 10).map(({ line, column, message }) => ({ line, column, message })) } : {}) };
     }
+    // Whether the user may approve this very call after the run. A subagent's
+    // calls are not in the saved conversation it is read back from.
+    const keepable = () => turn.agent || tool.args?.batch_link || definition?.elevated ? null : { workspace: context.workspace, location };
     // Feature checks (run_remote: target hosts, read-only hosts, production,
     // fan-out, unattended runs). A refusal never runs anything.
     const assessment = denied ? null : await assessFeatureTool(tool, { headless: isHeadless(), signal: context.signal, featureStates: ctx.featureStates,
@@ -421,8 +427,9 @@ export function installToolDispatch(ctx) {
     checkTurn(turn);
     if (assessment?.blocked) {
       recordDiagnostic("approval", { tool: tool.name, decision: "refused", source: "policy" });
-      if (isHeadless() && assessment.blocked.approval_status === "skipped") ctx.ui.skippedApproval?.(tool, "required");
-      return assessment.invalid ? assessment.blocked : { approval_status: "blocked", ...assessment.blocked };
+      const kept = isHeadless() && assessment.blocked.approval_status === "skipped" && ctx.ui.skippedApproval?.(tool, "required", null, keepable());
+      const blocked = kept ? { ...assessment.blocked, error: assessment.blocked.error + KEPT_STEP } : assessment.blocked;
+      return assessment.invalid ? blocked : { approval_status: "blocked", ...blocked };
     }
     // Recheck for a follow-up without spending another subagent tool call.
     const superseded = proposalRefusal();
@@ -437,15 +444,20 @@ export function installToolDispatch(ctx) {
     const flagged = !denied && shellCommandRisk(tool, { location, parsedFindings: preflight?.findings }) !== null;
     const looked = flagged && await commandLooked(tool, context.signal);
     checkTurn(turn);
+    // A step a scheduled run skipped asks as it would have in chat, with
+    // Always allow where that is offered.
+    const oneTimeReview = current.review && !current.review.step;
     const approvalOptions = {
       readOnly: readOnly(turn, tool), confirmTools: ctx.confirmTools(),
       approval, rules: approvalRules.rules,
       parsedFindings: preflight?.findings, toolFindings: assessment?.findings, policy: assessment?.policy,
-      alwaysConfirm: Boolean(current.review || retry) || definition?.alwaysConfirm === true || managed.requireApproval.includes(tool.name) ||
+      alwaysConfirm: Boolean(oneTimeReview || retry) || definition?.alwaysConfirm === true || managed.requireApproval.includes(tool.name) ||
         Boolean(current.turn?.policy?.confirmProposal?.(current.turn, tool)),
       location, learning: Boolean(context.learningSource),
       attended: !isHeadless(), looked,
     };
+    // It still asks when a rule saved since would let it through.
+    if (current.review?.step && decideApproval(tool, approvalOptions).decision === "allow") approvalOptions.alwaysConfirm = true;
     const { decision, source, risk, policy, folder, overrides } = decideApproval(tool, approvalOptions);
     // What the rules say when the call runs (rulesStillApply).
     let currentDecision = decision;
@@ -473,16 +485,17 @@ export function installToolDispatch(ctx) {
         }
       }
       const approvalReason = approvalReasonFor(source, {
-        review: current.review || retry, elevated, managed: managed.requireApproval.includes(tool.name),
+        review: oneTimeReview || retry, elevated, managed: managed.requireApproval.includes(tool.name),
       });
       // A scheduled run's own mode is its task's (src/scheduler.js sets it).
       if (isHeadless()) {
         const eligible = !turn.agent && !reviewRequired && !elevated && !risk &&
           !tool.args.batch_link && (source === "default" || source === "rule");
-        ctx.ui.skippedApproval?.(tool, approvalReason, eligible ? { actionId: context.actionId, workspace: context.workspace } : null);
+        const kept = ctx.ui.skippedApproval?.(tool, approvalReason, eligible ? { actionId: context.actionId, workspace: context.workspace } : null,
+          elevated ? null : keepable());
         if (source === "always") return headlessAlwaysConfirmDenial(tool, elevated);
-        if (risk) return headlessRiskDenial(risk);
-        return headlessApprovalDenial(tool, source);
+        if (risk) return headlessRiskDenial(risk, kept);
+        return headlessApprovalDenial(tool, source, kept);
       }
       if (typeof ctx.ui.confirmTool !== "function") throw new Error("Tool approval UI is unavailable; nothing executed.");
       // The UI receives the risk twice: as tool.risk (folded into the

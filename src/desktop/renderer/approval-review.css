@@ -31,6 +31,7 @@
 .review-decision .proposed-note { white-space: pre-wrap; font: inherit; padding: 10px; background: var(--ground); border-radius: var(--radius); }
 .review-decision code { font: var(--t-small) var(--mono); }
 .review-decision-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.skipped-steps { padding-inline-start: 18px; margin: 10px 0 0; display: grid; gap: 14px; font-size: var(--t-ui); }
 .review-steps { padding-inline-start: 18px; font-size: var(--t-ui); }
 .review-decision[data-state="completed"] { border-inline-start-color: var(--success); }
 .review-meta .review-status[data-state="completed"] { background: var(--success-tint); color: var(--success); }

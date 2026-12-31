@@ -69,6 +69,24 @@ export function priorDenials(job) {
   return keys.length ? new Set(keys) : null;
 }
 
+// What binds a saved decision to this account on this computer. No account
+// strings leave the digest.
+export function accountStamp() {
+  const { uid, gid, homedir, username } = userInfo();
+  return digest([hostname(), uid, gid, homedir, username]);
+}
+
+// The user's refusal of one operation holds for a task until its
+// instructions change (also for src/skipped-steps.js).
+export { direction as instructions };
+export const isDenied = (job, key) => refusalKeys(job, decisions(job.id).read()).includes(key);
+export async function rememberDenial(job, key) {
+  await decisions(job.id).updateAsync(value => {
+    const keys = [...new Set([...refusalKeys(job, value), key])].slice(0, MAX_DENIALS);
+    return { ...value, denials: { scope: direction(job), keys } };
+  });
+}
+
 function identity(job) {
   const owner = ownerOf(job);
   const bot = owner ? findJob(owner) : null;
@@ -213,11 +231,11 @@ export async function saveProposal(job, started, sessionId, captured) {
   } catch { /* A report stays reviewable even when no ticket can be saved. */ }
 }
 
-function hidden(history, job, stem) {
+export function hidden(history, job, stem) {
   return history.ids.includes(reviewId(job, stem)) || history.expired?.some(row => row.jobId === job.id && row.rows.some(run => run.stem === stem));
 }
 
-function currentSlot(job, stem, latest) {
+export function currentSlot(job, stem, latest) {
   return job && job.last_status !== 'running' && !job.child_pid && !job.run_now_at && stem === latest;
 }
 
@@ -366,3 +384,5 @@ export async function claimProposal(job, stem, ticket, edit) {
 
 // An internal object from this process, never data from the renderer.
 export const consumeProposal = request => issued.delete(request);
+export const issueRequest = request => { issued.add(request); };
+export { consumeProposal as withdrawRequest };

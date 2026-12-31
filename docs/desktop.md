@@ -80,6 +80,8 @@ Open **Needs review** in the sidebar. **Waiting now** shows each live question, 
 
 Below the live requests are scheduled runs that failed, skipped work or left a result uncertain. Filter by bot and choose **View report** for the saved result and any available action records. **Review in chat** drafts a question for the bot that owns the task. The row [names the cause](bots-and-schedules.md#see-why-a-run-was-incomplete) when Gizmo knows it, and repeated failures of a task with the same cause share one row. Gizmo uses a blank chat for a review. A specialist uses its own chat and leaves a draft or active task alone. Check the draft before sending it. If a report arrives during a break in an unfinished task, choose **Resume previous task** above the message box to continue it. A plain reply starts new work.
 
+Choose **Review steps** when a run skipped a command or message that needs your approval. **Review and run** asks in chat and then runs just that step.
+
 For eligible new folders and short text notes, choose **Review proposal**. Check the destination, edit the proposal if needed, then choose **Approve and continue** to open a fresh confirmation. [See which actions qualify](approvals.md#review-a-scheduled-run).
 
 Gizmo keeps the latest 50 reports per task. **Open report details** is available while the saved conversation still exists. When a report expires, the issue stays in **Needs review** without its text. Gizmo lists the latest 25 expired issues per task by date and outcome and groups earlier unresolved issues into a count. **Mark reviewed** clears the issue or group you selected. Choose **Undo** to put it back.

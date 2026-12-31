@@ -24,7 +24,7 @@ export default [
   method('review.continue', 'review-continue', {
     params: [run(), arg('ticket', v.string({ pattern: 'PERMISSION_RULE_ID' })), arg('edit', v.reviewEdit(), { optional: true })],
     invalid: 'Invalid review decision.',
-    notes: 'Open a fresh approval in the owning chat for a still-current proposal. An optional edit can name a leaf in the same folder and revise a short text note. Main chooses the operation and rechecks both destinations.',
+    notes: 'Open a fresh approval in the owning chat for a still-current proposal, or for a step the run skipped (`steps` in the report), which takes no edit. An optional edit can name a leaf in the same folder and revise a short text note. Main chooses the operation and rechecks both destinations.',
   }),
   method('review.wait', 'review-wait', {
     params: [arg('id', v.string({ pattern: 'BOT_ID' })), arg('ticket', v.string({ min: 36, max: 36 })), arg('action', v.oneOf('continue', 'cancel'))],

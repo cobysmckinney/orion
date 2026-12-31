@@ -8,6 +8,7 @@ import { knownOutcome } from '../outcomes.js';
 import { executionFacts } from '../run-outcome.js';
 import { reviewCounts } from '../run-review-facts.js';
 import { claimProposal, invalidateTicket, proposalView, reviewStates } from '../review-proposals.js';
+import { claimStep, isStepTicket, readySteps, stepViews } from '../skipped-steps.js';
 import { reportPage } from '../run-report-text.js';
 import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
 import { loadSession } from '../sessions.js';
@@ -66,6 +67,7 @@ export async function reviewList() {
     const history = expired.get(job.id);
     const rows = results.get(job.id);
     const states = rows.some(row => row.review?.skipped === 1) ? reviewStates(job) : null;
+    const waitingSteps = rows.some(row => row.review?.skipped) ? readySteps(job) : null;
     // The worker already scanned the retained reports, newest first.
     // Keep one small historical fact per task, even beyond the preview
     // list or after Mark reviewed. It never adds to the review count.
@@ -74,7 +76,8 @@ export async function reviewList() {
       if (seen.has(reviewId(job, row.stem)) || history?.rows.some(old => old.stem === row.stem)) continue;
       if (row.unreadable) { unreadable++; continue; }
       const continuation = row.review?.skipped === 1 ? states?.get(row.stem) : null;
-      items.push(reviewItem(job, current, { ...row, ...(continuation && { continuation }) }));
+      items.push(reviewItem(job, current, { ...row, ...(continuation && { continuation }),
+        ...(waitingSteps?.has(row.stem) && { steps: waitingSteps.get(row.stem) }) }));
     }
     for (const row of expiredIssues(history)) items.push(reviewItem(job, current, row));
   }
@@ -96,15 +99,17 @@ export async function reviewDetail(id, page = 0) {
   const source = { owner, bot, taskId: current.id, task: current.name, started: run.started };
   const session = matchingRunSession(current, run.session, loadSession);
   const continuation = run.review?.skipped ? proposalView(current, stem) : null;
+  const steps = run.review?.skipped ? stepViews(current, stem) : [];
   return { source, ...reportPage(run.report, page), errors: run.errors, outcome: knownOutcome(run.outcome),
     ...(run.approval && { approval: run.approval }), ...executionFacts(run),
-    ...(continuation && { continuation }),
+    ...(continuation && { continuation }), ...(steps.length && { steps }),
     actions: session ? actionRows(session.taskEvidence) : [], sessionId: session?.id ?? null };
 }
 
 export async function continueReview(id, ticket, chats, edit) {
   const { job, stem } = lookup(id);
-  const { request, settle } = await claimProposal(job, stem, ticket, edit);
+  if (edit !== undefined && isStepTicket(job, stem, ticket)) throw new Error('This step can’t be edited here. Review it in chat.');
+  const { request, settle } = isStepTicket(job, stem, ticket) ? await claimStep(job, stem, ticket) : await claimProposal(job, stem, ticket, edit);
   try {
     return await chats.reviewAction(request, settle);
   } catch (error) {
