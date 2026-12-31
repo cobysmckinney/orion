@@ -184,7 +184,7 @@ const problem = choice("Kind of failure.", [
   "more than one match", "page changed during the step", "invalid tool request", "same step repeated without progress",
   "too many steps", "output limit reached", "blocked by the content filter", "rate limited", "usage limit reached",
   "payment required", "model not found", "conversation too long for the model", "request refused by the model service",
-  "model service error", "part of Gizmo missing", OTHER_PROBLEM,
+  "model service error", "package or module missing", OTHER_PROBLEM,
 ]);
 const code = choice("System error code.", [
   "ECONNREFUSED", "ECONNRESET", "EAI_AGAIN", "ENOTFOUND", "ENOENT", "EACCES", "EPERM", "ENOSPC", "EINTEGRITY", "E404", "ETARGET",

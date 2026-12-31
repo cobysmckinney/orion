@@ -17,6 +17,7 @@ const { technicalFacts } = await import("../src/feedback/technical.js");
 const { createTelemetry } = await import("../src/telemetry.js");
 const { ALL_TOOL_DEFINITIONS } = await import("../src/tool-definitions.js");
 const { featureList } = await import("../src/features/index.js");
+const { saveSession } = await import("../src/sessions.js");
 const { availableToSubagents } = await import("../src/agent/subagents.js");
 const { approvalView } = await import("../src/desktop/renderer/chat-store.js");
 const { approvalText } = await import("../src/terminal-ui-shared.js");
@@ -270,7 +271,7 @@ test("Gizmo adds the step that failed in this chat, and nothing about what it wo
   assert.doesNotMatch(without.prompts[0].request.approval_text, /technical facts/i);
 });
 
-test("a new conversation's report leaves out what failed in the one before", async t => {
+for (const leave of ["/new", "/resume"]) test(`a report after ${leave} leaves out what failed in the conversation before`, async t => {
   const calls = t.mock.method(globalThis, "fetch", async (_url, init) =>
     Response.json({ number: 7, digest: JSON.parse(init.body).digest }, { status: 201 }));
   process.env.TOOL_MODE = "native";
@@ -281,9 +282,11 @@ test("a new conversation's report leaves out what failed in the one before", asy
     executeLlmCall: flow.api, loadCustomTools: async () => [], processHooks: false }));
   await agent.start();
   await agent.submit("Read missing.txt.");
-  await agent.submit("/new");
+  const saved = saveSession({ toolMode: "native", messages: [{ role: "user", content: "Another conversation." }] });
+  await agent.submit(leave === "/new" ? leave : `/resume ${saved.id} --here`);
   await agent.submit("Report this to Gizmo.");
   await agent.quit();
+  assert.equal(calls.mock.callCount(), 1);
   const { technical } = JSON.parse(calls.mock.calls[0].arguments[1].body);
   assert.equal(technical.tool_calls, "native tool calls");
   assert.equal(technical.failed_steps, undefined);
@@ -317,6 +320,9 @@ test("technical facts are fixed words whatever Gizmo recorded", () => {
   assert.ok(!prepareReport(bug, version, facts).payload.includes(privateText));
   // An organization's own model service is not named.
   for (const profile of ["envision", "gateway"]) assert.equal(technicalFacts({ profile }, { computer, events: [] }).model, "Other service");
+  // A missing file is named by its code. A missing module may be the user's own.
+  assert.deepEqual(technicalFacts({ requests: [{ failure: "other", code: "ENOENT" }, { failure: "package_missing" }] }, { computer, events: [] })
+    .failed_requests.map(({ problem }) => problem), ["not found", "package or module missing"]);
   // The tool that files the report is not part of the bug, and one approval is normal.
   const own = technicalFacts({ steps: [{ tool, failure: "timeout" }], approvals: [tool, tool, "run_shell"] }, { exclude: tool, computer, events: [] });
   assert.deepEqual(Object.keys(own), ["system", "processor", "shell"]);
@@ -341,13 +347,16 @@ test("a chat remembers what failed and who asked, not what the user refused or s
     telemetry.toolFinished({ name: "edit_file" }, { error: "Not executed", not_executed: true, ...held }, 1);
   }
   telemetry.toolFinished({ name: "run_shell" }, { error: "Cancelled", cancelled: true }, 1);
+  telemetry.toolFinished({ name: "run_shell" }, { error: "Cancelled before operation dispatch; nothing executed.", not_executed: true }, 1);
+  // A command that only prints such a word did fail.
+  telemetry.toolFinished({ name: "run_shell" }, { exit_code: 1, stderr: "Local changes would be overwritten. Aborting" }, 1);
   telemetry.toolFinished({ name: "read_file" }, { content: privateText }, 1);
   telemetry.approvalAsked({ name: "run_shell", args: { command: privateText } });
   telemetry.requestFinished("Needs attention", Object.assign(new Error(privateText), { failureKind: "rate_limit" }));
   telemetry.requestStarted(2, "native");
   telemetry.requestFinished("Stopped", new Error("aborted"));
   const trouble = telemetry.recentTrouble();
-  assert.deepEqual(trouble.steps.map(step => step.failure), ["command_failed", "timeout"]);
+  assert.deepEqual(trouble.steps.map(step => step.failure), ["command_failed", "timeout", "command_failed"]);
   assert.deepEqual(trouble.requests.map(request => request.failure), ["rate_limit"]);
   assert.deepEqual(trouble.approvals, ["run_shell"]);
   assert.ok(!JSON.stringify(trouble).includes(privateText));

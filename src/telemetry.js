@@ -92,8 +92,11 @@ export function createTelemetry() {
       timeline.push({ at: entry.at, request: request?.id, tool: entry.tool, action: entry.action, ok, duration_ms: durationMs, failure: entry.failure });
       if (timeline.length > TIMELINE_LIMIT) timeline.shift();
       // An exit code or an unknown outcome says more than "other".
-      if (!ok && !heldBack(result) && entry.failure !== "cancelled") {
-        const unnamed = entry.failure === "other";
+      // "cancelled" is read from the text, so a command that prints "Aborting"
+      // has it too. Only a call the user stopped is left out.
+      const stopped = result?.cancelled || result?.not_executed && entry.failure === "cancelled";
+      if (!ok && !heldBack(result) && !stopped) {
+        const unnamed = entry.failure === "other" || entry.failure === "cancelled";
         remember(trouble.steps, { tool: entry.tool, code: entry.error_code,
           failure: unnamed && state === "outcome_unknown" ? state : unnamed && result?.exit_code ? "command_failed" : entry.failure });
       }

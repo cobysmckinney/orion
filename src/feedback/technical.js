@@ -24,7 +24,7 @@ const PROBLEMS = new Map(Object.entries({
   rate_limit: "rate limited", usage_limit: "usage limit reached", payment_required: "payment required",
   model_not_found: "model not found", context_overflow: "conversation too long for the model",
   context_budget: "conversation too long for the model", bad_request: "request refused by the model service",
-  server_error: "model service error", npm_missing: "part of Gizmo missing", package_missing: "part of Gizmo missing",
+  server_error: "model service error", npm_missing: "package or module missing", package_missing: "package or module missing",
 }));
 const INCIDENTS = new Map(Object.entries({
   main_stall: "Gizmo stopped responding for a while", renderer_gone: "The window's process ended",
@@ -65,7 +65,7 @@ function tally(items, limit, least = 1) {
 
 const toolWord = tool => TOOLS.has(tool) ? tool : OTHER_TOOL;
 const problemOf = ({ failure, code }) =>
-  ({ problem: PROBLEMS.get(failure) ?? OTHER_PROBLEM, ...(CODES.has(code) ? { code } : {}) });
+  ({ problem: PROBLEMS.get(failure) ?? (code === "ENOENT" ? "not found" : OTHER_PROBLEM), ...(CODES.has(code) ? { code } : {}) });
 
 const thisComputer = () => ({ platform: process.platform, arch: process.arch, release: os.release(), version: os.version(),
   edition: POWERSHELL_HOST?.edition });
