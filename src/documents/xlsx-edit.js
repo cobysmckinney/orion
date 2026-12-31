@@ -44,7 +44,11 @@ function definedCell(workbook, name, sheet) {
   const scope = sheet === undefined ? null : sheetNamed(workbook, sheet);
   const found = named.find((item) => scope !== null && item.sheetIndex === scope) ?? named.find((item) => item.sheetIndex === null) ??
     (named.length === 1 ? named[0] : null);
-  if (!found) {
+  if (!found || (scope !== null && found.sheetIndex !== null && found.sheetIndex !== scope)) {
+    if (scope !== null && named.length) {
+      const owners = named.map((item) => workbook.sheets[item.sheetIndex]?.name ?? "");
+      refuse(`The name ${quoted(named[0].name)} belongs to the sheet ${listed(owners)}, not ${quoted(workbook.sheets[scope].name)}. Pass its own sheet, or the cell's address.`);
+    }
     if (named.length) refuse(`Several sheets define the name ${quoted(name)}; pass sheet too.`);
     refuse(`${quoted(name)} is neither a cell such as B4 nor a name defined in the workbook. Its names: ${listed(workbook.names
       .filter((item) => !item.name.startsWith("_xlnm.")).map((item) => item.name))}.`);

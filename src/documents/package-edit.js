@@ -130,18 +130,23 @@ function writeFields(header, at, { flags, crc, compressed, size }) {
 }
 
 // Changed text is written as UTF-8, so a part that says it is something else
-// would show wrong letters. Office always writes UTF-8.
-function checkEncoding(name, text) {
-  const encoding = /^\uFEFF?<\?xml[^>]*?\sencoding\s*=\s*["']([^"']*)["']/.exec(text)?.[1];
-  if (encoding !== undefined && encoding.toLowerCase() !== "utf-8") {
+// would show wrong letters. Office always writes UTF-8. A part declared and
+// written as ASCII stays so: its new letters are written as references
+// (&#233;), which only text and attribute values can hold; nothing else is new.
+const NOT_ASCII = /[^\0-\x7F]/gu;
+function encoded(name, before, text) {
+  const encoding = /^\uFEFF?<\?xml[^>]*?\sencoding\s*=\s*["']([^"']*)["']/.exec(before)?.[1];
+  if (encoding === undefined || encoding.toLowerCase() === "utf-8") return text;
+  if (!/^(?:us-)?ascii$/i.test(encoding) || before.search(NOT_ASCII) !== -1) {
     throw new Error(`Part of the file (${name}) is written in ${encoding.slice(0, 40)}, not UTF-8, so nothing was changed. Ask the user to save the file again in Word or Excel.`);
   }
+  return text.replace(NOT_ASCII, (character) => `&#${character.codePointAt(0)};`);
 }
 
 // The package with some parts replaced (name -> text) or removed (name ->
 // null). Every other entry keeps its bytes, its place and its header.
-export function writePackage({ bytes, zip, read }, changes) {
-  for (const [name, text] of changes) if (text !== null) checkEncoding(name, read(name));
+export function writePackage({ bytes, zip, read }, wanted) {
+  const changes = new Map([...wanted].map(([name, text]) => [name, text === null ? null : encoded(name, read(name), text)]));
   const kept = zip.members.filter(({ name }) => changes.get(name) !== null);
   const locals = [], written = new Map();
   let offset = 0;

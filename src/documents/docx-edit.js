@@ -110,7 +110,7 @@ function outlinePieces(outline, prefix, pieces) {
 
 class PartChanges {
   constructor(opened, part) {
-    Object.assign(this, { opened, scan: scanWordPart(opened, part), xml: opened.read(part), replaced: new Map(), edits: [], removed: new Set(),
+    Object.assign(this, { opened, scan: scanWordPart(opened, part), xml: opened.read(part), replaced: new Map(), edits: [], removed: new Set(), places: new Set(),
       // What the edits are meant to do, by the place of the element: runs put
       // into one (inside) or after one (after), elements that go (dropped, with
       // the run properties that take their place) and attributes that go.
@@ -134,12 +134,15 @@ class PartChanges {
   // element at `inside`, or after the one that ends at `after`. properties:
   // the new run's, as text and as the check notes them.
   insert(at, text, { xml = "", noted = null } = {}) {
+    const place = at.follows ?? at.into;
+    if (this.places.has(place)) refuse("Two of the changes touch the same place. Make them in separate calls.");
+    this.places.add(place);
     if (!text) return;
     const p = this.scan.prefix, pieces = piecesOf([{ text }]);
     this.edits.push({ start: at.start, end: at.end, paragraph: at.paragraph, inserted: text,
       text: `${at.before ?? ""}<${p}r>${xml}${runContent(p, pieces)}</${p}r>${at.after ?? ""}` });
     const write = (outline) => outline.element(`${p}r`, [], () => { if (noted) noted(outline); outlinePieces(outline, p, pieces); });
-    this.meant[at.follows === undefined ? "inside" : "after"].set(at.follows ?? at.into, write);
+    this.meant[at.follows === undefined ? "inside" : "after"].set(place, write);
   }
 
   // Swaps all the text of these atoms, which must hold nothing else.
@@ -177,17 +180,35 @@ class PartChanges {
   }
 
   // A control that shows its prompt ("Click here to enter text") is marked
-  // so, and its text has the prompt's grey style. Neither fits real text.
-  settlePrompt(control, runs) {
-    if (!control.prompt || control.settled) return;
-    control.settled = true;
-    this.edits.push({ start: control.prompt.start, end: control.prompt.end, text: "" });
-    this.meant.dropped.set(control.prompt.start, null);
+  // so, and its text has the prompt's grey style. Neither fits real text: in
+  // Word, typing replaces a whole prompt. around: the controls around these
+  // runs, the outermost first; the runs' style is the innermost one's.
+  settlePrompts(around, runs) {
+    const { dropped } = this.meant;
+    for (const { prompt } of around) if (prompt && !dropped.has(prompt.start)) {
+      this.edits.push({ start: prompt.start, end: prompt.end, text: "" });
+      dropped.set(prompt.start, null);
+    }
+    const control = around.at(-1);
+    if (!control?.prompt) return;
     const noted = control.runProperties ? this.noted(control.runPropertiesStart) : [];
     for (const style of new Set(runs.map((run) => run?.style).filter(Boolean))) {
+      if (dropped.has(style.start)) continue;
       this.edits.push({ start: style.start, end: style.end, text: style.alone ? control.runProperties : "" });
-      this.meant.dropped.set(style.start, style.alone ? noted : null);
+      dropped.set(style.start, style.alone ? noted : null);
     }
+  }
+
+  // Takes out what Word keeps in a control beside the shown text, true only
+  // for the old text.
+  dropStale(control) {
+    const stale = { date: "fullDate", dropDownList: "lastValue", comboBox: "lastValue" }[control.type];
+    const attribute = stale && wordAttribute(control.typeTag.tag, stale);
+    if (!attribute) return;
+    const { start, end } = control.typeTag.span;
+    if (this.meant.attributes.has(start)) return;
+    this.edits.push({ start, end, text: withAttribute(this.xml.slice(start, end), attribute.name, null) });
+    this.meant.attributes.set(start, attribute.name);
   }
 
   // Each paragraph's new text as Word shows it, for the check of the result.
@@ -298,6 +319,41 @@ function controlRefusal(around, where, own = null) {
 const lineRefusal = (control, text, where) => (control.oneLine && text.includes("\n")
   ? `${where} is a plain-text control that takes one line. Pass text without a line break.` : "");
 
+// --- What a control holds ------------------------------------------------------------------
+
+const ASK = "Ask the user to change it in Word.";
+const TEXT_CONTROLS = new Set([null, "text", "richText", "comboBox", "dropDownList", "date"]);
+// These hold a value of their own: text put into a cell inside one would
+// have to follow its rules. The other controls only group what is in them.
+const VALUE_CONTROLS = new Set(["text", "comboBox", "dropDownList", "date", "checkbox", "picture", "citation", "bibliography", "equation"]);
+// And in these the shown text is only a view of the value.
+const VIEWS = { date: "a date control, which keeps the date beside the text", dropDownList: "a list of choices", checkbox: "a checkbox, which keeps its state beside the sign" };
+const nameOf = (control) => control.title || control.tag;
+
+// Why this control cannot be filled as a whole, or "".
+function cannotFill(control, where) {
+  const otherwise = (hint) => (VIEWS[control.type] ? ASK : hint);
+  if (!TEXT_CONTROLS.has(control.type)) return `${where} is not a text control (${control.type}). ${ASK}`;
+  if (control.level === "row" || control.nested || !control.content || control.cells.length > 1) return `${where} holds other controls or table rows. ${otherwise("Name the control inside it, or use find.")}`;
+  if (control.holdsTable) return `${where} holds a table. ${otherwise("Name the cell instead, or use find.")}`;
+  if (control.level !== "run" && !paragraphsOf(control)?.length) return `${where} has no text Gizmo can change.`;
+  return "";
+}
+const paragraphsOf = (control) => (control.level === "cell" ? control.cells[0]?.paragraphs : control.paragraphs);
+
+// What to do instead of changing text inside this control another way.
+function instead(control) {
+  if (nameOf(control) && !cannotFill(control, "")) return `Pass control instead${control.type === "dropDownList" ? ", with one of its choices" : ""}.`;
+  return VIEWS[control.type] || !TEXT_CONTROLS.has(control.type) ? `Gizmo cannot change it. ${ASK}` : "Use find to change its text.";
+}
+
+// Why text inside these controls cannot be this one, or "".
+function insideRefusal(around, text, what) {
+  const view = around.findLast((control) => VIEWS[control.type]);
+  if (view) return `${what} is in ${VIEWS[view.type]}. ${instead(view)}`;
+  return around.map((control) => lineRefusal(control, text, `The control around ${what}`)).find(Boolean) ?? "";
+}
+
 function findText(parts, { find, text }) {
   let places = 0, inFields = 0;
   for (const part of parts) for (const paragraph of part.scan.paragraphs) {
@@ -308,13 +364,13 @@ function findText(parts, { find, text }) {
       const touched = atoms.filter((atom) => { const start = at; at += atom.text.length; return start < to && at > from; });
       if (touched.some((atom) => atom.field)) { inFields++; continue; }
       if (isTracked(paragraph)) refuse(`A paragraph with ${quoted(find)} ${TRACKED}`);
-      const controls = [...new Set(touched.flatMap((atom) => atom.controls))];
-      const refusal = touched.map((atom) => controlRefusal(atom.around, quoted(find))).find(Boolean) ||
-        controls.map((control) => lineRefusal(control, text, `The control around ${quoted(find)}`)).find(Boolean);
+      const refusal = touched.map((atom) => controlRefusal(atom.around, quoted(find)) || insideRefusal(atom.around, text, quoted(find))).find(Boolean);
       if (refusal) refuse(refusal);
-      if (controls.some((control) => control.type === "dropDownList")) refuse(`${quoted(find)} is in a list of choices. Name the control instead, with one of its choices.`);
       part.replace(paragraph, { from, to, first: atoms.indexOf(touched[0]), text });
-      for (const control of controls) part.settlePrompt(control, touched.map((atom) => atom.run));
+      for (const { around, run } of touched) {
+        part.settlePrompts(around, [run]);
+        for (const control of around) part.dropStale(control);
+      }
       if (!paragraph.copy) places++;
     }
   }
@@ -328,13 +384,9 @@ function findText(parts, { find, text }) {
 
 // --- Content controls ----------------------------------------------------------------------------
 
-const TEXT_CONTROLS = new Set([null, "text", "richText", "comboBox", "dropDownList", "date"]);
-
 function fillControl(part, control, text, where) {
-  const refusal = controlRefusal(control.around, where, control) || lineRefusal(control, text, where);
+  const refusal = controlRefusal(control.around, where, control) || insideRefusal(control.around, text, where) || cannotFill(control, where) || lineRefusal(control, text, where);
   if (refusal) refuse(refusal);
-  if (!TEXT_CONTROLS.has(control.type)) refuse(`${where} is not a text control (${control.type}). Ask the user to change it in Word.`);
-  if (control.level === "row" || control.nested || !control.content || control.cells.length > 1) refuse(`${where} holds other controls or table rows. Name the control inside it, or use find.`);
   if (control.type === "dropDownList" && !control.items.includes(text)) refuse(`${where} is a list of choices: ${listed(control.items)}. Use one of them.`);
   let old, runs;
   if (control.level === "run") {
@@ -345,22 +397,14 @@ function fillControl(part, control, text, where) {
     else if (isTracked(control.paragraph)) refuse(`${where} ${TRACKED}`);
     else insertInControl(part, control, text);
   } else {
-    const paragraphs = control.level === "cell" ? control.cells[0]?.paragraphs : control.paragraphs;
-    if (!paragraphs?.length || control.cells[0]?.nested) refuse(`${where} has no text Gizmo can change.`);
-    if (control.level === "block" && paragraphs.some((paragraph) => paragraph.row !== control.row)) refuse(`${where} holds a table. Name the cell instead.`);
+    const paragraphs = paragraphsOf(control);
     old = paragraphs.map((paragraph) => textOf(paragraph.atoms)).join("\n");
     runs = paragraphs[0].atoms.map((atom) => atom.run);
     part.replaceParagraphs(paragraphs, text, where);
   }
-  part.settlePrompt(control, runs);
-  // Details Word keeps beside the shown text, true only for the old text.
-  const stale = { date: "fullDate", dropDownList: "lastValue", comboBox: "lastValue" }[control.type];
-  const attribute = stale && wordAttribute(control.typeTag.tag, stale);
-  if (attribute) {
-    const { start, end } = control.typeTag.span;
-    part.edits.push({ start, end, text: withAttribute(part.xml.slice(start, end), attribute.name, null) });
-    part.meant.attributes.set(start, attribute.name);
-  }
+  const around = [...control.around, control];
+  part.settlePrompts(around, runs);
+  for (const item of around) part.dropStale(item);
   return old;
 }
 
@@ -397,8 +441,11 @@ function fillCell(part, { at: [table, row, cell], text }) {
   if (!found.paragraphs.length) refuse(`${where} has no text Gizmo can change.`);
   const refusal = controlRefusal(found.around, where);
   if (refusal) refuse(refusal);
+  const holder = found.around.findLast((control) => VALUE_CONTROLS.has(control.type) || (control.cells.length === 1 && TEXT_CONTROLS.has(control.type)));
+  if (holder) refuse(`${where} is inside the content control ${quoted(nameOf(holder) || "unnamed")}. ${instead(holder)}`);
   const old = found.paragraphs.map((paragraph) => textOf(paragraph.atoms)).join("\n");
   part.replaceParagraphs(found.paragraphs, text, where);
+  part.settlePrompts(found.around, found.paragraphs.slice(0, 1).flatMap((paragraph) => paragraph.atoms.map((atom) => atom.run)));
   return { where, old: shown(old), new: shown(text) };
 }
 

@@ -24,6 +24,8 @@ const SILENT_IN_RUN = new Set(["rPr", "t", "lastRenderedPageBreak", "softHyphen"
 const CHARACTERS = { tab: "\t", br: "\n", cr: "\n", noBreakHyphen: "\u2011" };
 // Marks that come in pairs, perhaps with the other half in another paragraph.
 const RANGE_MARK = /^(?:bookmark|commentRange|perm|customXml(?:Ins|Del|MoveFrom|MoveTo)Range|move(?:From|To)Range)(?:Start|End)$/;
+// Where a content control in one of these stands: around rows, cells or text.
+const PLACES = { tbl: "row", tr: "cell", tc: "block", txbxContent: "block" };
 const CONTROL_TYPES = new Set(["text", "richText", "comboBox", "dropDownList", "date", "picture", "docPartObj", "docPartList", "group", "citation",
   "bibliography", "equation", "checkbox", "repeatingSection", "repeatingSectionItem"]);
 
@@ -96,10 +98,12 @@ export function scanWordPart(opened, part) {
       if (!stack.length) {
         if (!["document", "hdr", "ftr", "footnotes", "endnotes"].includes(name)) bad();
         found.prefix = prefixOf(tag);
-        return { name, context: { controls: [], around: [], space: tag.attributes["xml:space"]?.value } };
+        return { name, context: { controls: [], around: [], place: "block", space: tag.attributes["xml:space"]?.value } };
       }
       const outer = parent.context, context = { ...outer, space: tag.attributes["xml:space"]?.value ?? outer.space };
       const frame = { name, tag, context };
+      if (Object.hasOwn(PLACES, name)) context.place = PLACES[name];
+      if (name === "tbl") for (const control of outer.controls) control.holdsTable = true;
       if (name === "txbxContent") Object.assign(context, { box: true, paragraph: null, run: null, cell: null, row: null, table: null, controls: [] });
       else if (tag.uri === MC && tag.local === "AlternateContent") {
         context.alternate = true;
@@ -115,7 +119,7 @@ export function scanWordPart(opened, part) {
       else if (name === "fldSimple") context.field = !/^\s*HYPERLINK\b/i.test(valueOf(tag, "instr") ?? "");
       else if (name === "sectPr" && outer.paragraph) outer.paragraph.section = true;
       else if (RANGE_MARK.test(name) && outer.paragraph) outer.paragraph.marks = true;
-      else if (name === "sdt") openControl(outer, context, frame, parent);
+      else if (name === "sdt") openControl(outer, frame);
       else if (parent.name === "sdtPr" && tag.local !== "rPr") controlProperty(tag, span, parent.control);
       else if (parent.control && parent.name === "sdt" && name === "sdtPr") frame.control = parent.control;
       else if (parent.control && parent.name === "sdt" && name === "sdtContent") {
@@ -155,10 +159,10 @@ export function scanWordPart(opened, part) {
   }, opened.check, opened.label);
   return found;
 
-  function openControl(outer, context, frame, parent) {
+  function openControl(outer, frame) {
     // around: every control this one is in, also through a text box.
     const control = { title: undefined, tag: undefined, type: null, around: outer.around, paragraphs: [], cells: [], runProperties: "", prompt: null, copy: outer.copy, row: outer.row,
-      paragraph: outer.paragraph ?? null, level: outer.paragraph ? "run" : parent.name === "tr" ? "cell" : parent.name === "tbl" ? "row" : "block" };
+      paragraph: outer.paragraph ?? null, level: outer.paragraph ? "run" : outer.place, holdsTable: false };
     for (const around of outer.controls) around.nested = true;
     if (outer.cell && !outer.box) outer.cell.controls.push(control);
     found.controls.push(control);

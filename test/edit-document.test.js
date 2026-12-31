@@ -246,6 +246,12 @@ test("a name written without $ signs is refused, because it moves with the cell 
   }
 });
 
+test("a name that belongs to another sheet is not used for the sheet that was given", () => {
+  const parts = altered(workbookParts(), BOOK, "<definedNames>", '<definedNames><definedName name="Loc" localSheetId="0">Order!$B$3</definedName>');
+  refuses(parts, setCell("Loc", 1, "Work log"), /"Loc" belongs to the sheet "Order", not "Work log"/);
+  for (const sheet of ["Order", undefined]) assert.equal(edit(parts, { cells: [{ sheet, cell: "Loc", value: 1 }] }).changes[0].where, "Order!B3 (Loc)");
+});
+
 test("a table that claims every column gets only the cells it was given", () => {
   const parts = workbookParts();
   parts[TABLE] = parts[TABLE].replaceAll("A6:D8", "A6:XFD8");
@@ -480,6 +486,77 @@ test("a lock or data link on a control holds for everything inside it", () => {
   refused(LOCKED, control(GROUP, inner), fill, /is locked/);
 });
 
+test("a cell inside a control that holds a value is changed through the control", () => {
+  const PROMPT = "<w:showingPlcHdr/>", LIST = '<w:dropDownList w:lastValue="1"><w:listItem w:displayText="Yes" w:value="1"/><w:listItem w:displayText="No" w:value="2"/></w:dropDownList>';
+  const DATE = '<w:date w:fullDate="2025-01-01T00:00:00Z"/>', named = (properties) => `<w:tag w:val="c"/>${properties}`;
+  const tc = (text = "old") => `<w:tc>${wordParagraph(wordRun(text, '<w:rStyle w:val="PlaceholderText"/>'))}</w:tc>`, table = (rows) => `<w:tbl>${rows}</w:tbl>`, tr = (cells) => `<w:tr>${cells}</w:tr>`;
+  const around = {
+    cell: (properties) => wordParts(table(tr(tc("label") + control(properties, tc())))),
+    row: (properties) => wordParts(table(control(properties, tr(tc("label") + tc())))),
+    table: (properties) => wordParts(control(properties, table(tr(tc("label") + tc())))),
+    custom: (properties) => wordParts(table(tr(`<w:customXml w:element="a">${tc("label")}${control(properties, tc())}</w:customXml>`))),
+  };
+  const cell = (text) => ({ replace: [{ table: 1, row: 1, cell: 2, text }] });
+  for (const properties of [LIST, DATE, "<w:text/>", "<w:comboBox/>", "<w:richText/>", ""]) {
+    for (const place of ["cell", "custom"]) refuses(around[place](named(PROMPT + properties)), cell("a\nb"), /cell 2 is inside the content control "c"\. Pass control instead/, "docx");
+  }
+  const filled = word(around.cell(named(PROMPT + LIST)), [{ control: "c", text: "No" }]).read(DOCUMENT);
+  assert.doesNotMatch(filled, /showingPlcHdr|lastValue/);
+  assert.equal(filled.split("PlaceholderText").length, 2, "only the label keeps the style");
+  // Around a row or a table such a control cannot be filled either, so nothing points there.
+  for (const place of ["row", "table"]) {
+    for (const properties of [LIST, DATE, '<w14:checkbox xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"/>']) {
+      refuses(around[place](named(properties)), cell("No"), /"c"\. Gizmo cannot change it\. Ask the user to change it in Word/, "docx");
+      refuses(around[place](named(properties)), { replace: [{ control: "c", text: "No" }] }, /Ask the user to change it in Word/, "docx");
+    }
+    refuses(around[place](named("<w:text/>")), cell("x"), /"c"\. Use find/, "docx");
+    for (const properties of ["", "<w:richText/>", "<w:group/>", "<w:docPartObj/>"]) {
+      const result = word(around[place](named(PROMPT + properties)), cell("x").replace).read(DOCUMENT);
+      assert.ok(result.includes(t("x")), `${place} ${properties}`);
+      assert.doesNotMatch(result, /showingPlcHdr/, "Word would replace the whole table with what is typed next");
+    }
+  }
+  refuses(around.cell(LIST), cell("No"), /"unnamed"\. Gizmo cannot change it/, "docx");
+  refuses(around.cell(named(`<w:lock w:val="contentLocked"/>${LIST}`)), cell("No"), /is locked/, "docx");
+  const two = wordParts(table(tr(control(named(""), tc("label") + tc()))));
+  assert.ok(word(two, cell("x").replace), "a plain control around several cells only groups them");
+});
+
+test("a control that holds a nested table is not flattened", () => {
+  const nested = `<w:tbl><w:tr><w:tc>${wordParagraph(wordRun("a"))}</w:tc><w:tc>${wordParagraph(wordRun("b"))}</w:tc></w:tr></w:tbl>`;
+  const holder = control('<w:tag w:val="c"/>', nested + wordParagraph(wordRun("c")));
+  const boxed = wordParagraph(`<w:r><w:pict><w:txbxContent>${holder}</w:txbxContent></w:pict></w:r>`);
+  for (const body of [`<w:tbl><w:tr><w:tc>${holder}<w:p/></w:tc></w:tr></w:tbl>`, boxed]) refuses(wordParts(body), { replace: [{ control: "c", text: "x" }] }, /holds a table/, "docx");
+});
+
+test("find leaves no detail behind that a control keeps beside its text", () => {
+  const CHECKBOX = '<w14:checkbox xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w14:checked w14:val="1"/></w14:checkbox>';
+  const parts = (properties, content = wordRun("old")) => wordParts(wordParagraph(control(properties, content)));
+  const find = { replace: [{ find: "old", text: "new" }] };
+  refuses(parts('<w:tag w:val="c"/><w:date w:fullDate="2025-01-01T00:00:00Z"/>'), find, /"old" is in a date control.*Pass control instead/, "docx");
+  refuses(parts('<w:date w:fullDate="2025-01-01T00:00:00Z"/>'), find, /"old" is in a date control.*Gizmo cannot change it\. Ask the user/, "docx");
+  refuses(parts(`<w:tag w:val="c"/>${CHECKBOX}`), find, /"old" is in a checkbox.*Gizmo cannot change it\. Ask the user/, "docx");
+  const inner = control('<w:tag w:val="inner"/>', wordRun("old"));
+  refuses(parts('<w:date w:fullDate="2025-01-01T00:00:00Z"/>', inner), { replace: [{ control: "inner", text: "x" }] }, /is in a date control.*Gizmo cannot change it/, "docx");
+  const combo = word(parts('<w:comboBox w:lastValue="1"/>', wordRun("old old")), find.replace).read(DOCUMENT);
+  assert.ok(combo.includes("<w:comboBox/>") && combo.includes(t("new new")));
+  assert.doesNotMatch(word(parts("<w:showingPlcHdr/>", inner), [{ control: "inner", text: "x" }]).read(DOCUMENT), /showingPlcHdr/);
+  assert.doesNotMatch(word(parts('<w:comboBox w:lastValue="1"/>', inner), [{ control: "inner", text: "x" }]).read(DOCUMENT), /lastValue/);
+  // Several changes in one prompt settle it once.
+  const prompt = parts("<w:showingPlcHdr/>", wordRun("one two", '<w:rStyle w:val="PlaceholderText"/>'));
+  assert.doesNotMatch(word(prompt, [{ find: "one", text: "1" }, { find: "two", text: "2" }]).read(DOCUMENT), /showingPlcHdr|PlaceholderText/);
+});
+
+test("two changes to the same empty place are refused as that, not as a fault", () => {
+  const same = /Two of the changes touch the same place/;
+  const empty = (content) => wordParts(wordParagraph(control('<w:alias w:val="Name"/><w:tag w:val="c"/>', "")) + `<w:tbl><w:tr><w:tc>${content}</w:tc></w:tr></w:tbl>`);
+  const at = (text) => ({ table: 1, row: 1, cell: 1, text });
+  refuses(empty("<w:p/>"), { replace: [{ control: "c", text: "a" }, { control: "Name", text: "b" }] }, same, "docx");
+  refuses(empty("<w:p/>"), { replace: [{ control: "c", text: "" }, { control: "c", text: "b" }] }, same, "docx");
+  for (const content of ['<w:p><w:pPr><w:jc w:val="right"/></w:pPr></w:p>', "<w:p></w:p>", "<w:p/>"]) refuses(empty(content), { replace: [at("a"), at("b")] }, same, "docx");
+  assert.ok(word(empty("<w:p/>"), [{ control: "c", text: "a" }, at("b")]));
+});
+
 test("a one-line control takes no line break, and a list only its choices", () => {
   const parts = (properties) => wordParts(wordParagraph(control(`<w:tag w:val="c"/>${properties}`, wordRun("old"))));
   for (const change of [{ control: "c", text: "a\nb" }, { find: "old", text: "a\nb" }]) {
@@ -529,6 +606,16 @@ test("a part that is not written as UTF-8 is not changed", () => {
   for (const declaration of ['encoding="utf-8" ', ""]) assert.ok(word(altered(wordParts(), DOCUMENT, 'encoding="UTF-8" ', declaration), [{ find: "{{Amount}}", text: "5" }]));
 });
 
+test("a part declared as ASCII stays ASCII", () => {
+  for (const encoding of ["US-ASCII", "ascii"]) {
+    const parts = altered(wordParts(wordParagraph(wordRun("{{X}} here"))), DOCUMENT, 'encoding="UTF-8"', `encoding="${encoding}"`);
+    const result = word(parts, [{ find: "{{X}}", text: "caf\u00e9 \u{1F600}" }]);
+    assert.equal(result.read(DOCUMENT), swapped(parts[DOCUMENT], ["{{X}}", "caf&#233; &#128512;"]));
+    assert.equal(parseDocx(result.bytes, none).items[0].text, "caf\u00e9 \u{1F600} here");
+    refuses(altered(parts, DOCUMENT, " here", " h\u00e9re"), { replace: [{ find: "{{X}}", text: "a" }] }, /is written in (?:US-ASCII|ascii), not UTF-8/, "docx");
+  }
+});
+
 test("part names that differ only in case are refused", () => {
   refuses({ ...workbookParts(), "xl/Workbook.xml": "<a/>" }, setCell("A2", 1), /differ only in upper and lower case/);
 });
@@ -566,6 +653,7 @@ test("a mistake anywhere in a changed Word part is caught before it is saved", (
   const mistakes = [["<w:b/><w:color w:val=\"FF0000\"/>", ""], ['<w:bookmarkStart w:id="0" w:name="here"/>', ""], ['w:type="default" r:id="rId3"', 'w:type="default" r:id="rId4"'],
     ['<w:commentRangeStart w:id="1"/>', ""], ['<w:tblStyle w:val="TableGrid"/>', ""], ['<w:pStyle w:val="Heading1"/>', ""], ['<w:ins w:id="9"', '<w:ins w:id="8"'], [t("Offer for Acme"), t("Offer for Acne")],
     [plain("100"), t("100")], [t("Closing line"), plain("Closing line")], ['<w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Jo', '<w:t xml:space="preserve">Jo'], ["</w:tbl>", "</w:tbl><w:p/>"],
+    ['encoding="UTF-8"', 'encoding="ISO-8859-1"'], [' standalone="yes"', ""],
     ['<w:tag w:val="contact"/>', '<w:tag w:val="contact"/><w:showingPlcHdr/>'], ["Closing", "closing"]];
   for (const [from, to] of mistakes) assert.throws(withMistake("docx", wordParts(), request, DOCUMENT, from, to), FAULT, from);
   assert.ok(editDocument({ bytes: packed(wordParts()), format: "docx", request }, none));

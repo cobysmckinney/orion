@@ -1,10 +1,10 @@
-// The check of a changed part: every element, attribute and text in it must
-// be as before, except what the edit names. The part as it was is read with
-// rules that say what the edit was meant to do to it, the part as written is
-// read as it is, and the two must come to the same. The rules are written
-// from what was asked, never from the text the editor spliced in, so a
-// mistake there does not pass. A digest, because a sheet can hold millions
-// of elements.
+// The check of a changed part: its XML declaration and every element,
+// attribute and text in it must be as before, except what the edit names.
+// The part as it was is read with rules that say what the edit was meant to
+// do to it, the part as written is read as it is, and the two must come to
+// the same. The rules are written from what was asked, never from the text
+// the editor spliced in, so a mistake there does not pass. A digest, because
+// a sheet can hold millions of elements.
 import { createHash } from "node:crypto";
 import { walkXml } from "./xml-edit.js";
 
@@ -27,6 +27,8 @@ class Outline {
     this.#hash.update(`${this.#tokens.join("\n")}\n`);
     this.#tokens = [];
   }
+  // What stands before the root element: the XML declaration above all.
+  prolog(text) { this.#add(JSON.stringify([text])); }
   #endText() {
     if (this.#text) this.#add(JSON.stringify(this.#text));
     this.#text = "";
@@ -63,6 +65,7 @@ export function structureOf(xml, { check, label }, rules = {}) {
     open(tag, span, stack) {
       const parent = stack.at(-1);
       if (parent?.dropped) return { dropped: true };
+      if (!parent) outline.prolog(xml.slice(0, span.start));
       const element = { name: tag.name, start: span.start, parent: parent?.element ?? null,
         attributes: new Map(Object.values(tag.attributes).map(({ name, value }) => [name, value])) };
       const plan = rules.open?.(element, outline) ?? {};
