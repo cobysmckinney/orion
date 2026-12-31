@@ -8,7 +8,7 @@ import { browserOperationEffect } from "./browser/operations.js";
 import { isGraphBatch, parseGraphPath, batchRequests } from "./graph/policy.js";
 import { resolveAbsPath } from "./paths.js";
 import { isKnownCause, isSignInCause, runAccounts, runCauses, OTHER_CAUSE } from "./run-causes.js";
-import { asksForSignIn, SHORT_PAGE_TEXT } from "./sign-in-page.js";
+import { asksForSignIn, hasSignInField, BARE_PAGE_TEXT, SHORT_PAGE_TEXT } from "./sign-in-page.js";
 import { unavailableSource } from "./source-coverage.js";
 import { isToolFailure, toolOperationKey } from "./tool-results.js";
 
@@ -35,12 +35,14 @@ function failureCause(name, result) {
 
 const failedStep = (tool, result) => isToolFailure(result, tool) || unavailableSource(result);
 
-// The text of the whole page a browser step returned: its length, or null
-// when it returned none, or only a part of it.
-function pageTextLength({ operation, ref, query } = {}, result) {
-  if (operation === "read") return !ref && !result.offset && Number.isInteger(result.total_chars) ? result.total_chars : null;
+// Whether the whole page a browser step returned has next to nothing on it,
+// or little more than the field a password goes in. False when the step
+// returned no page, or only a part of it.
+function isBarePage({ operation, ref, query } = {}, result) {
+  if (operation === "read") return !ref && !result.offset && Number.isInteger(result.total_chars) && result.total_chars < BARE_PAGE_TEXT;
   const outline = operation === "snapshot" ? result : result.page;
-  return typeof outline?.content === "string" && !query && !outline.offset && outline.next_offset === undefined ? outline.content.length : null;
+  if (typeof outline?.content !== "string" || query || outline.offset || outline.next_offset !== undefined) return false;
+  return outline.content.length < (hasSignInField(outline.content) ? SHORT_PAGE_TEXT : BARE_PAGE_TEXT);
 }
 
 // Only an opened address says which page was asked for. A link or a button
@@ -48,8 +50,7 @@ function pageTextLength({ operation, ref, query } = {}, result) {
 function showsSignIn({ name, args = {} }, result) {
   if (name === "web_fetch") return asksForSignIn({ requestedUrl: args.url, finalUrl: result.final_url });
   if (name !== "browser") return false;
-  const length = pageTextLength(args, result);
-  return asksForSignIn({ requestedUrl: args.url ?? result.url, finalUrl: result.url, short: length !== null && length < SHORT_PAGE_TEXT });
+  return asksForSignIn({ requestedUrl: args.url ?? result.url, finalUrl: result.url, short: isBarePage(args, result) });
 }
 
 // The cause of one result, or null when the step did what it was asked. A

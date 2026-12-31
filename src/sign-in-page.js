@@ -1,8 +1,16 @@
 // Whether a page asks for a sign-in instead of showing what was asked for.
 const SIGN_IN_HOST = /^(?:login|signin|sso|auth|accounts?)\./i;
 const SIGN_IN_PATH = /\/(?:log[-_]?in|sign[-_]?in|sso|saml2?|adfs\/ls|oauth2?\/(?:v[\d.]+\/)?authori[sz]e)(?:[/.]|$)/i;
-// A page with less text than this has next to nothing on it.
+// A page with less text than this is short: a fetched one may be a sign-in
+// page, but so may an invoice or an account's balance.
 export const SHORT_PAGE_TEXT = 2_000;
+// With less than this it has next to nothing on it.
+export const BARE_PAGE_TEXT = 400;
+// The field for a password or a one-time code, as a page's outline shows it
+// (src/browser/page-agent.js).
+const SIGN_IN_FIELD = /\] (?:textbox|spinbutton) "[^"\n]*\b(?:password|passcode|passwort|contraseña|mot de passe|verification code|security code|one-time code)\b/i;
+
+export const hasSignInField = outline => SIGN_IN_FIELD.test(outline);
 
 // By the address's host and path alone.
 export function looksLikeSignIn(address) {

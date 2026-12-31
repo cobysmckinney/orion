@@ -193,6 +193,18 @@ test("a page that asks for a sign-in names the site that was asked for, never th
   const signIn = "https://login.identity.example.invalid/oauth2/authorize?x=1";
   const cause = [{ cause: "sign_in_needed", site: "portal.example.invalid" }];
   assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url: signIn, tab: "t1" }),
+test("a short page on an accounts host is a sign-in page only when it looks like one", () => {
+  const url = "https://accounts.example.invalid/invoices/7", tab = "t1", cause = [{ cause: "sign_in_needed", site: "accounts.example.invalid" }];
+  const invoice = "Invoice 7. Hosting, one month. 12.00 EUR. ".repeat(50).slice(0, 1_500);
+  const opened = browse({ operation: "open", url }, { ok: true, url, tab });
+  const outline = content => browse({ operation: "snapshot", tab }, { ok: true, url, tab, content });
+  assert.deepEqual(seen([opened, browse({ operation: "read", tab }, { ok: true, url, tab, total_chars: invoice.length, offset: 0, text: invoice })]), []);
+  assert.deepEqual(seen([opened, outline(invoice)]), []);
+  assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url, tab, page: { content: invoice } })]), []);
+  assert.deepEqual(seen([opened, outline(invoice.slice(0, 1_000) + '\n[e3] textbox "Email"\n[e4] textbox "Password" value="" required')]), cause);
+  assert.deepEqual(seen([opened, outline('[e1] textbox "Email or phone"\n[e2] button "Next"')]), cause);
+});
+
     browse({ operation: "show", tab: "t1" }, { error: "nobody", not_executed: true, tab: "t1" })]), cause);
   assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url, tab: "t1", certificate_request: { site: "portal.example.invalid" } })]), cause);
   // The single sign-on finished by itself.
