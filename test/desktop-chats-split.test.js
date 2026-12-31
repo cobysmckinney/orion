@@ -211,15 +211,41 @@ const conversations = {
   history: () => groupSessionsByConversation(listSessions()).map(({ id, ids }) => ({ id, ids })),
 };
 
-async function managerWithSessions() {
+async function managerWithSessions(options = {}) {
   const manager = chats.createChatManager({
-    createAgent, send: () => {}, conversations,
+    createAgent, send: () => {}, conversations, ...options,
     agentDependencies: { executeLlmCall: async () => final("ok"), loadCustomTools: async () => [] },
   });
   const first = manager.start();
   await until(() => manager.configured && manager.get(first).agent.ready, "first chat start");
   return { manager, first };
 }
+
+test("another page may open only over the chat in view, with nothing unsent and no question (#1540)", async () => {
+  const browserWaits = [];
+  const { manager, first } = await managerWithSessions({ browserWaiting: () => browserWaits });
+  assert.equal(manager.interruption(first), null);
+  // The user has taken over a tab beside the chat, or answers a question there.
+  browserWaits.push(first);
+  assert.match(manager.interruption(first), /browser/);
+  browserWaits.length = 0;
+  manager.setDraft(first, true);
+  assert.match(manager.interruption(first), /unsent/);
+  manager.setDraft(first, false);
+  const { ui } = manager.get(first);
+  const asked = ui.confirmTool({ name: "write_file", args: {} });
+  assert.match(manager.interruption(first), /question/);
+  ui.cancelModal();
+  await asked;
+  manager.setInView(false);
+  assert.match(manager.interruption(first), /something else/);
+  manager.setInView(true);
+  const { id: second } = manager.create();
+  assert.match(manager.interruption(first), /something else/);
+  assert.equal(manager.interruption(second), null);
+  assert.ok(manager.interruption("chat-gone"));
+  await manager.quitAll();
+});
 
 test("Save, Resume and Delete keep their rules in the chat manager", async () => {
   const { manager, first } = await managerWithSessions();

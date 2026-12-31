@@ -308,6 +308,12 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   (src/labs/store.js) each time. Off means no tools, prompt text, background
   work or model requests; saved data stays. Never move a shipped feature into
   Labs. See docs/maintaining.md, Labs.
+- What Gizmo can say about itself (src/features/gizmo.js, gizmo-open.js, a Lab,
+  #1540) is read in src/self/. Secrets are only configured or not, an address
+  only its host, problems only the listed sentences (src/self/problems.js):
+  never conversation text, tool arguments or log lines. Name a Settings page
+  only through src/desktop/renderer/settings-tabs.js. A new preference gets a
+  row in src/self/preferences.js (test/gizmo-self.test.js checks).
 - Self-contained capabilities (shell session, health, remote hosts, the CSV
   batch ledger, ...) are feature modules in src/features/; the contract is in
   src/features/index.js. A feature reaches dispatch, sessions and recovery only

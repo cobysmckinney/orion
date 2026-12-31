@@ -75,6 +75,7 @@ import { trustSystemCertificates } from '../system-ca.js';
 import { createBrowserManager } from './browser-view.js';
 import { hardenRendererProcesses } from './page-hardening.js';
 import { setBrowserHost, browserHost } from '../browser/host.js';
+import { setGizmoHost } from '../self/host.js';
 import { createArtifactManager } from './artifact-view.js';
 import { createArtifactReview, createArtifactStager } from './artifact-actions.js';
 import { createComparisonActions } from './comparison-actions.js';
@@ -835,6 +836,17 @@ function installUpdateHandlers(scheduler) {
     // Where a new runtime goes when Gizmo is installed under Program Files.
     machineRuntime: machineRuntimeDirectory() });
   handle('update-status', () => updates.view());
+  // What the tools about Gizmo itself ask of the app (src/self/host.js, #1540).
+  setGizmoHost({
+    update: () => updates.view(),
+    openSettings(chatId, { tab, anchor }) {
+      const reason = chats.interruption(chatId);
+      if (reason) return { opened: false, reason };
+      sendEvent({ type: 'open-settings', id: chatId, tab, anchor });
+      return { opened: true };
+    },
+  });
+  onQuit(() => setGizmoHost(null));
   handle('update-check', () => updates.checkNow());
   handle('update-channel', channel => updates.setChannel(channel));
   handle('update-restart', restore => restartFromWindow(scheduler, restore, () => updates.restart()));

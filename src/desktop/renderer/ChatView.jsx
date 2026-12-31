@@ -544,7 +544,8 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
           onCredential={value => actions.answerCredential(chat.id, chat.prompt.id, value)} /></ErrorBoundary>}
       </div>
     </div>
-    <SidePanel key={sideId ?? 'none'} chatId={chat.id} side={chat.side} usage={chat.sessionUsage} closing={closingSide !== null && closingSide === sideId} onClose={closeSide} author={bot?.name} />
+    <SidePanel key={sideId ?? 'none'} chatId={chat.id} side={chat.side} usage={chat.sessionUsage} closing={closingSide !== null && closingSide === sideId} onClose={closeSide} author={bot?.name}
+      onDraft={typed => actions.sideDraft(chat.id, typed)} />
     <footer className="chat-footer">
       {!atBottom && <button type="button" className="jump-latest inline-row" onClick={jumpToLatest}><Icon name="chevron" size={14} /> Jump to latest</button>}
       {!chat.side && summary?.ready && summary.conversationId && !backgroundWork && !workspaceMismatch &&

@@ -1156,6 +1156,18 @@ export function createChatManager(options) {
     return showing;
   }
 
+  // Why showing another page for this chat's task would interrupt the person,
+  // or null (#1540). The task itself may be working: it is the one asking.
+  // Another program may be in front; the page is there when they come back.
+  function interruption(chatId) {
+    const chat = chats.get(chatId);
+    if (!chat || chatId !== activeChatId || !chatInView || !windowVisible) return "The user is looking at something else in Gizmo.";
+    if (hasDraft(chat)) return "The user has an unsent message here.";
+    if (chat.ui.prompting) return "A question here is waiting for the user.";
+    if (browserWaiting().includes(chatId)) return "The browser beside this conversation is waiting for the user, in their hands or downloading.";
+    return null;
+  }
+
   // Makes chats left idle `days` days Done (Settings, General; 0: never).
   // Uses the same browser waits as Finish, including tabs the user
   // has taken over. A caller can supply the waiting ids directly.
@@ -1950,7 +1962,7 @@ export function createChatManager(options) {
     keepSide: (chatId, id) => sideChat(chatId).agent.keepSide(id),
     continueSide: (chatId, id, text) => sideChat(chatId).agent.continueSide(id, text),
     forgetSide: (chatId, id) => sideChat(chatId).agent.forgetSide(id),
-    list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, autoDone, windowShown, windowLeft, setInView, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setDirectory,
+    list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, autoDone, windowShown, windowLeft, setInView, interruption, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setDirectory,
     openSession, resumeInto, deleteConversation, chatWithSession, openBot, closeBot, computerChange, forgetMissingBots,
     botRunFinished: reports.botRunFinished, deliverBotReports: reports.deliverBotReports, anyWorking, anyTaskRunning, assertNoneWorking, providersInUse, settingsChat, afterSettingsChange, quitAll, debugState,
     prepareQuit, drain: handoffs.drain, runningTasks,

@@ -160,6 +160,17 @@ Shows a desktop notification: a Windows toast, notify-send on Linux, or osascrip
 
 For lists that include `more`, a value of `true` means the result is partial. A value of `null` means the app did not confirm whether another page exists. Narrow the query or raise the limit before drawing conclusions about the whole list.
 
+## Gizmo's own settings and status
+
+These read-only tools belong to [Ask Gizmo about itself](desktop.md#ask-gizmo-about-itself), a Lab that ships switched off.
+
+- `gizmo_status()` reports the version, updates, model, approval mode, scheduled tasks, Labs, administrator limits and recent problems.
+- `gizmo_settings(search?)` gives a setting’s value, default, where the value came from and the Settings page that changes it. Without `search` it lists every setting.
+- `gizmo_help(search?, topic?, section?)` searches this manual or reads one topic or section.
+- `open_gizmo_settings(setting)` shows the page in Settings. Only a chat in the desktop app has it, and it changes nothing.
+
+Keys are reported as configured or not configured, and Microsoft 365 application, cloud and tenant values as set or not set. Addresses are the host name only, or “a custom address” for a private or internal one. A model chosen by its path is only its file name. Recent problems are counts of known kinds from the last seven days. The tools never return conversations, tool arguments or log lines.
+
 ## Optional skill tools
 
 These helpers do calculations or interpret supplied evidence on this computer. They appear for the selected bot when you turn on the corresponding [optional skill](skills-and-subagents.md#optional-skills). The conversation, including inputs and results, can still go to the model provider.

@@ -5201,8 +5201,21 @@ try {
   assert.equal(await js("document.getElementById('messages').textContent.includes('What is this task doing?')"), false);
   assert.equal(await js("document.getElementById('stop').hidden"), false);
   await shot('side-question');
+  // A follow-up being typed there is a draft of this chat, so nothing that
+  // spares a draft leaves the page or ends the chat (#1540).
+  const holdsDraft = `window.orion.chats.list().then(view => Boolean(view.chats.find(chat => chat.id === ${JSON.stringify(await selectedChat())}).hasDraft))`;
+  await until(`${holdsDraft}.then(held => !held)`);
+  await js("[...document.querySelectorAll('#side-panel button')].find(button => button.textContent === 'Keep and continue').click()");
+  await until("!!document.querySelector('.side-follow-up input')");
+  await fill('.side-follow-up input', 'And what');
+  await until(holdsDraft);
+  await fill('.side-follow-up input', '');
+  await until(`${holdsDraft}.then(held => !held)`);
+  await fill('.side-follow-up input', 'And what comes next?');
+  await until(holdsDraft);
   await js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))");
   await until("!document.getElementById('side-panel')");
+  await until(`${holdsDraft}.then(held => !held)`);
   await js("document.getElementById('stop').click()");
   await until(`${idle} && !document.querySelector('.turn-active')`);
   assert.match(await js("[...document.querySelectorAll('#messages .message-notice')].at(-1)?.textContent ?? ''"), /Stopped.*cancelled via Stop button/s);
@@ -5381,6 +5394,24 @@ try {
   await js(`window.orion.chats.close(${JSON.stringify(secondChat)})`);
   await until(`!${chatItem(secondChat)} && document.querySelector('[data-chat-id].selected')?.dataset.chatId === ${JSON.stringify(firstChat)}`);
 
+  // The model's tool shows a setting (#1540) unless the user has something
+  // unsent here. Moving there and back leaves the message box as it was.
+  const { default: opener } = await import('../src/features/gizmo-open.js');
+  const openSetting = setting => opener.handlers.open_gizmo_settings({ setting }, { chatId: firstChat, headless: () => false });
+  const settled = () => js('new Promise(resolve => setTimeout(resolve, 250))');
+  await fill('#input', 'An unsent message');
+  await settled();
+  assert.match(openSetting('text size').reason, /unsent message/);
+  assert.equal(await js("document.getElementById('input').value"), 'An unsent message');
+  await fill('#input', '');
+  await settled();
+  assert.deepEqual(openSetting('text size'), { opened: true, where: 'Settings, General, Text size' });
+  await until("document.querySelector('#settings-panel-general #text-size')?.contains(document.activeElement)");
+  await settled();
+  assert.equal(openSetting('theme').opened, false, 'another page already covers the chat');
+  await clickBot('#place-back');
+  await until("!!document.getElementById('input')");
+
   // A small display can start in compact Settings. Exercise the section
   // picker, then hide the sidebar to give the keyboard tabs room to appear.
   const settingsSize = window.getSize();
@@ -5403,7 +5434,7 @@ try {
     await js(control + '.focus()');
     await key({ key: name }, control);
   };
-  assert.equal(await js("[...document.querySelectorAll('.settings-tabs [role=tablist]')].map(list => list.querySelectorAll('[role=tab]').length).join()"), '8');
+  assert.equal(await js("[...document.querySelectorAll('.settings-tabs [role=tablist]')].map(list => list.querySelectorAll('[role=tab]').length).join()"), '9');
   await tabKey('general', 'ArrowDown');
   await until("document.activeElement?.id === 'settings-tab-models' && !!document.querySelector('#settings-providers')");
   assert.equal(await js("!!document.querySelector('#settings-tab-bots, #settings-tab-usage, #settings-tab-safety')"), false);

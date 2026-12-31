@@ -263,6 +263,10 @@ Turning a Lab on takes effect with the next request. While it is off, Gizmo has 
 
 When a feature leaves Labs it is on for everyone and its switch moves to another page of Settings. If you had turned it off, it stays off. Your choices are kept in `labs.json` in the data folder and move with an export. An administrator can [turn off Labs](deploying.md#turn-off-labs).
 
+### Ask Gizmo about itself
+
+With this Lab on, ask Gizmo why your scheduled tasks are paused, which model is active, whether an update is waiting or how to change the text size. It reads its [settings, status and manual](tools.md#gizmos-own-settings-and-status), tells you where to make the change and can open that page of Settings. It stays on the conversation while you have an unsent message or an open question, or while you look at something else, and names the page instead. It works in the terminal and in scheduled runs too, without opening Settings. It changes nothing.
+
 ## Keyboard shortcuts
 
 Use Cmd instead of Ctrl on a Mac, except for Ctrl+Tab. Each works anywhere in the window, also while a page in the browser has the keyboard; none approves or denies a request. Help lists them too.
