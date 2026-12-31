@@ -44,6 +44,7 @@ import { HOST_RESULT_PREFIX, startsWithMarker } from "./context.js";
 import { NETWORK_WAIT_MINUTES } from "./schedule-preview.js";
 import { causesText, causeText, expiredSignIns } from "./run-causes.js";
 import { reportSignIns, signInsReported, signInsWork } from "./sign-in-notices.js";
+import { rememberToolGroups, usedToolGroups } from "./used-tool-groups.js";
 
 const MAIN_PATH = fileURLToPath(new URL("./main.js", import.meta.url));
 // A run's time follows its request's time budget (REQUEST_DEADLINE_MS): the
@@ -346,6 +347,9 @@ function markFinished(job, result, kept = {}) {
       last_session: quiet ? entry.last_session : result.sessionId ?? null,
       last_run_stem: quiet ? job.last_run_stem : runRecordStem(job.id, result.runRecord),
       ...(quiet && { last_run_at: job.last_run_at }),
+      // Counted only for the instruction this run was given.
+      ...(Array.isArray(result.tool_groups) && isSuccess(result.outcome) && entry.prompt === job.prompt &&
+        { used_tool_groups: rememberToolGroups(entry, result.tool_groups) }),
       ...(interrupted && { enabled: false, next_run_at: null, disabled_reason: "paused", watch_revision: randomUUID() }),
       ...kept } : entry));
 }
@@ -1090,8 +1094,12 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   const observations = keepsTaskHistory(job) ? observeTask(startedAt, requiredSources) : null;
   const brief = requiredSources ? (await import("./briefing-run.js")).createBriefingRun(job, { onItems: observations?.briefItems }) : null;
   const steps = (await import("./step-causes.js")).observeCauses();
+  const { toolGroupOf } = await import("./toolsets.js");
+  const groups = new Set();
   const ui = createHeadlessUI({ job, started, onToolFinished(tool, result) {
     steps.observe(tool, result);
+    const group = toolGroupOf(tool.name);
+    if (group && result && !result.error && !result.not_executed) groups.add(group);
     const pageFailures = brief?.observe(tool, result);
     observations?.observe(tool, result, pageFailures);
     event?.observe(tool, result);
@@ -1106,7 +1114,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     return Boolean(current && current.created_at === job.created_at && ownerOf(current) === ownerOf(job) &&
       current.workspace === job.workspace && current.prompt === job.prompt && current.history_generation === job.history_generation);
   };
-  const agent = createAgent(ui, { headless: true, scheduledJob: job.id, scheduledBot: ownerOf(job), scheduledPrompt: job.prompt, machinePolicy: policy, learningEligible,
+  const agent = createAgent(ui, { headless: true, scheduledJob: job.id, scheduledBot: ownerOf(job), scheduledPrompt: job.prompt, usedToolGroups: usedToolGroups(job), machinePolicy: policy, learningEligible,
     scheduledApprovalMode: jobRunMode(job), excludeTools: CLIPBOARD_TOOL_NAMES,
     ...((brief || isBriefFollowUp(job)) && { readOnly: true, admitTool: brief?.admit }),
     ...(automatic && { automaticRun: automatic.key }), ...work?.dependencies });
@@ -1229,7 +1237,8 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   const working = steps.working();
   if (working.length) await signInsWork(new Map(working.map(account => [account, Date.now()])));
   if (notify) await announceRun(job, { message, signIns }, notify);
-  return { outcome, sessionId, runRecord, reply: reply.slice(0, 2_000), error: reportErrors[0], ...(message && { notice: { message } }), ...(signIns.length && { sign_ins: signIns }) };
+  return { outcome, sessionId, runRecord, reply: reply.slice(0, 2_000), error: reportErrors[0], ...(message && { notice: { message } }), ...(signIns.length && { sign_ins: signIns }),
+    ...(!work && { tool_groups: [...groups] }) };
 }
 
 async function useOwnersBrowser() {

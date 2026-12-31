@@ -59,6 +59,8 @@ function initialState() {
     conversationKept: false,
     resumeNotice: "",
     skillAuthoringName: "",
+    // The user's open request for a skill (src/learning/skill-request.js).
+    skillRequest: null,
     // The /learn task of this chat, if any: { source, taskId }. Skills are
     // saved under names the model chooses only while that task is the active
     // one (see learningSource in command-handlers.js).

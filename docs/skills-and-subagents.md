@@ -90,7 +90,7 @@ The [local helpers](tools.md#optional-skill-tools) work on every platform. On Wi
 
 **Learn from my work** controls what Gizmo infers during chat, after a task and on scheduled runs. In **Auto**, Gizmo can save new lessons and you can undo them. Updates to handwritten skills and changes based on incomplete information wait for review. **Suggest** puts proposed memories, skills and notebook changes together on the selected bot’s **Skills** page. You can also review the same memory proposals on **Memory**. If a proposal goes out of date while you edit it, your text stays there to copy, but you can no longer approve it. Unsaved edits to skills and suggestions stay when you open another page. Closing or restarting Gizmo discards them. **Off** stops new inferences, and you can still save a workflow yourself. Standing instructions from chats wait for your review unless you choose **Auto** yourself. Switching to Auto never approves a pending suggestion.
 
-To keep a procedure yourself, choose **Reuse this task** on a completed reply. Review the steps and choose **Save skill**. This saves version 1 for the bot that handled the reply, even with learning off. Your administrator can disable skill saving. Gizmo still checks for unsafe text and duplicate names. Skills you save this way or with `/author-skill` are marked as yours so future automatic updates wait for your review.
+To keep a procedure yourself, choose **Reuse this task** on a completed reply. Review the steps and choose **Save skill**. This saves version 1 for the bot that handled the reply, even with learning off. Your administrator can disable skill saving. Gizmo still checks for unsafe text and duplicate names. Skills you save this way, by asking or with `/author-skill` are marked as yours so future automatic updates wait for your review.
 
 After a finished task with at least five tool calls, a correction from you, a skill whose steps failed and were then fixed, or “remember how to do this”, one background model call reviews a redacted record of the task. It uses the same provider and model with up to 2,000 output tokens and may create or update a personal skill or save a memory for that bot.
 
@@ -108,6 +108,12 @@ If the review stops or fails, Gizmo reports any proposals already waiting for yo
 
 Recall masks recognized credentials in titles and excerpts before sending them to the model. Your local conversation keeps its original title. The search covers up to 2,000 records for the bot, giving the latest save of each conversation priority over older copies. If the index is still updating, repeating a search checks more records. A separate notice says when older saves fall outside the limit.
 
+## Asking for a skill
+
+Ask in your own words, for example “make a skill out of how we just checked these invoices” or “turn this PDF into a skill”. The bot drafts the skill and shows you its full text with the name. Nothing is saved until you approve it, in every approval mode, and a scheduled run cannot save one. The skill goes to that bot’s skills folder as version 1 and `/skills undo <name>` removes it.
+
+This only adds skills. To change one you have, ask for the change (“add a step to my invoice skill”). The same safety checks apply as for `/learn`. For a whole folder of documents, use `/learn`, which saves each skill without asking. To be interviewed about a task first, use `/author-skill`.
+
 ## Learning from documents: /learn
 
 `/learn <what to learn from>` has Gizmo learn from something and save it as skills, so it can do that work the way the source says:
@@ -122,7 +128,7 @@ You can describe a folder of manuals, a document (text, PDF, Word, Excel, PowerP
 
 Each skill has the built-in workflows' shape (When to use, Before starting, Procedure, Pitfalls, Verification), ends with the document it came from, and keeps the source's order, roles, thresholds and required approvals as steps where Gizmo stops and asks; nothing the source does not say is added. Gizmo then follows a learned skill whenever a task matches it.
 
-During a `/learn` task, the bot saves skills automatically subject to your safety rules and lists them in its report. Continue with `/continue`. A new message ends the learning task. Outside that task, `save_skill` asks for confirmation. Learning a changed source again updates the same skills and keeps earlier versions for `/skills undo <name>`. Background reviews can suggest changes to a skill learned from a source, but only you can approve them. The curator leaves these skills alone. In the desktop app, choose **Skills → Add skill → Teach from a source**.
+During a `/learn` task, the bot saves skills automatically subject to your safety rules and lists them in its report. Continue with `/continue`. A new message ends the learning task. Outside that task, each new skill asks for confirmation. Learning a changed source again updates the same skills and keeps earlier versions for `/skills undo <name>`. Background reviews can suggest changes to a skill learned from a source, but only you can approve them. The curator leaves these skills alone. In the desktop app, choose **Skills → Add skill → Teach from a source**.
 
 ## Teaching a skill: /author-skill
 

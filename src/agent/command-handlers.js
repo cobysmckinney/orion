@@ -104,6 +104,7 @@ export function installCommandHandlers(ctx) {
       // workspace when it had none).
       const directoryWarning = ctx.restoreDirectory(saved.directory);
       ctx.skillAuthoringName = "";
+      ctx.skillRequest = null;
       ctx.skillLearning = null;
       ctx.conversationId = saved.conversationId;
       ctx.recoveryId = nextRecoveryId;
@@ -436,6 +437,7 @@ export function installCommandHandlers(ctx) {
     const spaceIndex = trimmed.search(/\s/);
     const name = spaceIndex === -1 ? trimmed : trimmed.slice(0, spaceIndex);
     ctx.skillAuthoringName = name;
+    ctx.skillRequest = null;
     const description = spaceIndex === -1 ? "" : trimmed.slice(spaceIndex + 1).trim();
 
     if (ui.viewMode === "splash") ui.enterConversation();
@@ -461,7 +463,7 @@ export function installCommandHandlers(ctx) {
       `about 5,000 characters, and save it with save_skill for the name ${name}, then show ` +
       "me the result and ask if it looks right.";
 
-    await ctx.runTurn(seedMessage, current, files);
+    await ctx.runTurn(seedMessage, current, { ...files, authoring: true });
   }
 
   // What the running /learn task learns from, or "". The authority to save
@@ -477,6 +479,7 @@ export function installCommandHandlers(ctx) {
   // GIZMO TURN CONTEXT while the task runs (src/learning/from-source.js).
   async function learnCommand(source, current, files) {
     ctx.skillAuthoringName = "";
+    ctx.skillRequest = null;
     ctx.skillLearning = null;
     const previousTaskId = ctx.activeTaskEvidence?.taskId;
     const turn = ctx.runTurn(`/learn ${source}`, current, files);

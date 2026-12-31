@@ -14,6 +14,7 @@
 import { recordDiagnostic } from "../diagnostics.js";
 import { publicCloudName, PUBLIC_CLOUD_NAMES, DEFAULT_PERMISSIONS } from "../graph/clouds.js";
 import { SIGN_IN_METHODS, sameGraphAccount } from "../graph/session.js";
+import { accountWork, asksForApp } from "../account-cues.js";
 import { sharedGraphConnection } from "../graph/connection.js";
 import { checkOutlook, watchView } from "../graph/outlook-watch.js";
 import { batchRequests, classifyGraphRequest, graphInspectionKey, isGraphBatch, normalizeMethod, parseGraphPath,
@@ -25,6 +26,7 @@ import { todoListReason } from "../graph/todo-lists.js";
 import { isAdminConsentError } from "../graph/oauth.js";
 import { toolDefinition as definition, param } from "./tool-definition.js";
 
+const MICROSOFT_APPS = ["Outlook", "OneDrive", "Microsoft 365", "Office 365", "Microsoft To Do"];
 const megabytes = (bytes) => `${Math.round(bytes / 1_000_000)} MB`;
 
 const SIGN_IN_PARAMETERS = {
@@ -257,6 +259,8 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
       }),
   ];
 
+  const ready = ({ allows, offers } = {}) => (!offers || offers("graph_request")) && (!allows || allows("graph_status")) && session.status().signedIn;
+
   return {
     name: "msgraph",
     jobKinds: { outlook: {
@@ -288,6 +292,12 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
       return { title: "Microsoft 365", text: signedIn ? `Signed in (${publicCloudName(account.cloud)}). The user's mail, calendar, contacts, tasks and OneDrive are available through the graph tools (load_tools graph).` : "" };
     },
     guidance: GUIDANCE,
+    groupReady: (_state, access) => ready(access),
+    requiredGroups(_state, { userText, request = userText, access } = {}) {
+      const { mail, calendar } = accountWork(request, "microsoft");
+      const asked = mail || calendar || MICROSOFT_APPS.some(name => asksForApp(request, name));
+      return asked && ready(access) ? ["graph"] : [];
+    },
     // Long-lived Gizmo processes keep the sign-in fresh while they run.
     background: () => connection.start(),
   };

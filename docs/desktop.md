@@ -124,6 +124,8 @@ For steps that need your approval, a card appears above the message box. Select 
 
 Typing a filename or a path leaves it as ordinary text. Choose **Collapse paths** in a draft or a message to shorten long paths just there. **Expand paths** restores the full spelling. In a draft, click a shortened label to edit the original path. Sending and copying keep the full paths either way. Only files you attach appear as attachments. Typing a paperclip and a filename adds text, and Up recalls that text along with your message.
 
+Without a folder of its own, a chat works in the folder Gizmo was started in: your home folder from a shortcut, or a project when you ran `gizmo desktop` there. The desktop app uses your home folder instead when it was started in the Windows folder, Gizmo's install folder or the top of a drive, as Windows does at sign-in.
+
 Choose **Work in a folder…** from the **+** menu. The folder appears under the message box. Relative paths and shell commands then start there. Use **×** to return to the bot’s usual working folder.
 
 The folder stays with the saved conversation across restarts and `/new`. You can only change it while the bot is idle. Changing it ends the current shell session, so the next command starts in the new folder. Open (the folder's name, or Open Gizmo's workspace without a chosen folder) in the **+** menu shows that folder in the file manager.

@@ -92,6 +92,7 @@ import { browserRunServer } from '../browser/run-channel.js';
 import { createDictationController, microphonePermissions, workerEnvironment } from './dictation.js';
 import { WORKER_PATH as DICTATION_WORKER } from '../dictation/transcriber.js';
 import { isExistingDirectory } from '../workspace.js';
+import { leaveSystemFolder } from '../start-folder.js';
 import { helpTopics, helpTopic, MAX_HELP_QUERY_CHARS } from '../help-topics.js';
 import { createZoomStore, nextZoomLevel, scaleBounds, textSizeLevel, textSizeView, validPanelBounds } from './zoom.js';
 import { applyTheme, windowBackground } from './theme.js';
@@ -113,6 +114,10 @@ import { readJobs, SCHEDULING_PAUSED } from '../schedule.js';
 import { checkRendererError, crashLoop, crashPageAction, createReportGate, rendererIncidentError } from './renderer-errors.js';
 import { startWatchdog } from '../watchdog.js';
 import { livePowerShellHosts } from '../ps-session.js';
+
+// The start folder is the default workspace. Windows starts the sign-in entry
+// in System32 (#1600): leave it first, before anything reads the workspace.
+leaveSystemFolder();
 
 // Company root certificates from the Windows store, for HTTPS on work networks
 // (model APIs and updates), as a browser would trust them.

@@ -184,9 +184,16 @@
 //                chat reopens its last conversation, however old).
 //   requiredGroups(state, turn): ids of on-demand tool groups this chat's turns
 //                need loaded (a bot's chat needs the bots tools), optional.
-//                turn is { userText }: the initial message or a follow-up, so a
-//                feature can load its group on cues in it (the browser's
-//                tools for a website task).
+//                turn is { userText, request, access }: the initial message or
+//                a follow-up, so a feature can load its group on cues in it (the
+//                browser's tools for a website task). request is the same, or a
+//                scheduled task's instruction without the text around it. A group for an account
+//                loads only when it is connected and this bot may use it:
+//                access is { headless(), allows(name, args), offers(name) }.
+//                Loading a group grants nothing. Every call is still checked.
+//   groupReady(state, access): optional. false when the feature's group cannot
+//                be used now (no connected account), so a scheduled task does
+//                not load it because its earlier runs used it.
 //   conversationRestored(state): a saved conversation was restored into the
 //                chat (/resume) and its history is on screen, optional. For
 //                what a feature shows beside the conversation: the session
@@ -506,7 +513,17 @@ export function featureRequiredGroups(states = {}, turn = {}, features = activeF
   for (const feature of features) {
     try { ids.push(...(feature.requiredGroups?.(states[feature.name], turn) ?? [])); } catch { /* best effort */ }
   }
-  return ids;
+  return [...ids, ...earlierGroups(states, turn, features).filter((id) => !ids.includes(id))];
+}
+
+// The groups a scheduled task's earlier runs used (src/used-tool-groups.js)
+// that this run can use as well.
+function earlierGroups(states, { usedGroups = [], access }, features) {
+  return usedGroups.filter((id) => {
+    const owners = features.filter((feature) => feature.group?.id === id);
+    if (!owners.some((feature) => (feature.definitions ?? []).some((definition) => access?.offers(definition.function.name)))) return false;
+    try { return owners.every((feature) => feature.groupReady?.(states[feature.name], access) !== false); } catch { return false; }
+  });
 }
 
 // Handlers bound to one agent's feature state. extras: { ui, headless, taskId,

@@ -297,10 +297,12 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   SOPs, a document, a page or a described workflow and save skills from it. It
   is an ordinary turn of the one engine, not an importer: the chat shows what
   the user typed and the standards travel in GIZMO TURN CONTEXT, so compaction
-  cannot drop them. `save_skill` takes model-chosen names only while that task
-  is the active one, runs every skill through the learning safety checks, and
-  writes through the versioned skill store (history, undo). Its saves follow
-  the applicable approval rules. Outside `/learn`, `save_skill` always asks. The learning
+  cannot drop them. `save_skill` runs every skill through the learning safety
+  checks and writes through the versioned skill store (history, undo). In a
+  `/learn` task its saves follow the applicable approval rules and may update
+  a skill. Outside `/learn`, when the user asks for a skill in plain words
+  (src/learning/requested-skill.js), `save_skill` always asks with the full
+  text and only creates new skills. The learning
   loop and the curator never rewrite, merge or archive a skill that has a
   `source`.
 - Experimental features ship switched off as Labs (src/labs/list.js, #1537): a

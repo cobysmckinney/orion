@@ -46,6 +46,8 @@ export function qualifyTurn(info, config) {
   if (info.kind !== "turn") return { qualifies: false, reason: "not_a_task" };
   if (info.headless && !config.scheduled) return { qualifies: false, reason: "scheduled" };
   if (!isCompleted(info.outcome)) return { qualifies: false, reason: "not_successful" };
+  // The bot wrote this work down as a skill already, and the user reviewed it.
+  if (info.toolLog?.some((entry) => entry.name === "save_skill" && !entry.failed)) return { qualifies: false, reason: "skill_saved" };
   const calls = workCalls(info.toolLog);
   const succeeded = calls.filter((call) => !call.failed).length;
   if (!succeeded) return { qualifies: false, reason: "no_work" };

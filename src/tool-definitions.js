@@ -13,6 +13,7 @@ import { isLabOn } from "./labs/store.js";
 import { ASK_USER_DEFINITION, ASK_USER_NAME } from "./agent/ask-user.js";
 import { MARK_DONE_DEFINITION, MARK_DONE_NAME } from "./agent/mark-done.js";
 import { sourceSkillApprovalText } from "./learning/from-source.js";
+import { requestedSkillApproval, requestedSkillPreflight } from "./learning/requested-skill.js";
 import { overwriteApprovalDetail, deleteApprovalDetail } from "./file-change-preview.js";
 import { toolDefinition, param } from "./features/tool-definition.js";
 
@@ -121,14 +122,15 @@ export const ALL_TOOL_DEFINITIONS = withFeatureParameters([
     }, ["handle"]),
   toolDefinition("save_skill",
     // Sent with every request: keep it no longer than it is.
-    "Save a personal workflow. /author-skill: the active name only, once the user confirmed the steps; never overwrites. /learn: each learned skill; an existing name updates it.",
+    "Save a new skill when the user asks for one in any words or accepts your offer; first load manage_skills for the format. They review the text before it is saved. /author-skill: the active name only, once the user confirmed the steps. /learn: each learned skill; only there an existing name updates it.",
     {
-      name: param.string("Skill name (lowercase-dashed for /learn)."),
+      name: param.string("Skill name, lowercase-dashed."),
       content: param.string("The complete Markdown workflow."),
     }, ["name", "content"], {
       // A /learn save says whether it adds a skill or replaces one.
       approvalDetail: (args, context) => (context?.learningSource
-        ? { approval_text: sourceSkillApprovalText(args, { source: context.learningSource }) } : null),
+        ? { approval_text: sourceSkillApprovalText(args, { source: context.learningSource }) } : requestedSkillApproval(args, context)),
+      preflight: requestedSkillPreflight,
       subagents: false,
       // Exclusive skill installation checks itself: not a task-record action.
       evidence: false,

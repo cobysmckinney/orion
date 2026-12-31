@@ -121,8 +121,8 @@ export function buildRuntimeContext(
     "never secrets or temporary task state. Edit or delete wrong entries on request.\n" : "") +
     (offered("update_plan") ? "- Plans: for tasks with three or more steps, keep a checklist with update_plan.\n" : "") +
     (offered("task_notes") ? "- Notes: record findings you will need later, with their sources, using task_notes; older turns may be compacted away.\n" : "") +
-    (offered("use_skill") ? "- Workflows: load one that fits the task with use_skill (see SKILLS & WORKFLOWS); offer to capture a " +
-    "repeatable workflow with /author-skill.\n" : "") +
+    (offered("use_skill") ? "- Workflows: load one that fits the task with use_skill (see SKILLS & WORKFLOWS)" +
+    (offered("save_skill") ? "; save a repeatable workflow with save_skill when asked, or offer to" : "") + ".\n" : "") +
     (offered("delegate_task") ? "- Subagents: delegate_task hands a self-contained task to a subagent with its own " +
     "context (researcher and verifier only read; worker can make changes under the usual approvals). " +
     "Use them to keep bulky reading out of this conversation, to run independent pieces of work in " +
