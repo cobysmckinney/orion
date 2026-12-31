@@ -20,6 +20,8 @@ const { allSettings, settingsTarget } = await import("../src/self/settings.js");
 const { PREFERENCES } = await import("../src/self/preferences.js");
 const { recentProblems } = await import("../src/self/problems.js");
 const { gizmoStatus } = await import("../src/self/status.js");
+const { shownProvider } = await import("../src/self/shown-values.js");
+const { readProviders, saveProvider } = await import("../src/providers.js");
 const { MAX_SECTION_CHARS } = await import("../src/self/manual.js");
 const { setGizmoHost } = await import("../src/self/host.js");
 const { PREFERENCE_KEYS } = await import("../src/desktop/preferences.js");
@@ -123,6 +125,33 @@ test("a tenant, a local model's folder and a private address are not repeated", 
     for (const key of ["GRAPH_TENANT", "GRAPH_CLIENT_ID", "GRAPH_CLOUD", "MODEL", "API_URL"]) { if (key in env) process.env[key] = env[key]; else delete process.env[key]; }
     rmSync(join(CONFIG_DIR, "providers.json"), { force: true });
   }
+});
+
+test("a provider's name does not give away a private host", () => {
+  const path = join(CONFIG_DIR, "providers.json");
+  const shown = (id) => status({}, { model: () => ({ model: "fixture", providerId: id }) }).model.provider;
+  const save = (fields) => { saveProvider({ kind: "api", model: "fixture", apiKey: "k", ...fields }); return readProviders().providers.at(-1).id; };
+  const fresh = (fields) => { rmSync(path, { force: true }); return save(fields); };
+  try {
+    // Unnamed: called by its host, which is cut to 40 characters.
+    assert.equal(shown(fresh({ apiUrl: `http://${MARK}-workstation.engineering.building-seven.internal/v1` })), "a custom address");
+    // An edited address keeps the old host as the name.
+    for (const host of [`${MARK}-pc.internal`, `${MARK}-pc`, "10.1.2.3", "[fd00::1]", `${MARK}-workstation.engineering.building-seven.internal`]) {
+      const id = fresh({ apiUrl: `http://${host}/v1` });
+      const { name } = readProviders().providers.find((entry) => entry.id === id);
+      save({ id, name, apiUrl: "https://api.openai.com/v1" });
+      assert.equal(readProviders().providers.find((entry) => entry.id === id).name, name, "the saved name stays");
+      assert.equal(shown(id), "api.openai.com", host);
+      save({ id, name, apiUrl: "http://10.9.9.9/v1" });
+      assert.equal(shown(id), "a custom address", host);
+    }
+    // Names people choose, and public hosts, are shown.
+    for (const name of ["Work", "My server", "Qwen 2.5", "OpenRouter", "Lab: main", "api.example.com"]) {
+      assert.equal(shown(fresh({ name, apiUrl: "http://10.1.2.3/v1" })), name);
+    }
+    assert.equal(shownProvider({ kind: "codex", name: "Codex", apiUrl: "" }), "Codex");
+    assert.equal(shownProvider({ kind: "claude", name: `${MARK}.internal`, apiUrl: "" }), "Claude Code");
+  } finally { rmSync(path, { force: true }); }
 });
 
 test("a name for Settings as a whole opens General, and a page's name its page", () => {
