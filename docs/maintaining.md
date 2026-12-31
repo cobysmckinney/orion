@@ -343,6 +343,8 @@ Open work is tracked in GitHub issues. These were considered and dropped; reopen
 
 - Packaging Gizmo as a standalone executable. Gizmo runs from source. GitHub Releases hosts the archives, and Pages serves the signed manifests under `releases/`. The `content/` tree supports upgrades from 6.4 and earlier.
 - More than 100 receipts per task, OCR, and charts or media in documents: outside the bounded-extraction goal; limits are reported honestly.
+- Operating-system isolation for `run_shell` on Windows (#1603): it needs a signed helper program, which application whitelisting would have to approve, or `Add-Type`, which Constrained Language Mode blocks. Approvals stay Gizmo's boundary, and [the documentation says so](approvals.md#what-an-approval-does-not-limit).
+- Internal addresses in `web_fetch` (#1628): it runs without approval, so text on a public page could steer it into the network. Internal pages belong in Gizmo's browser.
 - Automatic takeover of a stale scheduler lock while a task it started still runs: failing closed is the right default.
 - Throttling subagents under rate-limit pressure: it would become a second retry policy.
 - Character-span citations in subagent reports: reports already cite only sources the subagent read, checked by Gizmo.
