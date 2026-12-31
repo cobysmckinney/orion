@@ -15,7 +15,8 @@ const { MAX_GUESTS_AT_ONCE } = await import("../src/agent/bot-board.js");
 const { guestPace } = await import("../src/agent/guest-pace.js");
 const { addApprovalRule } = await import("../src/approvals.js");
 const { finishReply } = await import("../src/api.js");
-const { createBot } = await import("../src/bots.js");
+const { createBot, updateBot } = await import("../src/bots.js");
+const { createPreferences } = await import("../src/desktop/preferences.js");
 
 beforeEach(() => {
   process.env.TOOL_MODE = "native";
@@ -34,7 +35,7 @@ async function until(check) {
 const rateLimit = () => Object.assign(new Error("Private limit details"), { status: 429, failureKind: "rate_limit" });
 
 // Every guest request waits until the test answers it: reply(bot, content).
-async function board(t, names, { text = "Independently check the claim with ", respond, approval, only = names, before } = {}) {
+async function board(t, names, { text = "Independently check the claim with ", respond, approval, only = names, before, group } = {}) {
   const bots = names.map(name => createBot({ name, mission: name + " own mission" }));
   const requests = [], events = [], open = new Map();
   let working = 0, most = 0;
@@ -59,8 +60,9 @@ async function board(t, names, { text = "Independently check the claim with ", r
     } });
   await agent.start();
   t.after(() => agent.quit());
-  before?.();
-  const message = text + only.map(name => "@" + name).join(" ") + ".";
+  before?.(bots);
+  if (group) await createPreferences().set({ botGroups: [{ id: "group-12345678", name: group, botIds: bots.map(bot => bot.id) }] });
+  const message = text + (group ? "@" + group : only.map(name => "@" + name).join(" ")) + ".";
   const work = agent.submit(message, { board: invitedBots(message, null, bots.filter(bot => only.includes(bot.name)).map(bot => bot.id)) });
   return { agent, requests, events, work, most: () => most, asked: () => requests.map(request => request.bot),
     async reply(bot, content) {
@@ -72,6 +74,18 @@ async function board(t, names, { text = "Independently check the claim with ", r
 }
 const steps = (events, type) => events.filter(event => event.type === type && (event.step?.name ?? event.name) === "bot_board");
 const noteOf = agent => agent.conversation.at(-1).content;
+// Answers each visit of a bot with the next line of its script.
+function script(lines) {
+  const visits = new Map();
+  return ({ bot }) => {
+    if (!bot) return null;
+    const visit = visits.get(bot) ?? 0;
+    visits.set(bot, visit + 1);
+    assert.ok(lines[bot]?.[visit], `unexpected visit ${visit + 1} of ${bot}`);
+    return answer(lines[bot][visit]);
+  };
+}
+const visitTo = (requests, bot, n) => requests.filter(request => request.bot === bot)[n - 1].text;
 
 test("independent reviewers start together, three at once, and their posts keep the picked order", { timeout: 10_000 }, async t => {
   const names = ["Alder", "Birch", "Cedar", "Dogwood"];
@@ -213,7 +227,7 @@ test("questions and invitations from guests that finished together go out one at
   const names = ["Alder", "Birch", "Cedar"];
   const invited = [], visits = new Map();
   let first = 0;
-  const { requests, work, reply, asked } = await board(t, [...names, "Extra"], { only: names,
+  const { agent, requests, work, reply, asked } = await board(t, [...names, "Extra"], { only: names,
     respond({ bot, working }) {
       if (!bot) return null;
       const visit = (visits.get(bot) ?? 0) + 1;
@@ -233,10 +247,152 @@ test("questions and invitations from guests that finished together go out one at
   assert.deepEqual(invited, ["@Extra"]);
   assert.deepEqual(asked().slice(0, 3), names);
   // Nobody replies more than twice, even when two ask each other.
-  assert.deepEqual(asked().slice(3), ["Birch", "Alder", "Extra", "Cedar", null]);
-  assert.match(requests[3].text, /which room\?/);
-  assert.match(requests[4].text, /which day\?/);
-  assert.match(requests.at(-1).text, /Alder visit 2.*Extra visit 1.*Cedar visit 2/);
+  assert.deepEqual(asked().slice(3), ["Extra", "Cedar", "Birch", "Alder", null]);
+  assert.match(visitTo(requests, "Cedar", 2), /Extra visit 1/);
+  assert.match(visitTo(requests, "Birch", 2), /which room\?/);
+  assert.match(visitTo(requests, "Alder", 2), /which day\?.*Birch visit 2/);
+  assert.match(requests.at(-1).text, /Extra visit 1.*Cedar visit 2.*Birch visit 2.*Alder visit 2/);
+  // Alder's answer came after Birch had used both posts.
+  assert.match(noteOf(agent), /@Birch finished before the answer to its question\.$/);
+});
+
+test("a chain of questions is answered from its end, through an invited bot", { timeout: 10_000 }, async t => {
+  const { agent, requests, work, asked } = await board(t, ["Alder", "Birch", "Extra"], { only: ["Alder", "Birch"], approval: async () => true,
+    respond: script({ Alder: ["@Birch, what is the total?", "Alder has the total."], Birch: ["@Extra, what is the fee?", "The total is $113."],
+      Extra: ["The fee is $18."] }) });
+  await work;
+  assert.deepEqual(asked(), ["Alder", "Birch", "Extra", "Birch", "Alder", null]);
+  assert.match(visitTo(requests, "Birch", 2), /what is the total\?.*The fee is \$18/);
+  assert.match(visitTo(requests, "Alder", 2), /The total is \$113/);
+  assert.equal(noteOf(agent), "Combined.");
+});
+
+test("a chain of questions is answered from its end, between the picked bots", { timeout: 10_000 }, async t => {
+  const { agent, requests, work, asked } = await board(t, ["Alder", "Birch", "Cedar"], {
+    respond: script({ Alder: ["@Cedar, what is the total?", "Alder has the total."], Birch: ["Birch read the terms.", "The fee is $18."],
+      Cedar: ["@Birch, what is the fee?", "The total is $113."] }) });
+  await work;
+  assert.deepEqual(asked(), ["Alder", "Birch", "Cedar", "Birch", "Cedar", "Alder", null]);
+  assert.match(visitTo(requests, "Cedar", 2), /what is the total\?.*The fee is \$18/);
+  assert.match(visitTo(requests, "Alder", 2), /The total is \$113/);
+  assert.equal(noteOf(agent), "Combined.");
+});
+
+test("three bots that ask in a circle reply in a fixed order and the note names who missed its answer", { timeout: 10_000 }, async t => {
+  const { agent, requests, work, asked } = await board(t, ["Alder", "Birch", "Cedar"], {
+    respond: script({ Alder: ["@Birch, which day?", "Alder ends."], Birch: ["@Cedar, which room?", "Monday."], Cedar: ["@Alder, which floor?", "Room 4."] }) });
+  await work;
+  assert.deepEqual(asked(), ["Alder", "Birch", "Cedar", "Cedar", "Birch", "Alder", null]);
+  assert.match(visitTo(requests, "Birch", 2), /Room 4/);
+  assert.match(visitTo(requests, "Alder", 2), /Monday/);
+  assert.equal(noteOf(agent), "Combined.\n\nNote: @Cedar finished before the answer to its question.");
+});
+
+test("an invited bot that asks back still gets its answer", { timeout: 10_000 }, async t => {
+  const { agent, requests, work, asked } = await board(t, ["Alder", "Birch", "Extra"], { only: ["Alder", "Birch"], approval: async () => true,
+    respond: script({ Alder: ["@Extra, what is the fee?", "It ships to Oslo."], Birch: ["Birch read the terms."],
+      Extra: ["@Alder, where does it ship?", "The fee to Oslo is $18."] }) });
+  await work;
+  assert.deepEqual(asked(), ["Alder", "Birch", "Extra", "Alder", "Extra", null]);
+  assert.match(visitTo(requests, "Extra", 2), /ships to Oslo/);
+  assert.match(requests.at(-1).text, /fee to Oslo is \$18/);
+  assert.match(noteOf(agent), /@Alder finished before the answer to its question\.$/);
+});
+
+test("a declined invitation does not hold up a bot that was asked", { timeout: 10_000 }, async t => {
+  const { agent, requests, work, asked } = await board(t, ["Alder", "Birch", "Extra"], { only: ["Alder", "Birch"],
+    respond: script({ Alder: ["@Birch, what is the total?", "Alder has the total."], Birch: ["@Extra, what is the fee?", "The total is $95 without the fee."] }) });
+  await work;
+  assert.deepEqual(asked(), ["Alder", "Birch", "Birch", "Alder", null]);
+  assert.match(visitTo(requests, "Alder", 2), /\$95 without the fee/);
+  assert.match(requests.at(-1).text, /what is the fee\?/);
+});
+
+test("a post that starts with its author's own handle is not a question", { timeout: 10_000 }, async t => {
+  const { agent, requests, work, asked } = await board(t, ["Alder", "Birch"], {
+    respond: script({ Alder: ["@Alder: the delivery fee is $18.", "Alder checked it twice."], Birch: ["@Alder, is the fee final?", "Birch agrees."] }) });
+  await work;
+  // Its one reply stays free for a real question.
+  assert.deepEqual(asked(), ["Alder", "Birch", "Alder", "Birch", null]);
+  assert.match(visitTo(requests, "Alder", 2), /is the fee final\?/);
+  assert.equal(noteOf(agent), "Combined.");
+});
+
+test("a post with its author's own handle is not visited again", { timeout: 10_000 }, async t => {
+  const { work, asked } = await board(t, ["Alder", "Birch"], {
+    respond: script({ Alder: ["@Alder: the delivery fee is $18."], Birch: ["Birch agrees."] }) });
+  await work;
+  assert.deepEqual(asked(), ["Alder", "Birch", null]);
+});
+
+test("changed duties stop only that guest before its next step", { timeout: 10_000 }, async t => {
+  const fetched = t.mock.method(TOOL_REGISTRY, "web_fetch", async () => ({ content: "Page" }));
+  let birch;
+  const { requests, work, reply, asked } = await board(t, ["Alder", "Birch", "Cedar"], { before: bots => { birch = bots[1]; } });
+  await until(() => asked().length === 3);
+  updateBot(birch.id, { mission: "Meeting planning" });
+  await reply("Birch", fetchPage("https://example.com/"));
+  await reply("Alder", "Finding of Alder.");
+  await reply("Cedar", "Finding of Cedar.");
+  await work;
+  assert.equal(fetched.mock.callCount(), 0);
+  assert.deepEqual(asked(), ["Alder", "Birch", "Cedar", null]);
+  assert.match(requests.at(-1).text, /Finding of Alder.*Finding of Cedar/);
+});
+
+test("a changed group stops every guest before its next step", { timeout: 10_000 }, async t => {
+  const fetched = t.mock.method(TOOL_REGISTRY, "web_fetch", async () => ({ content: "Page" }));
+  const preferences = createPreferences();
+  const { requests, work, reply, asked } = await board(t, ["Alder", "Birch"], { group: "Desk" });
+  await until(() => asked().length === 2);
+  await preferences.set({ botGroups: [] });
+  await reply("Alder", fetchPage("https://example.com/"));
+  await reply("Birch", "Stale finding.");
+  await work;
+  assert.equal(fetched.mock.callCount(), 0);
+  assert.deepEqual(asked(), ["Alder", "Birch", null]);
+  assert.doesNotMatch(requests.at(-1).text, /Stale finding/);
+});
+
+test("a guest still in line at the time limit is not started and the finished posts reach the lead", { timeout: 10_000 }, async t => {
+  const refused = new Set(), all = Promise.withResolvers();
+  const { agent, requests, work, reply, asked } = await board(t, ["Alder", "Birch", "Cedar"], {
+    before: () => t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() }),
+    respond({ bot }) {
+      if (!bot || refused.has(bot)) return null;
+      refused.add(bot);
+      if (refused.size === 3) all.resolve();
+      return all.promise.then(() => { throw rateLimit(); });
+    } });
+  const sent = bot => asked().filter(name => name === bot).length;
+  await until(() => sent("Alder") === 2);
+  t.mock.timers.tick(DEFAULT_REQUEST_DEADLINE_MS - 1000);
+  await reply("Alder", "Finding of Alder.");
+  await until(() => sent("Birch") === 2);
+  t.mock.timers.tick(200_000);
+  await reply("Birch", "Finding of Birch.");
+  await until(() => sent(null) === 1);
+  await work;
+  assert.equal(sent("Cedar"), 1);
+  assert.match(requests.at(-1).text, /Finding of Alder.*Finding of Birch/);
+  assert.match(requests.at(-1).text, /Outstanding: @Cedar/);
+  assert.match(noteOf(agent), /^Combined\.[^]*The time limit was reached before @Cedar finished\.$/);
+});
+
+test("a rate-limited guest is not sent again after the time limit", { timeout: 10_000 }, async t => {
+  let late = false;
+  const { agent, requests, work, reply, asked } = await board(t, ["Alder", "Birch"], {
+    before: () => t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() }),
+    respond: ({ bot }, all) => bot === "Birch" && all.filter(item => item.bot === bot).length === 1 && until(() => late).then(() => { throw rateLimit(); }) });
+  await until(() => asked().length === 2);
+  await reply("Alder", "Finding of Alder.");
+  t.mock.timers.tick(DEFAULT_REQUEST_DEADLINE_MS + 1000);
+  late = true;
+  await until(() => asked().length === 3);
+  await work;
+  assert.deepEqual(asked(), ["Alder", "Birch", null]);
+  assert.match(requests.at(-1).text, /Finding of Alder/);
+  assert.match(noteOf(agent), /The time limit was reached before @Birch finished\.$/);
 });
 
 test("a provider that takes one request at a time slows the group down without losing a guest", { timeout: 10_000 }, async t => {
