@@ -320,9 +320,9 @@ test("technical facts are fixed words whatever Gizmo recorded", () => {
   assert.ok(!prepareReport(bug, version, facts).payload.includes(privateText));
   // An organization's own model service is not named.
   for (const profile of ["envision", "gateway"]) assert.equal(technicalFacts({ profile }, { computer, events: [] }).model, "Other service");
-  // A missing file is named by its code. A missing module may be the user's own.
-  assert.deepEqual(technicalFacts({ requests: [{ failure: "other", code: "ENOENT" }, { failure: "package_missing" }] }, { computer, events: [] })
-    .failed_requests.map(({ problem }) => problem), ["not found", "package or module missing"]);
+  // A missing module may be the user's own.
+  assert.equal(technicalFacts({ steps: [{ tool: "run_shell", failure: "package_missing" }] }, { computer, events: [] })
+    .failed_steps[0].problem, "package or module missing");
   // The tool that files the report is not part of the bug, and one approval is normal.
   const own = technicalFacts({ steps: [{ tool, failure: "timeout" }], approvals: [tool, tool, "run_shell"] }, { exclude: tool, computer, events: [] });
   assert.deepEqual(Object.keys(own), ["system", "processor", "shell"]);
@@ -373,6 +373,38 @@ test("a chat remembers what failed and who asked, not what the user refused or s
   assert.equal(telemetry.recentTrouble().compactions, 1);
   telemetry.forgetTrouble();
   assert.deepEqual(telemetry.recentTrouble(), { steps: [], requests: [], approvals: [], compactions: 0 });
+});
+
+test("a report states no cause that is only a guess from loose text", () => {
+  const problem = (result, name = "read_file") => {
+    const telemetry = createTelemetry();
+    telemetry.toolFinished({ name }, result, 1);
+    return technicalFacts(telemetry.recentTrouble(), { events: [] }).failed_steps[0].problem;
+  };
+  for (const stderr of ["SyntaxError at line 401", "cannot generate limits file", "line 512", "test content filter failed",
+    "MAX_CONTEXT_CHARS is not set", "diskpart: full path required", "two identical copy operations", "too many tool rounds"]) {
+    assert.equal(problem({ exit_code: 1, stderr }, "run_shell"), "stopped with an error code", stderr);
+    assert.equal(problem({ error: stderr }), "another error", stderr);
+  }
+  assert.equal(problem({ error: "ENOENT: no such file or directory, open 'invoice-401.txt'" }), "not found");
+  for (const [error, expected] of [["HTTP 401 Unauthorized", "sign-in rejected"], ["HTTP 429 Too Many Requests", "rate limited"],
+    ["HTTP 503 Service Unavailable", "server error"], ["HTTP 404 Not Found", "not found"]]) {
+    assert.equal(problem({ error }, "web_fetch"), expected);
+  }
+  assert.equal(problem({ error: "ENOSPC: no space left on device" }), "disk full");
+  const request = error => {
+    const telemetry = createTelemetry();
+    telemetry.requestStarted(1, "native");
+    telemetry.requestFinished("Needs attention", error);
+    return technicalFacts(telemetry.recentTrouble(), { events: [] }).failed_requests[0].problem;
+  };
+  for (const text of ["Could not read chat 512", "Could not open room 429.docx", "invalid dictionary key"]) {
+    assert.equal(request(new Error(text)), "another error", text);
+  }
+  assert.equal(request(Object.assign(new Error("x"), { failureKind: "server_error" })), "model service error");
+  // Gizmo's own stops are listed too, so the heading blames no model.
+  assert.match(prepareReport(bug, version, { failed_requests: [{ problem: "too many steps", times: "once" }] }).body,
+    /\*\*Requests that ended with an error\*\* — too many steps, once/);
 });
 
 test("a report can name every built-in tool", () => {

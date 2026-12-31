@@ -262,7 +262,7 @@ function technicalLines(facts) {
     ...row("Shell", [shell].filter(Boolean)),
     ...row("Model connection", [[model, tool_calls].filter(Boolean).join(", ")].filter(Boolean)),
     ...row("Failed steps", failed_steps.map(failure)),
-    ...row("Failed model requests", failed_requests.map(failure)),
+    ...row("Requests that ended with an error", failed_requests.map(failure)),
     ...row("Asked for approval more than once", repeated_approvals.map(({ tool, times }) => `${toolName(tool)}, ${times}`)),
     ...row("Earlier messages condensed", [shortened].filter(Boolean)),
     ...row("Errors in Gizmo", app_errors),

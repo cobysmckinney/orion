@@ -65,7 +65,7 @@ function tally(items, limit, least = 1) {
 
 const toolWord = tool => TOOLS.has(tool) ? tool : OTHER_TOOL;
 const problemOf = ({ failure, code }) =>
-  ({ problem: PROBLEMS.get(failure) ?? (code === "ENOENT" ? "not found" : OTHER_PROBLEM), ...(CODES.has(code) ? { code } : {}) });
+  ({ problem: PROBLEMS.get(failure) ?? OTHER_PROBLEM, ...(CODES.has(code) ? { code } : {}) });
 
 // The model service answers requests, not steps: a step met another server.
 const stepProblem = step => ({ ...problemOf(step), ...(step.failure === "server_error" && { problem: "server error" }) });

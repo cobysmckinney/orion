@@ -5,6 +5,7 @@ import { recordDiagnostic } from "./diagnostics.js";
 import { failedToolState, toolResultState } from "./tool-results.js";
 import { cacheWriteTokens, normalizeUsage } from "./usage.js";
 import { BROWSER_OPERATIONS } from "./browser/operations.js";
+import { requestFailure, stepFailure } from "./feedback/failures.js";
 
 const TIMELINE_LIMIT = 40;
 // What went wrong lately, for a bug report (recentTrouble).
@@ -91,14 +92,11 @@ export function createTelemetry() {
       }
       timeline.push({ at: entry.at, request: request?.id, tool: entry.tool, action: entry.action, ok, duration_ms: durationMs, failure: entry.failure });
       if (timeline.length > TIMELINE_LIMIT) timeline.shift();
-      // Some kinds are read from loose text: a command that prints "Aborting"
-      // is "cancelled", one that prints "line 512" a "server_error". Only a
-      // call the user stopped is left out, and an exit code says more.
+      // "cancelled" is read from loose text too: a command that prints
+      // "Aborting" has it. Only a call the user stopped is left out.
       const stopped = result?.cancelled || result?.not_executed && entry.failure === "cancelled";
       if (!ok && !heldBack(result) && !stopped) {
-        const unnamed = ["other", "cancelled"].includes(entry.failure) || entry.failure === "server_error" && result?.exit_code;
-        remember(trouble.steps, { tool: entry.tool, code: entry.error_code,
-          failure: unnamed && state === "outcome_unknown" ? state : unnamed && result?.exit_code ? "command_failed" : entry.failure });
+        remember(trouble.steps, { tool: entry.tool, code: entry.error_code, failure: stepFailure(result, entry, state) });
       }
     },
 
@@ -119,7 +117,7 @@ export function createTelemetry() {
         cache_write_tokens: request.tokens.cacheWrite, completion_tokens: request.tokens.completion,
         max_result_chars: request.maxResultChars,
       });
-      if (error && outcome !== "Stopped") remember(trouble.requests, { failure: entry.failure, code: entry.error_code });
+      if (error && outcome !== "Stopped") remember(trouble.requests, { failure: requestFailure(error, entry), code: entry.error_code });
       request = null;
     },
 
