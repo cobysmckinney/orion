@@ -10,6 +10,7 @@ import { installCrashReporting, reportIncident, onIncidentSaved } from '../incid
 import { keepRunningOnUncaughtErrors } from './uncaught-errors.js';
 import { startScheduler, sendRunNotification, spawnJobProcess } from '../scheduler.js';
 import { providerReachable } from '../provider-reachable.js';
+import { signInNotice } from '../sign-in-check.js';
 import * as data from './data.js';
 import { machinePolicy } from '../machine-policy.js';
 import { labsView, setLab } from '../labs/store.js';
@@ -1609,7 +1610,7 @@ app.whenReady().then(async () => {
   // A run that needs the model waits for the network after sleep (#777).
   scheduler = startScheduler({ notify: notifyRun, ownerNotifies: true, role: 'desktop', runJob,
     onCheck: () => sendEvent({ type: 'schedule-changed' }),
-    networkReady: providerReachable, onEvent: scheduleEvent, onRunStateChange: () => power?.notifyBusyChanged() });
+    networkReady: providerReachable, signInNotice, onEvent: scheduleEvent, onRunStateChange: () => power?.notifyBusyChanged() });
   onQuit(() => scheduler.stop());
   outreach = startBotOutreach({
     runMission: scheduler.startMission,

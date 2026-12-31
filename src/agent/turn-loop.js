@@ -13,6 +13,7 @@
 //   policy                              what happens at the run's decision points
 //   checkpointTools(), taskEvidence     recovery and effects (a subagent's own record, kept with the root's);
 //                                       checkpointTools resolves whether the save worked
+//   pace                                its turn at the provider, for guests that work side by side (guest-pace.js)
 // The user's turn is the root frame (src/agent/root-frame.js). A subagent is
 // a child frame running this same loop inside a delegate_task call
 // (src/agent/subagents.js), so every rule here applies to both. Requests are
@@ -297,8 +298,7 @@ export function installTurnLoop(ctx) {
       warned = true;
     };
     checkTurn(turn);
-    turn.policy.beforeRequest?.(turn);
-    const pending = callApi(messages, (delta) => {
+    const request = (onRateLimit) => callApi(messages, (delta) => {
       if (accept(delta, "Streaming")) {
         timing.firstTextMs ??= Date.now() - timing.requestedAt;
         view.write(delta);
@@ -316,10 +316,18 @@ export function installTurnLoop(ctx) {
       onRejectedUsage: (reported) => { if (!signal.aborted && isCurrent(current) && recordUsage(reported)) publishUsage(); },
       onProvider: (label) => { if (isCurrent(current) && !signal.aborted) sink.processingProvider?.(label); },
       onSilence: silent,
+      onRateLimit,
       onReasoning: (delta) => {
         if (accept(delta, "Thinking")) thinking.write(delta);
       },
     });
+    const send = (onRateLimit) => {
+      turn.policy.beforeRequest?.(turn);
+      return request(onRateLimit);
+    };
+    // Guests that work side by side may have to wait for each other first.
+    const pending = turn.pace ? turn.pace(send, { signal,
+      onWait: () => sink.activity("The provider is limiting requests. Waiting for the other bots.", "warning") }) : send();
     // A child may be stopped while the rest of the request continues.
     // Detach a late model reply, never an action being recorded by dispatch.
     return (turn.depth ? awaitWithSignal(pending, signal) : pending).then((reply) => {

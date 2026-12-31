@@ -2,6 +2,7 @@ import { isSuccess, partialOutcome } from "./outcomes.js";
 import { plainLine } from "./approval-wording.js";
 import { reviewInfo, reviewCounts, reviewLine } from "./run-review-facts.js";
 import { requiredBriefSources } from "./daily-brief.js";
+import { runAccounts, runCauses } from "./run-causes.js";
 
 // A saved result and a live task use the same vocabulary on every surface.
 // A paused schedule can still have an in-flight or manually queued run.
@@ -34,6 +35,10 @@ export function executionFacts(run) {
       return { source, status, at };
     });
   }
+  const causes = runCauses(run.causes);
+  if (causes.length) facts.causes = causes;
+  const accounts = runAccounts(run.accounts);
+  if (accounts.length) facts.accounts = accounts;
   return { ...facts, ...reviewInfo(run.review) };
 }
 

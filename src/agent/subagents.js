@@ -346,7 +346,7 @@ export function installSubagents(ctx) {
   }
 
   // Builds the child frame for one delegate_task call.
-  function createChildTurn(profile, args, parent, parentTool, signal, boardMessage) {
+  function createChildTurn(profile, args, parent, parentTool, signal, guest) {
     const label = profile.name;
     const model = resolveSubagentModel(profile.model);
     const sink = childSink(label, parentTool);
@@ -354,15 +354,15 @@ export function installSubagents(ctx) {
     const mode = model?.mode ?? parent.mode;
     const { definitions, groups, missing } = subagentDefinitions(profile, parent.toolset.definitions);
     if (missing.length) sink.activity(`Tools not available to this subagent: ${missing.join(", ")}`, "warning");
-    const brief = boardMessage ? null : briefFields(args);
+    const brief = guest ? null : briefFields(args);
     const child = {
       ...frameState(),
       current: parent.current,
       depth: parent.depth + 1,
       agent: { name: profile.name, label, readOnly: profile.readOnly, maxRounds: profile.maxRounds, maxToolCalls: profile.maxToolCalls },
-      history: [{ role: "user", content: boardMessage ? boardMessage() : briefing(profile, brief, { mode }), sent_at: new Date().toISOString() }],
+      history: [{ role: "user", content: guest ? guest.brief() : briefing(profile, brief, { mode }), sent_at: new Date().toISOString() }],
       // Invited bots get their own brief without global feature details.
-      ...(boardMessage && { featureContext: {}, boardCurrent: parent.boardCurrent }),
+      ...(guest && { featureContext: {}, boardCurrent: guest.current, pace: guest.pace }),
       mode,
       signal,
       // A subagent on its own model gets that model's budget (runSubagent).
@@ -401,11 +401,11 @@ export function installSubagents(ctx) {
     const registry = childRegistry(definitions, toolset, child);
     Object.assign(child, {
       toolset,
-      views: childViews(boardMessage ? { activity() {} } : sink),
+      views: childViews(guest ? { activity() {} } : sink),
       requestContext: () => {
         // A guest may ask for tools before answering. Refresh its brief
         // on each later request so withdrawn guidance stays withdrawn.
-        if (boardMessage && child.history.length > 1) child.history[0] = { ...child.history[0], content: boardMessage() };
+        if (guest && child.history.length > 1) child.history[0] = { ...child.history[0], content: guest.brief() };
         return childRequestContext(child);
       },
       compact: (build, measuredTools) => compactSubagentHistory(child, build, measuredTools),
@@ -422,7 +422,7 @@ export function installSubagents(ctx) {
     });
     // The visible text of the final answer is a valid board post. A bot
     // may also use submit_report for host-checked source references.
-    if (boardMessage) child.policy.onFinal = (_turn, reply) => ({
+    if (guest) child.policy.onFinal = (_turn, reply) => ({
       value: { submission: { status: "complete", summary: reply.text } },
     });
     return child;
@@ -474,8 +474,11 @@ export function installSubagents(ctx) {
     return { brief: Math.floor((tunables.maxContextChars - base) / copies), lookup: Math.ceil(lookup / copies) };
   }
 
-  function runBoardMember(parent, parentTool, member, boardMessage, signal, quotes) {
-    return runChild(boardProfile(parent, "@" + member.handle, quotes), {}, parent, parentTool, boardMessage, signal);
+  // guest: { brief, current, signal, pace, quotes }. brief() is what it is
+  // told and current(dispatch) whether its invitation still holds. Guests that
+  // work side by side share a pace (guest-pace.js).
+  function runBoardMember(parent, parentTool, member, guest) {
+    return runChild(boardProfile(parent, "@" + member.handle, guest.quotes), {}, parent, parentTool, guest);
   }
 
   // A profile, call id or request number can recur (even after /new).
@@ -489,12 +492,13 @@ export function installSubagents(ctx) {
     return true;
   }
 
-  async function runChild(profile, args, parent, parentTool, boardMessage, requestSignal = parent.signal) {
+  async function runChild(profile, args, parent, parentTool, guest) {
+    const requestSignal = guest?.signal ?? parent.signal;
     const controller = new AbortController();
     const signal = AbortSignal.any([parent.signal, requestSignal, controller.signal]);
-    const child = createChildTurn(profile, args, parent, parentTool, signal, boardMessage);
+    const child = createChildTurn(profile, args, parent, parentTool, signal, guest);
     const started = Date.now();
-    const helperId = boardMessage ? null : randomUUID();
+    const helperId = guest ? null : randomUUID();
     const task = helperId && String(args.task).replace(/\s+/g, " ").trim().slice(0, 300);
     let outcome;
     try {
@@ -522,10 +526,10 @@ export function installSubagents(ctx) {
     }
     const stats = { rounds: child.stats.rounds, tool_calls: child.stats.tool_calls, duration_ms: Date.now() - started };
     const report = buildReport(outcome, { profile, observed: child.observed, changes: changesFrom(child.taskEvidence, child.ownActions),
-      blockedRetries: child.blockedRetries, stats, postLimit: boardMessage ? MAX_BOT_POST : undefined });
+      blockedRetries: child.blockedRetries, stats, postLimit: guest ? MAX_BOT_POST : undefined });
     recordDiagnostic("subagent_finished", { kind: profile.builtIn ? profile.name : "custom", outcome: report.status,
       rounds: stats.rounds, tool_calls: stats.tool_calls, duration_ms: stats.duration_ms, depth: child.depth });
-    if (!boardMessage) child.sink.activity(`Finished (${report.status}) after ${stats.rounds} replies and ${stats.tool_calls} tool calls`);
+    if (!guest) child.sink.activity(`Finished (${report.status}) after ${stats.rounds} replies and ${stats.tool_calls} tool calls`);
     return report;
   }
 

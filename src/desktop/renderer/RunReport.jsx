@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { Button, FormError, useLoader } from './ui.jsx';
+import { Button, FormError, NavigationContext, useLoader } from './ui.jsx';
 import { LoadError } from './LoadError.jsx';
 import { Briefing } from './Briefing.jsx';
 import { Markdown } from './Markdown.jsx';
@@ -8,6 +8,7 @@ import { useChatActions } from './chat-actions.js';
 import { MAIN_BOT } from './bot-appearance.js';
 import { executionLine } from '../../run-outcome.js';
 import { skippedApproval, skippedExplanation } from '../../run-review-facts.js';
+import { causeStep, causeText, reportWithoutCauses, shownCauses } from '../../run-causes.js';
 import { isSuccess } from '../../outcomes.js';
 import { runStem } from '../../run-report-text.js';
 import { resultTime, taskForBot, threadRuns } from './task-thread.js';
@@ -42,6 +43,19 @@ export function LastSkippedStep({ owner, task, changed }) {
   return null;
 }
 
+// Why the run was incomplete, each with the step that settles it.
+function RunCauses({ run }) {
+  const navigate = useContext(NavigationContext);
+  const causes = shownCauses(run);
+  if (!causes.length) return null;
+  return <ul className="run-causes" aria-label="Why this run was incomplete">{causes.map(cause => {
+    const text = causeText(cause), step = causeStep(cause);
+    return <li key={text}><span>{text}{step?.hint && <span className="caption"> · {step.hint}</span>}</span>
+      {step?.tab && <Button small onClick={() => navigate?.('settings', step.tab)}>{step.label}</Button>}
+    </li>;
+  })}</ul>;
+}
+
 // History can show another bot's report. Use the owner and job of the
 // displayed record, never the active chat, list order or a search snippet.
 function ResultBody({ id, run, page, setPage, children }) {
@@ -64,7 +78,7 @@ function ResultBody({ id, run, page, setPage, children }) {
   const actor = run.source?.bot ?? bot?.name ?? (owner === MAIN_BOT ? 'Gizmo' : owner);
   const activity = executionLine(run);
   // A page boundary can be inside Markdown or a proposed reply.
-  const text = run.report || 'No written report.';
+  const text = reportWithoutCauses(run) || 'No written report.';
   const body = run.truncated ? <>
     <div className="row-actions">
       <Button small disabled={!page} onClick={() => setPage(page - 1)}>Previous page</Button>
@@ -76,6 +90,7 @@ function ResultBody({ id, run, page, setPage, children }) {
   return <>
     <FormError>{error}</FormError>
     {run.outcome && !isSuccess(run.outcome) && <strong className="result-outcome">{run.outcome}</strong>}
+    <RunCauses run={run} />
     {activity && <p className="caption">{activity}</p>}
     {skip && (children ? <p className="subtext">{skippedExplanation(actor, skip)}</p>
       : <SkippedStep id={id} bot={actor} info={skip} />)}
@@ -101,4 +116,22 @@ function SavedReport({ id, initialPage, children }) {
   const run = detail.data;
   if (!run) return <LoadError request={detail} label="report" loading />;
   return <ResultBody id={id} run={run} page={page} setPage={setPage}>{children}</ResultBody>;
+}
+
+function EarlierRun({ id, started, outcome }) {
+  const [open, setOpen] = useState(false);
+  return <li><details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary><time dateTime={started}>{resultTime(started)}</time>{outcome && ` · ${outcome}`}</summary>
+    {open && <div className="review-details"><SavedReport id={id} initialPage={0}>{(_run, body) => body}</SavedReport></div>}
+  </details></li>;
+}
+
+// The runs a repeated failure stands for (review-groups.js), oldest last.
+// Each report is read when it is opened.
+export function EarlierRuns({ runs = [] }) {
+  if (!runs.length) return null;
+  return <details className="earlier-runs">
+    <summary>{runs.length} earlier {runs.length === 1 ? 'run' : 'runs'} with the same cause</summary>
+    <ul>{runs.map(run => <EarlierRun key={run.id} {...run} />)}</ul>
+  </details>;
 }

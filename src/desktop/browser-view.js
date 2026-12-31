@@ -1913,12 +1913,13 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // An operation that threw, as Gizmo's result.
   function failure(operation, error) {
     // A refusal happened before anything was sent to the page.
-    if (error instanceof PageRefusal) return notExecuted(error.message);
+    const details = error?.failure ? { failure: error.failure } : {};
+    if (error instanceof PageRefusal) return notExecuted(error.message, details);
     // It failed once input was on its way to the page (#482).
     if (error?.sentToPage && browserOperationEffect(operation) === "mutating") {
-      return outcomeUnknown(`${error.message} The action was being sent, so it is not known whether the page received it; check the page before repeating it.`);
+      return outcomeUnknown(`${error.message} The action was being sent, so it is not known whether the page received it; check the page before repeating it.`, details);
     }
-    return { error: error.message };
+    return { error: error.message, ...details };
   }
 
   app.on("select-client-certificate", onCertificateRequest);

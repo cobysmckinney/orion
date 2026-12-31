@@ -163,7 +163,10 @@ test("web_fetch hints on a sign-in redirect, a JavaScript notice and a refusal, 
     if (String(url) === "https://example.test/account") return new Response(null, { status: 302, headers: { location: "https://login.example.test/?next=account" } });
     return html("<h1>Sign in</h1><form><input name=user><input type=password name=pass></form>");
   }, async () => {
-    assert.match((await fetchPage("https://example.test/account")).hint, /looks like a sign-in page/);
+    const signIn = await fetchPage("https://example.test/account");
+    assert.match(signIn.hint, /looks like a sign-in page/);
+    assert.equal(signIn.failure, "sign_in_needed");
+    assert.equal((await fetchPage("https://example.test/account")).failure, "sign_in_needed", "from the cache too");
   });
   await withFetch(async () => html("<noscript><p>You need to <b>enable JavaScript</b> to run this app.</p></noscript><div id=app></div>"), async () => {
     assert.match((await fetchPage("https://example.test/spa")).hint, /says it needs JavaScript/);
