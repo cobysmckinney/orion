@@ -6,7 +6,6 @@ import { mkdirSync, readdirSync, readFileSync, truncateSync, writeFileSync } fro
 import { deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 import { baseConfig, fixtureHome, modelEnv } from "./helpers/fixture-home.js";
 import { approvingUi } from "./helpers/agent-ui.js";
@@ -287,9 +286,14 @@ test("Cancel stops the work at once, also for a call that is waiting its turn", 
 test("the engine reads without a network, a native module or temporary files", async () => {
   const workerUrl = fixture("guarded-worker.js"), guards = [];
   const control = new Worker(workerUrl, { env: {}, execArgv: [] });
-  control.on("message", (message) => { if (message.type === "guard") guards.push(message.what); });
-  control.postMessage({ path: "control" });
-  for (;;) { const [message] = await once(control, "message"); if (message.type === "control-done") break; }
+  // One listener for every message: this worker ends by itself, and Node then
+  // delivers its last messages in one go, too fast for a loop of once().
+  await new Promise((resolve, reject) => {
+    control.on("message", ({ type, what }) => { if (type === "guard") guards.push(what); else if (type === "control-done") resolve(); });
+    control.once("error", reject);
+    control.once("exit", () => reject(new Error("the worker ended before its control was done")));
+    control.postMessage({ path: "control" });
+  });
   await control.terminate();
   assert.ok(guards.includes("socket"), "the guard notices a request");
   assert.ok(guards.includes("native module"), "the guard notices a native module");
