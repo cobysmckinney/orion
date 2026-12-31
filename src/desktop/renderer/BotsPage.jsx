@@ -8,6 +8,7 @@ import { AvatarEditor } from './AvatarPicker.jsx';
 import { BotEditor, DeleteBotDialog, TaskEditor } from './BotEditor.jsx';
 import { FolderSettings } from './FolderSettings.jsx';
 import { StartingTools } from './StartingTools.jsx';
+import { SystemFolderNotice } from './SystemFolderNotice.jsx';
 import { MemoryPage } from './MemoryPage.jsx';
 import { Trackers } from './Trackers.jsx';
 import { SkillsPage } from './SkillsPage.jsx';
@@ -22,7 +23,7 @@ import { orion, botChatAfterSave, FOLDER_SETTINGS, libraryOwnerProps } from './b
 
 const api = window.orion;
 
-function BotDetails({ bot, section, profile, skills, memory, trackers, refresh, onComputer, onEditTask, children }) {
+function BotDetails({ bot, section, profile, skills, memory, trackers, refresh, onComputer, onFolder, onEditTask, children }) {
   const [tab, setTab] = useState(section);
   const [visited, setVisited] = useState([section]);
   const primary = bot.id === orion.id;
@@ -43,6 +44,9 @@ function BotDetails({ bot, section, profile, skills, memory, trackers, refresh, 
       {Object.entries(sections).map(([id, label]) => <button key={id} type="button" aria-pressed={tab === id}
         onClick={() => select(id)}>{label}</button>)}
     </div>
+    <SystemFolderNotice item={bot} onAction={onFolder}>
+      {bot.tasks.length ? 'This bot and its tasks work in' : 'This bot works in'}
+    </SystemFolderNotice>
     {/* Keep each editor and any pending save with this bot across tabs. */}
     <div hidden={tab !== 'profile'}>{profile}</div>
     {/* Fetch each library only on its first visit, then keep its drafts and pending saves. */}
@@ -50,7 +54,7 @@ function BotDetails({ bot, section, profile, skills, memory, trackers, refresh, 
     {visited.includes('memory') && <div hidden={tab !== 'memory'}>{memory}</div>}
     {visited.includes('trackers') && <div hidden={tab !== 'trackers'}>{trackers}</div>}
     {visited.includes('tools') && <div hidden={tab !== 'tools'}><StartingTools api={api} bot={bot} refresh={refresh} /></div>}
-    <div hidden={tab !== 'computer'}><FolderSettings api={api} bot={bot} active={tab === 'computer'} onSave={onComputer} /></div>
+    <div hidden={tab !== 'computer'}><FolderSettings api={api} bot={bot} active={tab === 'computer'} onSave={onComputer} onFolder={onFolder} /></div>
     {tab === 'tasks' && <>
       {children}
       {!primary && !bot.schedule && !bot.starter && <Button variant="text" className="schedule-instructions" icon="clock" iconSize={15}
@@ -174,6 +178,9 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onS
       if (action === 'remove') bots.reload();
     } catch (problem) { onError(problem); }
   };
+  // The bot's tasks show the same folder. After a refusal, show it as it is now.
+  const botFolder = (id, action, folder) => act(id, action, folder).catch(() => bots.reload()).then(tasks.reload);
+  const taskFolder = (id, action, folder) => taskAct(id, action, folder).then(tasks.reload);
   const limits = bots.data?.limits;
   const scheduled = entries.filter(row => row.owner === profile && (row.type === 'task' || row.item.schedule));
   const taskList = () => {
@@ -181,7 +188,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onS
     if (!scheduled.length) return <Empty title="No scheduled tasks">Add a one-time or repeating task for this bot.</Empty>;
     return <div className="rows">{scheduled.map(row => <ScheduleRow key={row.id} entry={row}
       focused={taskId === row.id ? nonce : 0} onEdit={() => editTask(row, row.owner)}
-      onAction={row.type === 'bot' ? quietAct : taskAct} onOpenSession={onOpenSession} />)}</div>;
+      onAction={row.type === 'bot' ? quietAct : taskAct} onFolder={taskFolder} onOpenSession={onOpenSession} />)}</div>;
   };
   const editor = () => {
     if (!profile && target !== 'new') return bots.error ? null : <Empty title={bots.data ? 'This bot is no longer available.' : 'Loading…'} />;
@@ -193,7 +200,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onS
           onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => onEdit(target, 'delete')} onInstructionsChanged={bots.reload} />;
     if (target === 'new' || ['duplicate', 'appearance'].includes(section)) return form;
     const library = libraryOwnerProps(profile.id, onLibraryChanged);
-    return <BotDetails key={profile.id} bot={profile} section={section} profile={form} refresh={refresh} onComputer={act} onEditTask={editTask}
+    return <BotDetails key={profile.id} bot={profile} section={section} profile={form} refresh={refresh} onComputer={act} onFolder={botFolder} onEditTask={editTask}
       skills={<SkillsPage embedded owner={profile} {...library} refresh={refresh} onError={onError} onCompose={onCompose} />}
       memory={<MemoryPage embedded {...library} directory={bots} refresh={refresh} onError={onError} onOpenSession={onOpenSession} />}
       trackers={<Trackers api={api} botId={library.botId} refresh={refresh} />}>

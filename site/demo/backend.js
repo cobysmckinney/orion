@@ -496,7 +496,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       }),
       activate: guarded(activate),
       snapshot: guarded(snapshot),
-      openSession: refuse,
+      openSession: refuse, savedSystemFolder: value(() => null),
       submit: guarded(submit),
       cancel: guarded(stop),
       closeAdmin: value(() => false),

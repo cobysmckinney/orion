@@ -335,6 +335,7 @@ const METHODS = [
   {"path":"chats.activate","channel":"chats:activate","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.snapshot","channel":"chats:snapshot","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.openSession","channel":"chats:open-session","params":[{"name":"sessionId"},{"name":"here","default":false}]},
+  {"path":"chats.savedSystemFolder","channel":"chats:saved-system-folder","params":[{"name":"sessionId"}]},
   {"path":"chats.newConversation","channel":"chats:new-conversation","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.taskQueue","channel":"chats:task-queue","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.enqueue","channel":"chats:enqueue","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"conversationId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"REPLY_ID"}]},{"name":"text","check":["string",{"max":50000}]},{"name":"attachmentIds","check":["attachmentIds"],"default":[]}],"invalid":"Check this request and its attachments."},

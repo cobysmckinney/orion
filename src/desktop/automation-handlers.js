@@ -106,7 +106,8 @@ export function installAutomationHandlers({ handle, chats, specialties, onBotDel
   handle('bot-restore-instructions', (id, version, revision, undo) => bots.restoreInstructionsFromDesktop(id, version, revision, undo));
   handle('bot-action', async (id, action, payload) => {
     if (action === 'cancel-computer') return changes.cancel(id, payload);
-    const controls = action === 'remove' ? { closeBot: chats.closeBot, clearBotProfile } : undefined;
+    const controls = action === 'remove' ? { closeBot: chats.closeBot, clearBotProfile }
+      : action === 'home-folder' ? chats.folderChange(id) : undefined;
     const view = action === 'computer' ? await changes.save(id, payload) : await bots.botActionFromDesktop(id, action, payload, controls);
     if (action === 'remove') {
       specialties.cancel(id);

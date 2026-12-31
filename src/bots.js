@@ -28,6 +28,7 @@ import { scheduleSlot } from "./schedule-spec.js";
 import { isBriefFollowUp, isDailyBrief, MORNING_BRIEFING, withBriefScope } from "./daily-brief.js";
 import { applyComputerChoice, checkComputerSettings, computerLocations } from "./bot-computer.js";
 import { processAlive } from "./process-owner.js";
+import { systemFolderLabel } from "./start-folder.js";
 import { BOTS_DIR } from "./constants.js";
 import { readJobs, updateJobs, updateJobsAsync, addJob, addJobAsync, findJob, queueJobRun, queueJobRunAsync, parseSchedule, isOnDemand, isBotJob, isRunNow, nextRunAfter, resumeSlot, sameSchedule, convertJobToBot, convertJobToBotAsync, checkJobName, checkJobPrompt, checkJobApprovalMode } from "./schedule.js";
 import { automaticStamp, isRunStart, listRunStems, readRun as readRunRecord, runStartedOf, runStem, summarizeRun } from "./run-records.js";
@@ -296,6 +297,16 @@ function reviewedTaskIds(bot, jobs) {
   return ids;
 }
 
+// Going back to a system folder needs the user's word for that folder
+// (settings.systemFolder), once. Returns the folder to remember as chosen.
+function chosenSystemFolder(bot, choice, confirmed) {
+  const { original } = computerLocations(bot);
+  if (choice.ownFolder || original === bot.workspace || original === bot.system_folder_ok) return null;
+  const label = systemFolderLabel(original);
+  if (label && confirmed !== original) throw new Error(`${original} is ${label}. Confirm that this bot should work there, or use your home folder.`);
+  return label && original;
+}
+
 // A download can take much longer than a schedule write. Capture the
 // review before waiting, then repeat the checks inside the lock. Older
 // internal callers without a preview are bound to the initial snapshot.
@@ -331,7 +342,8 @@ export async function changeBotComputer(id, settings, checkIdle, waitForDownload
   await updateJobsAsync(jobs => {
     const bot = check(jobs);
     checkIdle?.(wait);
-    profile = applyComputerChoice(bot, choice);
+    const chosen = chosenSystemFolder(bot, choice, settings.systemFolder);
+    profile = { ...applyComputerChoice(bot, choice), ...(chosen && { system_folder_ok: chosen }) };
     return jobs.map(job => job === bot ? profile : job.ownerBotId === id ? { ...job, workspace: profile.workspace } : job);
   });
   return profile;

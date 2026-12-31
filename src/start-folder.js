@@ -55,8 +55,9 @@ function installFolders(platform) {
   ];
 }
 
-export function isHomeFolder(folder, { home = homedir(), platform = process.platform } = {}) {
+export function isHomeFolder(folder, { home = homedir(), platform = process.platform, touch = true } = {}) {
   if (textForm(folder, platform) === textForm(home, platform)) return true;
+  if (!touch) return false;
   const own = identity(folder);
   return own !== null && own === identity(home);
 }
@@ -65,12 +66,13 @@ export function isHomeFolder(folder, { home = homedir(), platform = process.plat
 // default, else null. The home folder never is, wherever it was put. A folder
 // that no longer exists is judged by its text.
 // windows, installs, home, platform: stand-ins (tests); installs adds to
-// Gizmo's own.
-export function systemFolderKind(folder, { platform = process.platform, home = homedir(), installs = [],
+// Gizmo's own. touch: false judges by the text alone, for a folder whose drive
+// does not answer.
+export function systemFolderKind(folder, { platform = process.platform, home = homedir(), installs = [], touch = true,
   windows = platform === "win32" ? windowsFolder() : null } = {}) {
-  if (typeof folder !== "string" || !folder || isHomeFolder(folder, { home, platform })) return null;
+  if (typeof folder !== "string" || !folder || isHomeFolder(folder, { home, platform, touch })) return null;
   const text = textForm(folder, platform);
-  const real = realPath(folder);
+  const real = touch ? realPath(folder) : null;
   if (isRoot(text, platform) || (real && isRoot(real, platform))) return "root";
   const above = new Set((real ? upward(real) : []).map(identity).filter(Boolean));
   const separator = platform === "win32" ? "\\" : "/";
