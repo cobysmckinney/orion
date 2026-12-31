@@ -5,9 +5,11 @@ import { relative } from "node:path";
 import { resolveAbsPath } from "./paths.js";
 import { workspaceDirectory } from "./workspace.js";
 import { canonicalJson, isToolFailure, toolOperationKey } from "./tool-results.js";
+import { GENERAL_CAUSE_TEXT } from "./run-causes.js";
 import { partialSource, unavailableSource } from "./source-coverage.js";
 
 export const MAX_CHECKS = 16;
+export const STEP_PROBLEM = GENERAL_CAUSE_TEXT;
 const MAX_FILE_RANGES = 64;
 const hashText = text => createHash("sha256").update(text).digest("base64url");
 export const fingerprint = value => hashText(canonicalJson(value));
@@ -207,7 +209,7 @@ export function observeTask(start, requiredSources) {
           (name === "browser" && (result.page_note || partialSource(result.page))) ||
           (name === "app_read" && invalidAppRead(tool.args, result)) ||
           (graph && result.data?.responses?.some(row => incomplete(row, paged, pageFailures) || incomplete(row?.body, paged, pageFailures)))) {
-        problem = "A step failed or returned incomplete information.";
+        problem = STEP_PROBLEM;
       }
       if (!problem && !key) return;
       const value = problem ? null : file ? fileReading(file, files, key, tool.args) : reading(tool, result);

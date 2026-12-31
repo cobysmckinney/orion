@@ -157,7 +157,7 @@ function standInTab(firstPage, options) {
         // A handle (upload's file field): the element stays in the page.
         return params.returnByValue === false ? { result: { objectId: "element-1" } } : { result: { value: structuredClone(value) } };
       }
-      catch (error) { return { exceptionDetails: { exception: { description: `Error: ${error.message}\n    at <anonymous>` } } }; }
+      catch (error) { return { exceptionDetails: { exception: { className: error.constructor.name, description: `${error.constructor.name}: ${error.message}\n    at <anonymous>` } } }; }
     },
   };
   tab.webContents = {
@@ -222,6 +222,7 @@ test("a ref from an earlier document never names a control of a later one", asyn
   const second = await tab.driver.run("snapshot", { query: "button" });
   assert.equal(second.content, '[e2] button "Delete account"', "the new document's refs start after the old one's");
   await assert.rejects(tab.driver.run("click", { ref: "e1" }), /Ref e1 is not on this page any more.*Take a new snapshot/);
+  await assert.rejects(tab.driver.run("click", { ref: "e1" }), { failure: "page_changed" }, "a scheduled run can say why it stopped");
   assert.equal(tab.sent.includes("Input.dispatchMouseEvent"), false, "nothing was clicked");
   assert.equal(await tab.driver.describeRef("e1"), null, "an approval prompt cannot name the old control either");
   assert.match(await tab.driver.describeRef("e2"), /button "Delete account"/);

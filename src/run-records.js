@@ -16,6 +16,7 @@ import { SCHEDULE_RUNS_DIR } from "./constants.js";
 import { JOB_APPROVAL_MODES, refusedStepsLine } from "./approval-wording.js";
 import { archiveIssue, forgetIssues } from "./run-issues.js";
 import { executionFacts, needsReview } from "./run-outcome.js";
+import { causesText, OTHER_CAUSE } from "./run-causes.js";
 import { isRunStart, reportExcerpt, runStem, RUNS_KEPT_PER_JOB } from "./run-report-text.js";
 
 export { isRunStart, runStem, RUNS_KEPT_PER_JOB };
@@ -370,12 +371,21 @@ function runMarkdown(job, record, reply) {
     ...(record.actionCounts ? [`- Actions: ${record.actionCounts.attempted} attempted, ${record.actionCounts.verified} verified`] : []),
     ...(refusedStepsLine(record.approval) ? [`- Approval: ${refusedStepsLine(record.approval)}`] : []),
     ...(record.review ? [`- Review: ${record.review.skipped} skipped, ${record.review.blocked} blocked, ${record.review.denied} declined, ${record.review.uncertain} uncertain`] : []),
+    ...(record.causes ? [`- Cause: ${causesText(record.causes)}`] : []),
     ...(coverage ? [`- Subagent coverage: ${coverage.partial ? "partial" : "complete"}; gaps ${coverage.gaps}; sources ${coverage.artifacts}; changes ${coverage.changes} (private session refs; tool results only)`] : []),
     // Lets a reader of the Markdown alone (an older Gizmo) find where the reply ends.
     reportLengthLine(reply), "",
     "## Report", "", reply,
     ...(record.errors.length ? ["", "## Errors", "", ...record.errors.map((error) => `- ${error}`)] : []), "",
   ].join("\n");
+}
+
+// Only a run with something left to check has a cause. An agent's run
+// (which lists causes, even none) always gets one: other, when no step
+// says more. A direct job's own report explains its result.
+function recordedCauses(record, causes = []) {
+  if (!Array.isArray(record.causes) || !needsReview(record)) return {};
+  return { causes: causes.length ? causes : [{ cause: OTHER_CAUSE }] };
 }
 
 function pruneOldRuns(job) {
@@ -408,15 +418,17 @@ export function removeRunRecords(id) {
 
 // Writes the record of a run and returns the path of its Markdown. record:
 // { started, finished (ISO times), outcome, reply, errors[], sessionId,
-// workspace?, evidence?, coverage?, approval? ({ mode, refused }), review?, automatic? (permission stamp) }.
+// workspace?, evidence?, coverage?, approval? ({ mode, refused }), review?, automatic? (permission stamp),
+// causes? and accounts? (src/run-causes.js) }.
 export function writeRunRecord(job, record) {
   if (!validJobId(job?.id)) throw new Error("Invalid job id.");
   if (!isRunStart(record.started)) throw new Error("Invalid run start time.");
   const directory = runsDirectory(job.id);
   const base = join(directory, runStem(record.started));
+  const { causes, ...facts } = executionFacts(record);
   const full = {
     started: record.started, finished: record.finished, outcome: record.outcome, sessionId: record.sessionId ?? null,
-    ...executionFacts(record),
+    ...facts, ...recordedCauses(record, causes),
     ...(record.automatic && { automatic: text(record.automatic, 64) }),
     workspace: record.workspace ?? process.cwd(), evidence: record.evidence ?? "unavailable", coverage: record.coverage ?? null,
     ...(approvalOf(record.approval) ? { approval: approvalOf(record.approval) } : {}),

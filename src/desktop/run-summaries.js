@@ -122,7 +122,7 @@ export function jobIssues(job) {
     if (!run) { issues.push({ stem, unreadable: true }); continue; }
     if (!needsReview(run)) continue;
     const text = run.errors[0] || (isReplyWatch(job) ? run.report.split('\n\n', 1)[0] : run.report);
-    issues.push({ stem, started: run.started, ...reviewFacts(run), skip: skippedApproval(run),
+    issues.push({ stem, started: run.started, ...reviewFacts(run), ...(run.causes && { causes: run.causes }), skip: skippedApproval(run),
       summary: reportExcerpt(text.replace(/\s+/g, ' '), 240).report });
   }
   return issues;
