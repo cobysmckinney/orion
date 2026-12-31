@@ -125,7 +125,7 @@ export async function checkPromptKeyboard({ app, window, webContents, osFocus, s
       await pause(700);
       assert.equal(await keys(), '', `${what}: the page behind the prompt received nothing`);
       assert.equal(await js(`[...${prompt}.querySelectorAll('input')].map(input => input.value).join()`), ',', `${what}: nor did the new prompt`);
-      assert.match(await notice(), HELD, what);
+      assert.match(await notice(), HELD, `${what}: and it is said`);
       assert.equal(await js("(rect => rect.height > 10 && rect.width > 100)(document.getElementById('held-keys').getBoundingClientRect())"), true, `${what}: and it can be seen`);
       await checkOwner(what);
       if (!proxy) await shot(`browser-keys-held-${frame ? 'frame' : 'page'}`);

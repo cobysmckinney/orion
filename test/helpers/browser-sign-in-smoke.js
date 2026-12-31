@@ -53,12 +53,14 @@ export async function signInServer() {
   const basic = `Basic ${Buffer.from(`${NAME}:${PASSWORD}`).toString('base64')}`;
   const server = createServer((request, response) => {
     const answer = (status, body = '', headers = {}) => { response.writeHead(status, { 'Content-Type': 'text/html', 'Content-Length': Buffer.byteLength(body), ...headers }); response.end(body); };
+    // A site takes a moment to refuse a password, in which keys go somewhere.
+    const refuse = (sent, ...reply) => (sent ? setTimeout(answer, 200, ...reply) : answer(...reply));
     const url = new URL(request.url, `http://${request.headers.host}`);
     const host = request.headers.host.replace(/:\d+$/, '');
     if (request.url.startsWith('http://')) {
       const header = request.headers['proxy-authorization'];
       if (header) seen.push({ host: 'proxy', kind: header.split(' ')[0] });
-      return header === basic ? answer(200, '<title>Through the proxy</title>') : answer(407, 'proxy', { 'Proxy-Authenticate': 'Basic realm="proxy"' });
+      return header === basic ? answer(200, '<title>Through the proxy</title>') : refuse(header, 407, 'proxy', { 'Proxy-Authenticate': 'Basic realm="proxy"' });
     }
     const to = url.searchParams.get('to');
     if (to) return answer(302, '', { Location: to });
@@ -71,7 +73,7 @@ export async function signInServer() {
     if (['bank.sign-in.test', 'plain-a.sign-in.test', 'plain-b.sign-in.test'].includes(host)) return answer(200, '<title>Bank</title><input id="secret" type="password">');
     if (host === 'random.sign-in.test' || host.startsWith('evil!')) return answer(401, '<title>Random out</title>', { 'WWW-Authenticate': `Basic realm="${Math.random()}"` });
     if (['basic.sign-in.test', 'frame.sign-in.test'].includes(host)) {
-      return header === basic ? answer(200, '<title>Basic in</title>') : answer(401, '<title>Basic out</title>', { 'WWW-Authenticate': 'Basic realm="basic"' });
+      return header === basic ? answer(200, '<title>Basic in</title>') : refuse(header, 401, '<title>Basic out</title>', { 'WWW-Authenticate': 'Basic realm="basic"' });
     }
     if (host === 'digest.sign-in.test') {
       return digestAccepted(header) ? answer(200, '<title>Digest in</title>')
