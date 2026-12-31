@@ -78,6 +78,7 @@ import { trustSystemCertificates } from '../system-ca.js';
 import { createBrowserManager } from './browser-view.js';
 import { hardenRendererProcesses } from './page-hardening.js';
 import { setBrowserHost, browserHost } from '../browser/host.js';
+import { browserFolderAccess } from '../browser/folder-access.js';
 import { setGizmoHost } from '../self/host.js';
 import { createSettingChanges } from './setting-changes.js';
 import { createConversationOrganizer } from './conversation-organizer.js';
@@ -109,7 +110,7 @@ import { APP_USER_MODEL_ID, ICON_ICO, ICON_PNG, STABLE_PNG_NAME, stableIconPath,
 import { readEnv } from '../env-names.js';
 import { isElectronExecutable } from '../launcher-executable.js';
 import { notifyExecute } from '../notify.js';
-import { createQuitTeardown, trackQuitRequests } from './quit-teardown.js';
+import { createQuitTeardown, createSessionEnd, trackQuitRequests } from './quit-teardown.js';
 import { HOST_CHECK_MS, closeOutcome, createHostCheck, createTrayIcon, firstCloseToTray, hasScheduledWork, hasTray, quitPromptOptions,
   createResidentClaim, startsHidden, startsResident, trayExplanation, trayMenuTemplate, trayPlace } from './tray-host.js';
 import { holdDaemon } from '../scheduler-daemon.js';
@@ -172,7 +173,12 @@ const noteAlive = () => { try { noteLaunchAlive('desktop', { ...LAUNCHED_RELEASE
 // A clean quit: the next launch does not report this run.
 const closeLaunchRecord = () => { try { closeLaunch('desktop', LAUNCHED_RELEASE); } catch { /* the record is best effort */ } };
 // Teardown on quit, held back while the open window may still cancel it (#499).
+// Website sign-ins set to go at quit are cleared before the process ends,
+// however the quit was asked for (#1607). Not while the system signs out or
+// shuts down: holding that back would cancel it, and the next start clears.
+const sessionEnd = createSessionEnd();
 const onQuit = createQuitTeardown({ app, decided: () => !window || window.isDestroyed() || closing || stopEverything,
+  lastly: () => (sessionEnd.ending() ? null : browser?.quit()),
   onError: error => recordDiagnostic('desktop_teardown_failed', { error }) });
 const specialties = createSpecialtyQueue({ changed: () => sendEvent({ type: 'schedule-changed' }) });
 onQuit(specialties.close);
@@ -334,7 +340,7 @@ const quitGracefully = () => {
   if (!inBackground) { app.quit(); return; }
   scheduler.stop({ endRun: true });
   const exit = () => exitApp(0);
-  Promise.allSettled([chats.quitAll({ timeoutMs: 5000 }), scheduler.idle({ timeoutMs: 5000 })]).then(exit);
+  Promise.allSettled([chats.quitAll({ timeoutMs: 5000 }), scheduler.idle({ timeoutMs: 5000 })]).then(() => browser?.quit()).then(exit);
 };
 process.on('SIGINT', quitGracefully);
 process.on('SIGTERM', quitGracefully);
@@ -1007,7 +1013,9 @@ function installBrowserHandlers() {
     chatWorking: chatId => chats.busy(chatId),
     // A tab handed back with a note nothing waited for (#848): the note is
     // the user's message in the tab's own chat. Never logged.
-    onHandBackNote: ({ chat, note }) => chats.handBackNote(chat, note) });
+    onHandBackNote: ({ chat, note }) => chats.handBackNote(chat, note),
+    onClearChoicesLost: () => globalActivity('Gizmo could not read which browsers clear their website sign-ins when it quits, so that is now on for every browser that had been used. '
+      + 'Choose the bot’s name at the top of Browser to turn it off.', 'warning') });
   browser.attachWindow(window);
   browser.showChat(chats.list().activeChatId);
   setBrowserHost({ run: browser.run, describe: browser.describe, pageSite: browser.pageSite, endRun: browser.endRun });
@@ -1043,6 +1051,8 @@ function installBrowserHandlers() {
   handle('browser:history', (query, limit, chatId) => user.history({ query, limit, chatId }));
   handle('browser:history-clear', user.clearHistory);
   handle('browser:clear-data', user.clearData);
+  handle('browser:clear-on-quit', user.clearOnQuit);
+  handle('browser:set-clear-on-quit', user.setClearOnQuit);
   handle('browser:show-download', user.showDownload);
   handle('browser:cancel-download', user.cancelDownload);
   handle('browser:bookmark-add', user.addBookmark);
@@ -1160,6 +1170,7 @@ function installDataHandlers(scheduler) {
   handle('permission-revoke', (scope, bot, id) => data.removeScopedPermission(scope, bot, id));
   handle('permission-move', (index, direction, id) => data.movePermissionFromDesktop(index, direction, id));
   handle('diagnostics', () => data.diagnosticsView());
+  handle('browser-folder-access', () => browserFolderAccess(BROWSER_PROFILE_DIR));
   // An error the window caught: names and bundle positions only, checked
   // again here, saved as a renderer_error incident (./renderer-errors.js).
   const rendererReports = createReportGate();
@@ -1577,9 +1588,11 @@ app.whenReady().then(async () => {
   // Windows is ending the session: nothing can finish in the background.
   // Windows may end the process before it quits: a shutdown or sign-out is
   // not an unexpected close, so the launch record says closed now.
-  window.on('session-end', () => { stopEverything = true; closeLaunchRecord(); });
+  // Website sign-ins set to go at quit are cleared as far as Windows gives
+  // time, and before the browser is next used in any case (#1607).
+  window.on('session-end', () => { stopEverything = true; sessionEnd.begin(); closeLaunchRecord(); browser?.quit(); });
   // The same on Linux and macOS, where the system announces a shutdown.
-  powerMonitor.on('shutdown', closeLaunchRecord);
+  powerMonitor.on('shutdown', () => { sessionEnd.begin(); closeLaunchRecord(); });
   // The page starts loading now (#537). Everything it can ask for is
   // registered below in this same tick, before any request of it arrives;
   // the load is awaited at the end.
@@ -1676,7 +1689,7 @@ app.whenReady().then(async () => {
     closing = true;
     stopEverything = true;
     const exit = () => exitApp(0);
-    Promise.allSettled([chats.quitAll({ timeoutMs: 1500 }), transfers.whenIdle(), scheduler.idle({ timeoutMs: 1500 })]).then(exit);
+    Promise.allSettled([chats.quitAll({ timeoutMs: 1500 }), transfers.whenIdle(), scheduler.idle({ timeoutMs: 1500 })]).then(() => browser?.quit()).then(exit);
     return true;
   });
   // A scheduled run and any chats the user kept working (closeChoice)
@@ -1700,9 +1713,9 @@ app.whenReady().then(async () => {
     // the lock, even if it takes longer than a normal shutdown timeout.
     const drained = Promise.withResolvers();
     const count = chats.drain({ onDone: drained.resolve });
-    Promise.all([drained.promise, scheduler.idle({ timeoutMs: null }), trayClosed]).then(() => {
+    Promise.all([drained.promise, scheduler.idle({ timeoutMs: null }), trayClosed]).then(async () => {
+      await browser.quit();
       if (relaunching) {
-        browser.dispose();
         artifacts.dispose();
         startNewWindow();
       }
@@ -1790,7 +1803,7 @@ app.whenReady().then(async () => {
       try {
         const idle = (relaunching || stopEverything) && await scheduler.idle({ timeoutMs: 10_000 });
         await trayClosed;
-        browser.dispose();
+        await browser.quit();
         artifacts.dispose();
         const ready = idle && chatsClosed === true && !stopEverything;
         launch = relaunching && ready;

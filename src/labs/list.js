@@ -44,4 +44,7 @@ export const LABS = Object.freeze([
   { id: "shared-results", name: "Shared results",
     description: "Lets a bot or task you choose publish a result that other bots you choose can read.",
     issue: 1605, since: "27.3", review: "2027-03-31" },
+  { id: "read-scans", name: "Read scanned pages",
+    description: "Lets Gizmo read printed English text from scanned PDFs and from PNG and JPEG pictures, on this computer, though it can miss text without noticing.",
+    issue: 1602, since: "27.3", review: "2027-03-31" },
 ]);

@@ -1,6 +1,7 @@
 // Runs that wait for the user to sign in to a site, as Needs review shows them,
 // and what the user decides there (#1609, src/waiting-runs.js).
 import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
+import { clearsOnQuit } from '../browser/clear-on-quit.js';
 import { recordDiagnostic } from '../diagnostics.js';
 import { reviewOwner, reviewId } from '../run-issues.js';
 import { findJob, readJobs } from '../schedule.js';
@@ -10,6 +11,8 @@ import { waitingEntries, waitingEntry } from '../waiting-store.js';
 import { schedulerView } from './data.js';
 
 const GONE = 'This run is no longer waiting.';
+// The setting wins over the wait (src/desktop/browser-clearing.js).
+const clears = profile => { try { return clearsOnQuit(profile); } catch { return false; } };
 
 // The runs the user can decide on, oldest first. One that goes on already is
 // a running task again. reviewId: its report, which is not an issue yet.
@@ -21,7 +24,7 @@ export function waitingRows(jobs = readJobs()) {
     const owner = reviewOwner(job);
     rows.push({ id, ticket: entry.ticket, state: entry.state, task: job.name, owner, bot: ownerJob(job, jobs)?.name ?? MAIN_BOT_IDENTITY.name,
       site: entry.site, proxy: entry.proxy === true, signIn: waitCause(entry).cause !== 'needs_user', origin: entry.origin, since: Date.parse(entry.since), until: Date.parse(entry.until), skipped: entry.skipped?.count ?? 0,
-      reviewId: reviewId(job, entry.stem) });
+      reviewId: reviewId(job, entry.stem), clearsOnQuit: clears(entry.profile ?? null) });
   }
   return rows.sort((a, b) => a.since - b.since || a.id.localeCompare(b.id));
 }

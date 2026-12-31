@@ -79,7 +79,7 @@ export function readSources(tool, result, downloads = null) {
     if (downloads && typeof result.saved_path === "string") for (const form of pathForms(result.saved_path)) downloads.set(form, urls);
     return [];
   }
-  else if (tool.name === "extract_document") ref = args.path;
+  else if (tool.name === "extract_document" || tool.name === "read_scanned_pages") ref = args.path;
   else if (tool.name === "read_document_excerpt") ref = result.path;
   if (typeof ref !== "string" || !ref) return [];
   const forms = pathForms(ref);

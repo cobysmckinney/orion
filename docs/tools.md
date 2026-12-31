@@ -96,9 +96,39 @@ A bot and its scheduled tasks use the same browser profile. New bots get separat
 
 A scheduled or bot run started by the open desktop app uses the desktop's browser over the run's own channel: it sees and acts only on the tabs it opened, which close when the run ends, and they open without raising the panel. A run started without the desktop app gets `not_executed` saying so.
 
-What the browser keeps private: Gizmo never reads the browser's cookies or stored site data and never returns what a password field holds; the model sees a page's content when Gizmo reads that page. Sign-in cookies are stored in `~/.orion/browser` by Chromium without extra encryption: they are as private as the rest of your user profile. Camera, microphone, location and notification requests are refused. Dialogs raised inside another site's embedded frame are declined, as are dialogs on sites that forbid blocking requests. A page cannot open a window of the operating system.
+What the browser keeps private: Gizmo never reads the browser's cookies or stored site data and never returns what a password field holds; the model sees a page's content when Gizmo reads that page. Sign-in cookies are kept on your disk without encryption; see [how website sign-ins are stored](#how-website-sign-ins-are-stored). Camera, microphone, location and notification requests are refused. Dialogs raised inside another site's embedded frame are declined, as are dialogs on sites that forbid blocking requests. A page cannot open a window of the operating system.
 
 Printing from a page prints nothing, and a file field shows a file window only for your own click on it in the Browser panel; when Gizmo's action made the page ask, no window opens, the result says so, and Gizmo attaches files with `upload`. A client certificate is chosen only by you, in the panel. A site or proxy that asks for a name and password through the browser (HTTP Basic, Digest or NTLM) waits for you there too: Gizmo is told only that the site asks you to sign in (`sign_in_request` in the result), and an unattended run ends with a report naming the site or proxy. Which sites use your Windows account is [your list](desktop.md#sign-in-prompts-and-windows-sign-in) or your administrator's; no tool reads or changes it. A tab belongs to whoever opened it, also when a page opened it: one that Gizmo's click opened is Gizmo's to close, one that your click opened is left to you. A new tab the page asked for and did not get (Gizmo has its 8 tabs open in the chat, or 24 pages are loaded in all) is reported with the action's result. The newest 12 screenshots are kept, in a temporary folder of that Gizmo process that is removed when Gizmo closes.
+
+### How website sign-ins are stored
+
+Chromium keeps the browser's cookies, site data and cache in `~/.orion/browser`, with a folder for each bot that has its own profile under `bots/`. Gizmo does not encrypt them. The folder is meant for your account, administrators and the system only.
+
+- **What this protects against.** With those folder permissions (see below), other accounts on the computer cannot read your sign-ins. One bot's profile does not hold another's.
+- **What it does not.** A program running as you can copy the cookies and use your signed-in sessions. So can an administrator, or anyone who can read the disk while it is not encrypted (BitLocker, FileVault or LUKS protect a lost computer).
+
+**One profile per bot, not per site.** Every site a bot signs in to shares that bot's profile. For a sensitive site, use a separate bot with a separate browser profile, and sign in there only.
+
+**Clear website sign-ins when Gizmo quits** is off at first. Choose the bot's name at the top of Browser to turn it on for that profile. In the shared profile it affects Gizmo and every bot that uses it.
+
+- **Cleared:** cookies, site storage, service workers and the cache. Names and passwords typed for an HTTP sign-in and certificate choices are only in memory, so they end with Gizmo whether the setting is on or not.
+- **Kept:** bookmarks, downloads and Gizmo's list of visited pages. **Clear browsing data** clears that list too.
+- **When:** as Gizmo quits, also after bots finish in the background or when it restarts for an update. Closing the window to the tray does not quit Gizmo. If Gizmo was ended too soon (a crash, or Windows signing out or shutting down), the sign-ins are cleared after the next start, before that browser opens. Until then they are still on the disk. If they cannot be cleared, that browser stays closed and says so. If Gizmo can no longer read which profiles have the setting on, it turns the setting on for every profile there is and says so, until you turn it off there.
+- **Scheduled tasks** that need a sign-in stop there until you sign in again. A run that [waits for a sign-in](bots-and-schedules.md#wait-for-a-sign-in) keeps waiting, but its sign-in is cleared too: if you quit before the run goes on, sign in again before you choose **Continue**.
+
+It shortens the time a copied disk or cookie is useful. It does not sign you out at the site itself: a session that was already copied works until the site ends it.
+
+**Who can open the folder.** Gizmo limits a new browser folder to you, administrators and the system. **Settings, Data** says when other accounts can open the folder.
+
+On macOS and Linux, Gizmo also corrects an existing folder of yours to mode 700 the next time its browser opens. It goes by the mode only: access lists set with `chmod +a` or `setfacl` are not checked. To close the folder at once, run `chmod 700 ~/.orion/browser`, with the data folder that **Settings, Data** names if yours is another.
+
+On Windows, Gizmo does not change an existing folder. To close it, quit Gizmo and run these commands in PowerShell. They replace the folder's permissions. If **Settings, Data** names another data folder, such as `~/.wingman`, put that in the first line:
+
+```powershell
+$folder = (Resolve-Path "~/.orion/browser" -ErrorAction Stop).Path
+icacls $folder /reset
+icacls $folder /inheritance:r /grant:r "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F"
+```
 
 ## Documents and batches
 
@@ -112,7 +142,38 @@ Without a query, each page holds up to about 40,000 characters of items before t
 
 Excel extraction includes hidden values. For a visible total, skip rows marked `hidden` or `sheet_hidden` and any cells whose column letters appear in the row’s `hidden_columns`. Search results keep the row and sheet flags and mark hits in hidden columns with `column_hidden`.
 
-PDF pages without extractable text may be blank or scanned. Gizmo reports their page numbers and does not run OCR. Graphics and unsupported Office structures can leave a document partially read or prevent extraction. The PDF worker limits its V8 heap and time. Total process memory is outside that limit. PDF reads check for cancellation between chunks. Other file reads and ZIP inflation cannot be interrupted.
+PDF pages without extractable text may be blank or scanned. Gizmo reports their page numbers. `extract_document` never runs OCR; [`read_scanned_pages`](#read_scanned_pagespath-pages) does. Graphics and unsupported Office structures can leave a document partially read or prevent extraction. The PDF worker limits its V8 heap and time. Total process memory is outside that limit. PDF reads check for cancellation between chunks. Other file reads and ZIP inflation cannot be interrupted.
+
+### read_scanned_pages(path, pages)
+
+Belongs to [Read scanned pages](desktop.md#read-scanned-pages), a Lab that ships switched off. It reads printed English in the pages of a PDF that have no text layer, or in a PNG or JPEG file, with an OCR engine that runs inside Gizmo without a network. It works the same in the desktop app, the terminal and scheduled runs.
+
+Each page read has `source: "OCR"`, its text in `ocr_text`, `confidence_percent` from the engine and the words it was unsure of. Tabs separate the columns of a table. Pages under 92%, or with 4% of their letters in unsure words, are marked `low_confidence`. The result also lists blank pages, pages that could not be read and why, and pages with a text layer, which are left to `extract_document`.
+
+OCR can miss pale print, stamps, handwriting and text on colored backgrounds without noticing, and can be wrong at high confidence. Never take something for absent because it is not in the text. Every result says so to the model.
+
+`all_pages_read` says only that every page asked for was processed. It does not mean that all text was found. `pages_with_signs_of_missed_text` lists the pages where Gizmo saw such signs; a page that is not listed can still lack text. A page's `notes` say what was left out:
+
+- marks that look like text and were not read, a pen's mark or a stamp over words, or a page longer than fits
+- a picture that is damaged, cut off, has light marks on a clear background, or has print too small for the size it was drawn in
+- shapes that can be letters or a signature. Rules, boxes and table lines do not count
+- a stamp, a comment, a signature or a filled form field
+
+A note also says when text stands side by side and whether it was read across or down, because Gizmo cannot tell columns from a table.
+
+A page with a text layer and a picture over a quarter of it or more, such as a scan with a stamped page number, is listed in `pages_with_unread_pictures`. Name it in `pages` to read the picture. With the Lab on, `extract_document` adds a warning for pages with under 200 characters of text, which may be such scans.
+
+| Limit | Value |
+| --- | --- |
+| File size | 100 MB |
+| Pages read in one call | 10; the result names the rest, for another call with `pages`, such as `"11-20"` |
+| Size of one picture | 40 million pixels (a letter page at 600 dpi is 34 million) |
+| Memory | 900 MB, then the page is given up. A noisy photo can reach the engine's own limit sooner |
+| Time | 60 seconds for a page, 3 minutes for a call |
+
+Only pictures on a page are read. Text hidden or cropped by the PDF can still be read. Pages tilted up to 45 degrees are straightened. One document is read at a time.
+
+Known to go unnoticed at times: a wrong or missing digit in clear print, most often in typewriter fonts, very pale print on grainy paper, a stamp crossed by a table's lines, a stray letter from a photo, and a fax picture that is cut off and stored with black and white exchanged. Text photographed on a wooden desk or at an angle is often misread; the page is then marked.
 
 ### batch_begin, batch_interpret, batch_read, batch_report
 

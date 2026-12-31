@@ -24,6 +24,7 @@ function WaitingRun({ row, onOpenSite, onDecide, disabled }) {
     <p>{row.signIn ? 'Sign-in needed' : 'Needs you'}: {row.proxy && 'the proxy '}<bdi>{row.site}</bdi></p>
     <p className="subtext">{starting ? 'The run goes on as soon as the scheduler is free.'
       : `${row.signIn ? `Sign in to the ${row.proxy ? 'proxy' : 'site'}` : 'Do what the site asks'} in ${row.bot}’s browser, then choose Continue. Without that, the run ends as incomplete at ${time(row.until)}.`}
+      {row.clearsOnQuit && ' This browser clears its sign-ins when Gizmo quits. If you quit before the run goes on, sign in again.'}
       {row.skipped > 0 && ` ${skippedText(row.skipped)}.`}</p>
     <div className="page-actions">
       {!starting && <>

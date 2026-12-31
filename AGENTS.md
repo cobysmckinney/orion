@@ -87,6 +87,13 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   in src/browser/windows-sign-in.js, the user's list or the machine
   policy's. Never give Chromium an empty list (it then signs in to the whole
   intranet zone), and never let a tool read or change the list.
+  A profile can clear its website sign-ins at quit (#1607; off by default,
+  src/desktop/browser-clearing.js). Every quit goes through browser.quit():
+  before-quit waits for it once (src/desktop/quit-teardown.js), except while
+  the system signs out. It only counts the cookies left, never looks at one.
+  No process relies on it: with the setting on, the
+  profile's files are set aside before Chromium first opens it. Open a
+  profile only through src/desktop/browser-profiles.js.
 - Artifacts are documents Gizmo creates as real files and shows beside the
   chat. The `artifacts` feature (src/features/artifacts.js) writes HTML pages,
   PDFs and PowerPoint files with the modules in src/artifacts/, in any Gizmo
@@ -322,6 +329,16 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   (src/labs/store.js) each time. Off means no tools, prompt text, background
   work or model requests; saved data stays. Never move a shipped feature into
   Labs. See docs/maintaining.md, Labs.
+- Reading scanned pages (src/features/scans.js, src/ocr/, a Lab, #1602) runs
+  Tesseract as WebAssembly in a worker thread, with its English data from the
+  lockfile: no canvas or other native module, no program, no download and no
+  network. The host (src/ocr/host.js) stops the worker for time, memory and
+  Cancel. OCR text is always labeled as OCR, with its confidence and the pages
+  left out, and is never joined with text extract_document returns. Never
+  say that all text on a page was found: a result says which pages were read
+  and lists those with signs of missed text. Report marks, shapes, annotations
+  and pictures left out. PDF.js's picture decoders ship in
+  src/ocr/decoders, where no updater trims them.
 - What Gizmo can say about itself (src/features/gizmo.js, gizmo-open.js, a Lab,
   #1540) is read in src/self/. Secrets are only configured or not, an address
   only its host, problems only the listed sentences (src/self/problems.js):

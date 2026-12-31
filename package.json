@@ -20,6 +20,7 @@
     "test": "node scripts/run-tests.js",
     "test:desktop": "node scripts/desktop-fixture.js test/desktop-smoke.js",
     "test:desktop:kill": "node test/desktop-kill-smoke.js",
+    "test:desktop:sign-ins": "node test/desktop-sign-ins-smoke.js",
     "test:a11y": "node scripts/desktop-fixture.js test/accessibility-smoke.js",
     "design:review": "node scripts/desktop-fixture.js design/review.js",
     "eval": "node eval/run.js",
@@ -35,6 +36,7 @@
     "node": ">=24"
   },
   "dependencies": {
+    "@tesseract.js-data/eng": "1.0.0",
     "ink": "7.1.1",
     "jszip": "3.10.2",
     "openai": "7.66.0",
@@ -42,7 +44,8 @@
     "pptxgenjs": "4.0.1",
     "react": "19.3.1",
     "saxes": "6.0.0",
-    "sherpa-onnx-node": "2.0.3"
+    "sherpa-onnx-node": "2.0.3",
+    "tesseract-wasm": "0.11.0"
   },
   "optionalDependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.333"

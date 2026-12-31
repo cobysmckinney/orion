@@ -104,8 +104,8 @@ export async function standInBrowser() {
     setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {},
     on: (name, handler) => sessionEvents.on(name, handler), off: (name, handler) => sessionEvents.off(name, handler),
     webRequest: { onBeforeRequest() {}, ...Object.fromEntries(["onSendHeaders", "onCompleted", "onErrorOccurred", "onBeforeRedirect", "onResponseStarted"].map((name) => [name, (listener) => { requestEvents[name] = listener; }])) },
-    clearStorageData: async () => { cleared.push("storage"); }, clearCache: async () => { cleared.push("cache"); },
-    clearAuthCache: async () => { cleared.push("sign-ins"); }, closeAllConnections: async () => { cleared.push("connections"); },
+    clearStorageData: async (options) => { cleared.push(options?.storages?.join() ?? "storage"); }, clearCache: async () => { cleared.push("cache"); },
+    closeAllConnections: async () => { cleared.push("connections"); }, clearAuthCache: async () => { cleared.push("sign-ins"); }, cookies: { get: async () => [], flushStore: async () => { cleared.push("flush"); } },
     // What Chromium was told: the hosts that get the Windows account.
     allowNTLMCredentialsForDomains: (hosts) => { signInLists.push(hosts); },
   };

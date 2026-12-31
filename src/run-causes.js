@@ -21,7 +21,7 @@ const MAX_ACCOUNTS = 16;
 const { other: _other, ...actions } = REVIEW_KINDS;
 const TOOLS = Object.freeze({
   ...actions, read_file: "File", file_info: "File details", list_files: "Folder", find_files: "File search",
-  search_files: "Text search", extract_document: "Document", read_document_excerpt: "Document",
+  search_files: "Text search", extract_document: "Document", read_document_excerpt: "Document", read_scanned_pages: "Document",
   web_search: "Web search", web_fetch: "Web page", app_read: "Connected app", delegate_task: "Subagent",
 });
 // Host names and IP addresses only, with odd characters escaped and the port

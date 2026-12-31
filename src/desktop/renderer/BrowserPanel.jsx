@@ -20,6 +20,7 @@ import { WindowsSignInSites } from './WindowsSignInSites.jsx';
 import { BotAvatar } from './BotAvatar.jsx';
 import { FOLDER_SETTINGS } from './bots-view.js';
 import { plural } from './text-format.js';
+import { ClearOnQuit } from './ClearOnQuit.jsx';
 
 const BrowserBot = createContext(null);
 
@@ -795,6 +796,8 @@ function ProfileOptions({ chatId, onClose, onError }) {
       ? 'Sign-ins and history stay in this bot’s profile. Bookmarks are shared.'
       : 'Bots using this profile share sign-ins and browsing history. Each bot keeps its own tabs.'}</p>}
     <p>Bots can read pages you sign into. Password fields and cookies stay out of model requests.</p>
+    {ownBrowser != null && <ClearOnQuit key={`${chatId}:${ownBrowser}`} botName={botName} ownBrowser={ownBrowser}
+      load={() => api.browser.clearOnQuit(chatId)} save={on => api.browser.setClearOnQuit(on, chatId, ownBrowser)} />}
     <div className="wrap-row">
       <Button variant="outline" small icon="sliders" onClick={() => onManage(botId, 'computer')}>{FOLDER_SETTINGS}</Button>
       <ConfirmButton disabled={clearing || ownBrowser == null} confirmLabel={ownBrowser ? 'Sign out and clear this bot’s history?' : 'Sign out and clear shared history?'}

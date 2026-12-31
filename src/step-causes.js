@@ -14,7 +14,7 @@ import { isToolFailure, toolOperationKey } from "./tool-results.js";
 
 const MAX_FAILURES = 100;
 const MAX_TABS = 50;
-const FILE_TOOLS = new Set(["read_file", "file_info", "list_files", "find_files", "search_files", "extract_document"]);
+const FILE_TOOLS = new Set(["read_file", "file_info", "list_files", "find_files", "search_files", "extract_document", "read_scanned_pages"]);
 const APP_REASONS = { unconfigured: "sign_in_needed", expired: "sign_in_expired", permissions: "access_denied", disabled: "access_denied",
   missing: "not_found", timeout: "timed_out" };
 const STATUSES = { 401: "sign_in_needed", 403: "access_denied", 404: "not_found", 408: "timed_out", 410: "not_found", 504: "timed_out" };

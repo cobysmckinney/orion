@@ -135,6 +135,8 @@ jobs:
         run: npm run design:review -- --check
       - name: Desktop kill stage
         run: npm run test:desktop:kill
+      - name: Desktop sign-ins stage
+        run: npm run test:desktop:sign-ins
       - name: Upload the screenshots
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
