@@ -110,7 +110,23 @@ Without a query, each page holds up to about 40,000 characters of items before t
 
 Excel extraction includes hidden values. For a visible total, skip rows marked `hidden` or `sheet_hidden` and any cells whose column letters appear in the row’s `hidden_columns`. Search results keep the row and sheet flags and mark hits in hidden columns with `column_hidden`.
 
-PDF pages without extractable text may be blank or scanned. Gizmo reports their page numbers and does not run OCR. Graphics and unsupported Office structures can leave a document partially read or prevent extraction. The PDF worker limits its V8 heap and time. Total process memory is outside that limit. PDF reads check for cancellation between chunks. Other file reads and ZIP inflation cannot be interrupted.
+PDF pages without extractable text may be blank or scanned. Gizmo reports their page numbers. `extract_document` never runs OCR; [`read_scanned_pages`](#read_scanned_pagespath-pages) does. Graphics and unsupported Office structures can leave a document partially read or prevent extraction. The PDF worker limits its V8 heap and time. Total process memory is outside that limit. PDF reads check for cancellation between chunks. Other file reads and ZIP inflation cannot be interrupted.
+
+### read_scanned_pages(path, pages)
+
+Belongs to [Read scanned pages](desktop.md#read-scanned-pages), a Lab that ships switched off. It reads printed English in the pages of a PDF that have no text layer, or in a PNG or JPEG file, with an OCR engine that runs inside Gizmo without a network. It works the same in the desktop app, the terminal and scheduled runs.
+
+Each page read has `source: "OCR"`, its text in `ocr_text`, `confidence_percent` from the engine and the words it was unsure of. Tabs separate the columns of a table. Pages under 90% are marked `low_confidence`. High confidence is no guarantee. The result also lists blank pages, pages that could not be read and why, and pages with a text layer, which are left to `extract_document`.
+
+| Limit | Value |
+| --- | --- |
+| File size | 100 MB |
+| Pages read in one call | 10; the result names the rest, for another call with `pages`, such as `"11-20"` |
+| Size of one picture | 40 million pixels (a letter page at 600 dpi is 34 million) |
+| Memory | 900 MB, then the page is given up |
+| Time | 60 seconds for a page, 3 minutes for a call |
+
+Only pictures on a page are read. Text drawn as shapes is reported as not readable, and text hidden or cropped by the PDF can still be read. A page with even a little typed text, such as a stamped page number, counts as having a text layer. A cut-off fax or uncompressed picture inside a PDF can go unnoticed. One document is read at a time.
 
 ### batch_begin, batch_interpret, batch_read, batch_report
 

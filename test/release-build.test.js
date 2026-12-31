@@ -80,7 +80,7 @@ test("--seal writes the source asset, the new dependencies archive and the unsig
   const written = JSON.parse(readFileSync(join(out, "release", "unsigned.json"), "utf8"));
   assert.deepEqual(written, JSON.parse(JSON.stringify(sealed.unsigned)));
   assert.equal(written.tag, "nightly-20261212");
-  assert.equal(written.depsTag, `deps-${"f".repeat(12)}-r4`);
+  assert.equal(written.depsTag, `deps-${"f".repeat(12)}-r5`);
   assert.equal(written.manifest.releasedAt, undefined, "dates are set when it is signed");
   assert.deepEqual(written.manifest.files.map(([path]) => path), stage.paths);
   assert.deepEqual(written.assets, {
@@ -138,7 +138,7 @@ test("both manifests are signed at once, open as copies open them, and carry the
   assert.equal(envelope.expires, formatTwo.expires);
   assert.equal(envelope.assets.tag, "nightly-20261212");
   assert.match(envelope.source.url, /^https:\/\/github\.com\/cobysmckinney\/orion\/releases\/download\/nightly-20261212\/source-[0-9a-f]{64}\.zip$/);
-  assert.match(envelope.modules.builds["win32-x64"].url, /\/releases\/download\/deps-ffffffffffff-r4\/modules-win32-x64-[0-9a-f]{16}\.zip$/);
+  assert.match(envelope.modules.builds["win32-x64"].url, /\/releases\/download\/deps-ffffffffffff-r5\/modules-win32-x64-[0-9a-f]{16}\.zip$/);
   const sums = readChecksums(readFileSync(join(release, "SHA256SUMS"), "utf8"));
   assert.deepEqual(Object.keys(sums), ["beta.json", "beta.json.sig", "beta.release.json", sourceAssetName(envelope.source.sha256)]);
   assert.equal(checksums(release), readFileSync(join(release, "SHA256SUMS"), "utf8"));
@@ -237,12 +237,12 @@ test("draft uploads every asset and the new dependencies archive to drafts, chec
   writeFileSync(body, "- A change\n");
   const target = TARGET;
   assert.deepEqual(draftRelease({ release, deps, target, title: "Gizmo 27.2 beta", bodyFile: body, gh: github.gh, log: quiet }),
-    { tag: "nightly-20261212", depsTag: "deps-ffffffffffff-r4" });
+    { tag: "nightly-20261212", depsTag: "deps-ffffffffffff-r5" });
   const nightly = github.releases.get("nightly-20261212");
   assert.equal(nightly.draft, true);
   assert.equal(nightly.prerelease, true);
   assert.deepEqual(nightly.assets.map((asset) => asset.name).sort(), [...Object.keys(readChecksums(readFileSync(join(release, "SHA256SUMS"), "utf8"))), "SHA256SUMS"].sort());
-  assert.deepEqual(github.releases.get("deps-ffffffffffff-r4").assets.map((asset) => asset.name), [depsAssetName("win32-x64", plannedAssets(release, deps).unsigned.manifest.modules.builds["win32-x64"].sha256)]);
+  assert.deepEqual(github.releases.get("deps-ffffffffffff-r5").assets.map((asset) => asset.name), [depsAssetName("win32-x64", plannedAssets(release, deps).unsigned.manifest.modules.builds["win32-x64"].sha256)]);
   const create = github.calls.find((args) => args[1] === "create" && args[2] === "nightly-20261212");
   assert.deepEqual(create.slice(create.indexOf("--target"), create.indexOf("--target") + 2), ["--target", target]);
   assert.ok(create.includes("--notes-file"));
@@ -271,7 +271,7 @@ test("a draft refreshes its target and notes without deleting unrelated assets o
   const body = join(release, "..", "body.md");
   writeFileSync(body, "notes\n");
   const stale = (tag) => ({ id: 1, tag, draft: true, prerelease: true, assets: [{ name: "old.zip", size: 1, digest: null }] });
-  const github = fakeGitHub(new Map(["nightly-20261212", "deps-ffffffffffff-r4"].map((tag) => [tag, stale(tag)])));
+  const github = fakeGitHub(new Map(["nightly-20261212", "deps-ffffffffffff-r5"].map((tag) => [tag, stale(tag)])));
   const draft = () => draftRelease({ release, deps, target: TARGET, title: "New title", bodyFile: body, gh: github.gh, log: quiet });
   assert.throws(draft, /unexpected asset.*old.zip/);
   // The automatic cleanup job also runs after a failed draft step.
@@ -283,9 +283,9 @@ test("a draft refreshes its target and notes without deleting unrelated assets o
   assert.deepEqual(edits.map(args => args[2]), ["nightly-20261212"]);
   assert.ok(edits[0].includes(TARGET) && edits[0].includes("New title") && edits[0].includes(body));
   assert.equal(github.calls.some((args) => args[1] === "delete"), false);
-  assert.ok(github.releases.get("deps-ffffffffffff-r4").assets.some(asset => asset.name === "old.zip"));
+  assert.ok(github.releases.get("deps-ffffffffffff-r5").assets.some(asset => asset.name === "old.zip"));
   discardRelease({ release, gh: github.gh, log: quiet });
-  assert.deepEqual([...github.releases.keys()], ["deps-ffffffffffff-r4"], "a shared dependency draft survives cleanup");
+  assert.deepEqual([...github.releases.keys()], ["deps-ffffffffffff-r5"], "a shared dependency draft survives cleanup");
 });
 
 test("nothing is published when the target or files change after draft verification", (t) => {
@@ -306,7 +306,7 @@ test("nothing is published when the target or files change after draft verificat
   draft.assets.pop();
   assert.throws(publish, /modules-linux-x64.*missing/);
   includeReusedArchive(github);
-  github.releases.get("deps-ffffffffffff-r4").assets[0].size++;
+  github.releases.get("deps-ffffffffffff-r5").assets[0].size++;
   assert.throws(publish, /bytes/);
   assert.ok([...github.releases.values()].every(item => item.draft));
   assert.equal(github.calls.some(args => args.includes("--draft=false")), false);
@@ -318,9 +318,9 @@ test("a dry run's drafts are deleted, a published release is not; publish makes 
   writeFileSync(body, "notes\n");
   const github = fakeGitHub();
   draftRelease({ release, deps, target: TARGET, title: "t", bodyFile: body, gh: github.gh, log: quiet });
-  github.releases.get("deps-ffffffffffff-r4").draft = false;
+  github.releases.get("deps-ffffffffffff-r5").draft = false;
   discardRelease({ release, gh: github.gh, log: quiet });
-  assert.deepEqual([...github.releases.keys()], ["deps-ffffffffffff-r4"], "the draft went; the published deps release stayed");
+  assert.deepEqual([...github.releases.keys()], ["deps-ffffffffffff-r5"], "the draft went; the published deps release stayed");
   assert.equal(github.calls.filter((args) => args[1] === "delete").every((args) => !args.includes("--cleanup-tag")), true, "a tag is never deleted");
 
   const again = fakeGitHub();
@@ -328,7 +328,7 @@ test("a dry run's drafts are deleted, a published release is not; publish makes 
   includeReusedArchive(again);
   publishRelease({ release, gh: again.gh, log: quiet });
   const edits = again.calls.filter((args) => args[1] === "edit").map((args) => args[2]);
-  assert.deepEqual(edits, ["deps-ffffffffffff-r4", "nightly-20261212"]);
+  assert.deepEqual(edits, ["deps-ffffffffffff-r5", "nightly-20261212"]);
   assert.ok(again.calls.find((args) => args[1] === "edit" && args[2] === "nightly-20261212").includes("--latest=false"), "a beta is never Latest");
   // A re-run after a later step failed finds it published with these assets: done, nothing edited (#987).
   const edited = again.calls.length;

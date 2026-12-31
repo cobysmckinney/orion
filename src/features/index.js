@@ -275,6 +275,7 @@ import gizmo from "./gizmo.js";
 import gizmoOpen from "./gizmo-open.js";
 import gizmoChange from "./gizmo-change.js";
 import conversations from "./conversations.js";
+import scans from "./scans.js";
 import { loadWindowsAdminPack } from "./windows-admin.js";
 import { declareInteractiveWebRoute } from "../web-routing.js";
 import { declareToolPresentations } from "../tool-presentation.js";
@@ -291,7 +292,7 @@ const admin = await loadWindowsAdminPack();
 // is first: its "batch" group keeps its place at the top of the catalog.
 // New features go last, so the tools before them keep their place.
 const ALL_FEATURES = [batchLedger, shellSession, admin.scriptCheck, admin.health, admin.windowsEvents, learning,
-  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps, optionalSkills, feedback, trackers, gizmo, gizmoOpen, gizmoChange, conversations].filter(Boolean);
+  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps, optionalSkills, feedback, trackers, gizmo, gizmoOpen, gizmoChange, conversations, scans].filter(Boolean);
 
 // Whether a feature declaration supports a platform (see `platforms` above).
 export function supportsPlatform(feature, platform = process.platform) {

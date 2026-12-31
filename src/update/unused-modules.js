@@ -8,8 +8,9 @@ import { isPlainDirectory } from "./versions.js";
 // itself, about 400 MB for each platform: Gizmo starts the user's own
 // Claude Code instead (#811, src/model-runtimes/claude-code.js).
 // @napi-rs/canvas is an optional dependency of pdfjs-dist for drawing pages:
-// Gizmo reads a PDF's text and never draws one (src/pdf-worker.js), and the
-// package is 38 MB of native code on Windows.
+// Gizmo reads a PDF's text (src/pdf-worker.js) and takes the pictures of a
+// scanned page without it (src/ocr/page-images.js), and the package is 38 MB
+// of native code on Windows.
 export const UNUSED_PACKAGES = Object.freeze([{ scope: "@anthropic-ai", prefix: "claude-agent-sdk-" }, { scope: "@napi-rs", prefix: "canvas" }]);
 
 // Files Node.js never loads from node_modules: source maps, and TypeScript
@@ -57,8 +58,10 @@ export function removeUnusedFiles(nodeModules) {
   return removed;
 }
 
-// The text worker uses the legacy Node entry and its adjacent worker. It
-// never loads the viewer, sandbox, drawing code, fonts or web resources.
+// The text and OCR workers use the legacy Node entry and its adjacent worker.
+// They never load the viewer, sandbox, drawing code, fonts or web resources.
+// OCR also needs the WebAssembly decoders for fax, JBIG2 and JPEG 2000
+// pictures, which are what many scanners write.
 // Limit this to newly installed dependencies of the reviewed PDF.js version.
 // A different version keeps all its files until its paths are reviewed.
 export function trimPdfDistribution(nodeModules) {
@@ -78,8 +81,33 @@ export function trimPdfDistribution(nodeModules) {
   for (const file of files) {
     if (file.isFile() && !required.includes(file.name)) unlinkSync(join(build, file.name));
   }
-  for (const name of ["build", "cmaps", "iccs", "image_decoders", "standard_fonts", "types", "wasm", "web", "webpack.mjs"]) {
+  for (const name of ["build", "cmaps", "iccs", "image_decoders", "standard_fonts", "types", "web", "webpack.mjs"]) {
     removeTreeSync(join(folder, name), { maxRetries: 3 });
   }
   for (const name of ["image_decoders", "web", "webpack.mjs"]) removeTreeSync(join(legacy, name), { maxRetries: 3 });
+  keepOnly(join(folder, "wasm"), (name) => ["jbig2.wasm", "openjpeg.wasm"].includes(name) || /^LICENSE_.*(JBIG2|OPENJPEG)$/.test(name));
+}
+
+// Removes the files directly in a folder that keep does not name.
+function keepOnly(folder, keep) {
+  if (!isPlainDirectory(folder)) return;
+  for (const file of readdirSync(folder, { withFileTypes: true })) {
+    if (file.isFile() && !keep(file.name)) unlinkSync(join(folder, file.name));
+  }
+}
+
+// The OCR engine (src/ocr/engine.js) loads one build of Tesseract and one of
+// the two English models. Limited to the reviewed versions, like PDF.js.
+export function trimOcrDistribution(nodeModules) {
+  const reviewed = (name, version) => {
+    const folder = join(nodeModules, name);
+    if (!isPlainDirectory(nodeModules) || !isPlainDirectory(join(folder, "..")) || !isPlainDirectory(folder)) return null;
+    try {
+      const pkg = JSON.parse(readFileSync(join(folder, "package.json"), "utf8"));
+      return pkg.name === name && pkg.version === version ? folder : null;
+    } catch { return null; }
+  };
+  const engine = reviewed("tesseract-wasm", "0.11.0"), language = reviewed("@tesseract.js-data/eng", "1.0.0");
+  if (engine) keepOnly(join(engine, "dist"), (name) => ["lib.js", "tesseract-core.wasm"].includes(name));
+  if (language) removeTreeSync(join(language, "4.0.0"), { maxRetries: 3 });
 }

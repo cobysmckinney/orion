@@ -219,8 +219,10 @@ const CONFIG_TUNING = [
 const HELP_REFERENCE = `DOCUMENTS AND BATCHES
   extract_document/read_document_excerpt read bounded text/CSV/TSV, PDF text
   layers, and strict DOCX/XLSX/PPTX subsets with source locations and warnings.
-  Handles are process-local; OCR is unavailable and unsupported content is
-  partial or refused. PDF worker time/V8 limits do not cap total process RSS.
+  Handles are process-local; unsupported content is partial or refused. PDF
+  worker time/V8 limits do not cap total process RSS.
+  read_scanned_pages reads printed English in scanned PDF pages, PNG and JPEG
+  files with OCR on this computer. It needs the Lab "Read scanned pages".
   batch_begin/interpret/read/report account for at most 100 exact CSV IDs,
   20 per page; after batch_begin the others need only its revision. A
   batch_link ties one edit_file (exact file destination), browser or

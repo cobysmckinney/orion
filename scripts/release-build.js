@@ -74,7 +74,7 @@ import { verifyRelease } from "../src/update/signing.js";
 import { CHANNEL_FORMAT, MAX_NOTES_CHARS, parseChannelManifest } from "../src/update/release.js";
 import { assetReference, readEnvelope } from "../src/update/release-envelope.js";
 import { lockFingerprint, updateBaseUrl } from "../src/update/updater.js";
-import { removeUnusedFiles, removeUnusedModules, trimPdfDistribution } from "../src/update/unused-modules.js";
+import { removeUnusedFiles, removeUnusedModules, trimOcrDistribution, trimPdfDistribution } from "../src/update/unused-modules.js";
 import { downloadBuffer } from "../src/update/transport.js";
 import { CHANNELS } from "../src/update/versions.js";
 import { windowsSystemTool } from "../src/windows-system.js";
@@ -92,7 +92,7 @@ const modulesCache = join(root, "release", "cache", "modules");
 // what goes in (removeUnusedModules, #811; removeUnusedFiles) is not served
 // from an older cache, nor from a published archive made the older way:
 // the recipe is in the name of the dependencies release too (depsTag).
-export const MODULES_RECIPE = "r4";
+export const MODULES_RECIPE = "r5";
 const signedScriptsCache = join(root, "release", "cache", "signed");
 const historyDirectory = process.env.GIZMO_RELEASE_MANIFESTS || process.env.ORION_RELEASE_MANIFESTS || process.env.WINGMAN_RELEASE_MANIFESTS || join(root, "release", "manifests");
 
@@ -312,6 +312,7 @@ function buildModules(files, fingerprint, platform) {
       runNpm(work, platform);
       const removed = removeUnusedModules(join(work, "node_modules"));
       trimPdfDistribution(join(work, "node_modules"));
+      trimOcrDistribution(join(work, "node_modules"));
       const count = removeUnusedFiles(join(work, "node_modules"));
       console.log(`Left out of the archive: ${[...removed, `${count} source maps and TypeScript files`].join(", ")}.`);
       zipDirectory(work, "node_modules", archive, platform === thisPlatform() ? [] : [".bin"]);

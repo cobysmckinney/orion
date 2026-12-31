@@ -228,7 +228,7 @@
     "src/graph/policy.js": "d53c0a2861fb3641758c0118b44188d6a9c4ef02a6c031cd59ca90efa25ce81f",
     "src/group-workflow.js": "e3eb11be977ecbd98dc7ebb03c8c1e3e304aa28af9c32667ce796b83ca88e308",
     "src/is-record.js": "f3e0f5d208909a27c07f55aa84aa1f2e6fd64f97a5ba7bbab734293a957a7b48",
-    "src/labs/list.js": "0c142b3018529424ae03d39c5499c7fe1bcf997af04cc4fd741422dbae5a52a0",
+    "src/labs/list.js": "c3f92dcbea3724ff5df24e8a770af7c5bbe2c5aad1869e208e95e9578315c234",
     "src/labs/rules.js": "1941996cc65f736f3a772fab5cdfdaef2de9cbb5e4c610a164585760dbdb2a77",
     "src/learning/redact.js": "9cf1e333567a0fa52b0cfa9c10e9fb368447019349e55c9c9f9f218b37d6e445",
     "src/legacy-names.js": "814ba4c77d60d2f875e00c19a088404fb3eb7b0c00531dfb960e46faf609cf7d",
@@ -243,7 +243,7 @@
     "src/outlook-watch.js": "c7ba4d46ecd9c96bb4b94a9add03cef0055cda059b5aa909c17fcfbb8f153e56",
     "src/plain-text.js": "fc38df4d1d7c789c31046a3fdc438113495fdae65981f432ac775a0a8f55eb8e",
     "src/provider-presets.js": "4ac9e990aaeabf395ea13e17d2d2497f3330464e54c06b77e992c7bc11981bc6",
-    "src/run-causes.js": "cee055a66e360ef1f6fc506e3a13485305654e07a8a6dfcc79f3f503b245730a",
+    "src/run-causes.js": "45a70bd186873142b7d8d7b06fcd1e54f795867d9943d62b90bac03d588c33ff",
     "src/run-outcome.js": "47dd54593703bb72a34e7ee6260ec940e2f67d040d929a65a641071b5c4643fa",
     "src/run-report-text.js": "a557eb4817d35c790596f559631588e1fba4e286e8c9d9ae6880ac262f6a0fd8",
     "src/run-review-facts.js": "2dfd7d21223be87aed3f0cd19a8fd826560f728935c97b1b36f8acc7b334df04",
@@ -265,9 +265,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
+    "assets/index-Bdqw_evl.js": "7355d2af9eb744a361f7e9c8dad1f17d4a997ac0ea663978c215c12154b508aa",
     "assets/index-C7IXoEQD.css": "e213afe1ecc8c7a48168ff79cc61a86a80aefc1dd33d453f251da7a42d3a5485",
-    "assets/index-CfGr0mzY.js": "43253e0d6d898bcabf8917cc43557defc1103b191aa27f450c2110ec6e52a287",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "f0bf886e4fa786453cd323aa39f26adea88d3b5a5adeb83979ac9d34ee2e6180"
+    "index.html": "49e286e6b424b83b338164d8d90aeae20763fa441cee2845e8799a3ce923103b"
   }
 }

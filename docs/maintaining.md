@@ -74,7 +74,7 @@ After `npm ci`, run `npm run build:release` to preview the distribution in `rele
 
 A clean Linux job runs `npm ci --ignore-scripts` and `npm run build:release -- --prepare` on the committed tree. Rolldown builds one application module, `src/orion.js`, and collects dependency notices. The Linux test job builds a second copy independently. Windows requires matching digests before staging, then checks the source and both outputs with `--prepared release/compiled`. The signed manifests cover all the staged files and archives. The signing jobs never need to import Rolldown.
 
-Keep the launcher and boot guard independent so a broken bundle can roll back. The installer, Electron processes and worker threads need their own paths. Register new entries in `scripts/release-app.js`, use literal dynamic imports for code loaded on demand, and check the installed copy. The package still includes the sandboxed preload, renderer, microphone worklet, signed PowerShell scripts, manual, skills and runtime pins. Its smaller lockfile covers PDF.js and the local dictation runtime. A change to the files kept from these packages also changes the dependency archive recipe.
+Keep the launcher and boot guard independent so a broken bundle can roll back. The installer, Electron processes and worker threads need their own paths. Register new entries in `scripts/release-app.js`, use literal dynamic imports for code loaded on demand, and check the installed copy. The package still includes the sandboxed preload, renderer, microphone worklet, signed PowerShell scripts, manual, skills and runtime pins. Its smaller lockfile covers PDF.js, the OCR engine with its English data and the local dictation runtime. A change to the files kept from these packages also changes the dependency archive recipe.
 
 Updates leave the original launcher in place. If the active entry fails during import, a launcher with #1123 records the copy that actually starts, including the install copy if the previous entry also fails. On an older installation, a previous release with the fix can confirm the failed import and record the fallback when the launcher calls its `run(argv)`.
 
@@ -95,6 +95,12 @@ An unfinished feature ships switched off as a Lab. To add one:
 3. Anything outside a feature module (an IPC handler, a page, a scheduler step) asks `isLabOn("<id>")` from `src/labs/store.js` each time. Do not keep the answer.
 
 With the Lab off, `test/request-budget.test.js` must pass unchanged. To graduate a Lab, add `graduated: { since, tab }` to its entry. It is then on unless someone turned it off, its switch moves to that Settings tab and old links follow. Never move a shipped feature into Labs, which would turn it off for the people who use it.
+
+### Read scanned pages
+
+The Lab `read-scans` reads scans with [tesseract-wasm](https://github.com/robertknight/tesseract-wasm) (BSD-2-Clause) and the English data in `@tesseract.js-data/eng` (Tesseract's own, Apache-2.0), both pinned in the lockfile. Everything is JavaScript and WebAssembly in a worker thread of the running process: no new program, native module or download, which application whitelisting on managed computers would block. `src/ocr/worker.js` and the modules beside it ship as they are, outside the bundle, and import only each other and packages.
+
+`trimPdfDistribution` and `trimOcrDistribution` (`src/update/unused-modules.js`) keep only the files these need, for the reviewed versions only. After upgrading one of the packages, review its files, change the version there and raise `MODULES_RECIPE`. PDF.js reports a picture it skipped or could not finish only as a warning, which `src/ocr/page-images.js` matches by its text, so check `test/ocr.test.js` after a PDF.js upgrade too. The engine package fetches its program unless it is given the bytes. The tests run the worker with every network call blocked.
 
 ## Evals
 
@@ -342,7 +348,7 @@ Run **Vendored source bundle** (`.github/workflows/releases.yml`) by hand or pus
 Open work is tracked in GitHub issues. These were considered and dropped; reopen one only with a concrete case:
 
 - Packaging Gizmo as a standalone executable. Gizmo runs from source. GitHub Releases hosts the archives, and Pages serves the signed manifests under `releases/`. The `content/` tree supports upgrades from 6.4 and earlier.
-- More than 100 receipts per task, OCR, and charts or media in documents: outside the bounded-extraction goal; limits are reported honestly.
+- More than 100 receipts per task, and charts or media in documents: outside the bounded-extraction goal; limits are reported honestly.
 - Automatic takeover of a stale scheduler lock while a task it started still runs: failing closed is the right default.
 - Throttling subagents under rate-limit pressure: it would become a second retry policy.
 - Character-span citations in subagent reports: reports already cite only sources the subagent read, checked by Gizmo.

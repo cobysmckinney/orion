@@ -19,7 +19,7 @@ import { addOutputs, filesFromResult } from "../conversation-files.js";
 import { comparisonSources } from "../artifacts/comparison.js";
 
 const skip = new Set(["update_plan", "load_tools", "task_notes", "mark_done", "ask_user"]);
-const documents = new Set(["read_file", "extract_document", "read_document_excerpt", "search_document", "file_info", "view_image"]);
+const documents = new Set(["read_file", "extract_document", "read_document_excerpt", "search_document", "file_info", "view_image", "read_scanned_pages"]);
 const namedActions = {
   edit_file: "Edit file", write_file: "Write file", move_path: "Move file", copy_path: "Copy file", delete_path: "Delete file",
   write_document: "Create document", create_artifact: "Create document", save_artifact: "Save document",

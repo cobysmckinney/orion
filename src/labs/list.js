@@ -38,4 +38,7 @@ export const LABS = Object.freeze([
   { id: "self-changes", name: "Let Gizmo change itself",
     description: "Lets Gizmo change a few display settings and organize your conversations, asking you each time.",
     issue: 1541, since: "27.3", review: "2027-03-31" },
+  { id: "read-scans", name: "Read scanned pages",
+    description: "Lets Gizmo read printed English text from scanned PDFs and from PNG and JPEG pictures, on this computer.",
+    issue: 1602, since: "27.3", review: "2027-03-31" },
 ]);

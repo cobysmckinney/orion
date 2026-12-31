@@ -3,11 +3,11 @@
 import test, { before } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { once } from "node:events";
+import { on, once } from "node:events";
 import { baseConfig, fixtureHome } from "./helpers/fixture-home.js";
 import { approvingUi } from "./helpers/agent-ui.js";
 import { releaseFiles } from "./installer-release.js";
@@ -15,6 +15,8 @@ import { APPLICATION, compileApplication, distributionFiles, readPrepared, worki
 import { loadInstalledCopy } from "../scripts/verify-install.js";
 import { generateReleaseKeyPair } from "../src/update/signing.js";
 import { lockFingerprint } from "../src/update/updater.js";
+import { removeUnusedFiles, trimOcrDistribution, trimPdfDistribution } from "../src/update/unused-modules.js";
+import { scanPdf } from "./fixtures/ocr/scan-pdf.js";
 
 const { root, home } = fixtureHome("app-release");
 const copy = join(root, "application with spaces #1");
@@ -49,7 +51,8 @@ test("the source archive contains one application bundle, its launcher, worker e
     "src/desktop/library-counts-worker.js", "src/list-files-worker.js", "src/document-worker.js",
     "src/result-store-worker.js",
     "src/script-check-worker.ps1", "src/skills/ask_bot.md", "src/dictation/parakeet-model.json", "src/dictation/worker.js",
-    "src/desktop/pdf-print-main.js", "src/pdf-worker.js", "src/artifacts/preview-worker.js", "src/session-writer.js", "scripts/install-orion.ps1", "README.md"];
+    "src/desktop/pdf-print-main.js", "src/pdf-worker.js", "src/ocr/worker.js", "src/ocr/engine.js",
+    "src/ocr/jpeg.js", "src/ocr/limits.js", "src/ocr/page-images.js", "src/ocr/png.js", "src/ocr/raster.js", "src/artifacts/preview-worker.js", "src/session-writer.js", "scripts/install-orion.ps1", "README.md"];
   for (const path of required) assert.ok(paths.includes(path), path);
   assert.ok(!paths.some((path) => /^(?:site\/|eval\/|src\/desktop\/renderer\/|src\/agent\/|node_modules\/)/.test(path)));
   // New workers need their own entry. Check the exact set, so an extra
@@ -76,7 +79,7 @@ test("the installed lock has a distinct cache key and omits bundled packages", (
   const path = join(copy, "package-lock.json");
   const lock = JSON.parse(readFileSync(path, "utf8"));
   const pkg = JSON.parse(readFileSync(join(copy, "package.json"), "utf8"));
-  assert.deepEqual(Object.keys(pkg.dependencies).sort(), ["pdfjs-dist", "sherpa-onnx-node"]);
+  assert.deepEqual(Object.keys(pkg.dependencies).sort(), ["@tesseract.js-data/eng", "pdfjs-dist", "sherpa-onnx-node", "tesseract-wasm"]);
   assert.deepEqual(lock.packages[""].dependencies, pkg.dependencies);
   assert.equal(lock.packages["node_modules/openai"], undefined);
   assert.equal(lock.packages["node_modules/rolldown"], undefined);
@@ -300,6 +303,33 @@ test("the installed report reader can serve multiple views without the checkout"
       const result = results.get(id);
       assert.equal(review ? result[0].summary : result.recent.values().next().value.report, "Check this.");
     }
+  } finally { await worker.terminate(); }
+});
+
+// As installed: the shipped worker, and only what the dependencies archive
+// keeps of its packages. The canvas package is not among them.
+test("the installed OCR worker reads a page with the packages an install keeps", async () => {
+  const folder = join(root, "ocr-install"), modules = join(folder, "node_modules");
+  cpSync(join(copy, "src", "ocr"), join(folder, "src", "ocr"), { recursive: true });
+  writeFileSync(join(folder, "package.json"), readFileSync(join(copy, "package.json")));
+  for (const name of ["pdfjs-dist", "tesseract-wasm", "comlink", "@tesseract.js-data/eng"]) {
+    cpSync(new URL(`../node_modules/${name}`, import.meta.url), join(modules, name), { recursive: true });
+  }
+  trimPdfDistribution(modules);
+  trimOcrDistribution(modules);
+  removeUnusedFiles(modules);
+  const page = new URL("./fixtures/ocr/letter.jp2", import.meta.url), path = join(root, "scan.pdf");
+  writeFileSync(path, scanPdf([{ picture: { width: 1300, height: 560, data: readFileSync(page), filter: "JPXDecode" } }]));
+  const worker = new Worker(join(folder, "src", "ocr", "worker.js"), { env: {}, execArgv: [], stderr: true });
+  try {
+    worker.postMessage({ path, expected: null, pages: null, limit: 1 });
+    let text;
+    for await (const [message] of on(worker, "message")) {
+      assert.notEqual(message.type, "error", message.message);
+      if (message.type === "page") text = message.text;
+      if (message.type === "done") break;
+    }
+    assert.match(text, /Harbor Street Library/);
   } finally { await worker.terminate(); }
 });
 
