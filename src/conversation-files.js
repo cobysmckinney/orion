@@ -14,6 +14,8 @@ const writes = new Map([
   ["modified", ["edit_file", "path", "changed"]],
   ["document_created", ["write_document", "path", "created"]],
   ["document_replaced", ["write_document", "path", "changed"]],
+  ["document_edited_copy", ["edit_document", "path", "created"]],
+  ["document_edited", ["edit_document", "path", "changed"]],
   ["artifact_created", ["create_artifact", "path", "created"]],
   ["artifact_updated", ["create_artifact", "path", "changed"]],
   ["checklist_created", ["checklist_update", "path", "created"]],

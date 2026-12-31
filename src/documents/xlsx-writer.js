@@ -42,7 +42,7 @@ function sheetName(value, index, seen) {
 }
 
 // One cell as { kind, value } or null for an empty cell. Throws naming the cell.
-function cellValue(value, where) {
+export function cellValue(value, where) {
   if (value === null || value === undefined || value === "") return null;
   if (typeof value === "number") {
     if (!Number.isFinite(value)) throw new Error(`Cell ${where} is not a finite number.`);

@@ -236,7 +236,7 @@
     "src/message-input.js": "9b344dd95e1c9a8687fdda8953bbd4061dc822f3b1090027a80fb0b72321ec95",
     "src/model-profiles.js": "875e2992962bd4502adf5ecbdf61f4ffaec60c20c1bb8d8f72dd592b97b7a9f1",
     "src/optional-skills/catalog.js": "1e011e81caf68825658adcafd0c46a62b907eda1c9769fc1952ae9912749b612",
-    "src/optional-skills/everyday-workflows.js": "0107c7a7eb812adbcbe3c878be8f55895dee789b0c78f653660424313c83d3bd",
+    "src/optional-skills/everyday-workflows.js": "a2c2e0ad61a274920971d078e2d60a8c334d354750551c709cd09e454b279cb4",
     "src/optional-skills/windows-workflows.js": "2fb54240497f20eacf077b2910364120c96af47432c1551f0fb37173df8aafff",
     "src/optional-skills/workflows.js": "6b254a7c24008bd3efc9189e2067db343d4bad7e064aa33b1e69ba9de7ee57cf",
     "src/outcomes.js": "cd2850de77660b96a7b1165afcf4a2dfd8164dc91415597b43c66a553bd1a18b",
@@ -265,9 +265,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-2yw9GNgt.js": "03278c7303b1eb3a40cb20636f543843213ca08ae17db09fe1242213550773f2",
     "assets/index-C7IXoEQD.css": "e213afe1ecc8c7a48168ff79cc61a86a80aefc1dd33d453f251da7a42d3a5485",
+    "assets/index-Q71LjkYI.js": "1c57fb37fa2bb23ad62adaa6ed9cd2987368985f8f8d10b8a0931474168adb13",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "ba6eb791f37e71ea7ca1ad0a7883d9710313f1675f6e89b782a7fc21ed50ca63"
+    "index.html": "eec5fbd5f24793d62f9fb22bda047459c994833549fe08b5910c39e744e76a13"
   }
 }

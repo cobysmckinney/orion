@@ -12,7 +12,9 @@ import { SaxesParser } from 'saxes';
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
 // Names and parts are UTF-8; anything else is a malformed package.
-const utf8 = bytes => { try { return decoder.decode(bytes); } catch { return bad(); } };
+const utf8 = (bytes, using = decoder) => { try { return using.decode(bytes); } catch { return bad(); } };
+const exactDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const exactUtf8 = bytes => utf8(bytes, exactDecoder);
 
 export const CONTENT_TYPES_NS = 'http://schemas.openxmlformats.org/package/2006/content-types';
 export const PACKAGE_RELATIONSHIPS_NS = 'http://schemas.openxmlformats.org/package/2006/relationships';
@@ -70,8 +72,15 @@ const u32 = (b, p) => { if (p < 0 || p + 4 > b.length) bad(); return b.readUInt3
 // A name a package part may have: the readers refuse every other, and the
 // writer never writes one.
 export function isPackagePartName(name) {
+  return isSafePartName(name) && !MACRO_PART.test(name);
+}
+// macros: the editor (src/documents/package-edit.js) copies a macro part
+// without reading it; everything else refuses a package that has one.
+const MACRO_PART = /(^|\/)[^/]*vba[^/]*$/i;
+export const isMacroPart = name => MACRO_PART.test(name);
+function isSafePartName(name) {
   return /^[A-Za-z0-9_\[\]./+-]+$/.test(name) && !name.startsWith('/') && !name.includes('..') &&
-    !name.includes('\\') && !name.split('/').includes('') && !/(^|\/)([^/]*vba[^/]*|[\w.-]+\.exe)$/i.test(name);
+    !name.includes('\\') && !name.split('/').includes('') && !/(^|\/)[\w.-]+\.exe$/i.test(name);
 }
 
 // Local metadata that cannot change a member's name, encoding or size:
@@ -124,7 +133,7 @@ function checkEmptyFolder(data, method, size, crc) {
   if (result.buffer.length || result.engine.bytesWritten !== data.length) bad();
 }
 
-function zipDirectory(bytes, check, format) {
+function zipDirectory(bytes, check, format, { macros = false } = {}) {
   // Do not accept prepended/trailing data, ZIP64, encrypted or overlapping members.
   if (bytes.length < 22 || u32(bytes, bytes.length - 22) !== 0x06054b50) bad();
   const end = bytes.length - 22;
@@ -134,7 +143,7 @@ function zipDirectory(bytes, check, format) {
   if (count > MAX_PACKAGE_PARTS) tooLarge(`${format} package has ${grouped(count)} files; the extraction limit is ${grouped(MAX_PACKAGE_PARTS)}.`);
   const dirSize = u32(bytes, end + 12), dir = u32(bytes, end + 16);
   if (dir + dirSize !== end) bad();
-  const entries = new Map(), seen = new Set();
+  const entries = new Map(), seen = new Set(), members = [];
   let cursor = dir, inflated = 0;
   const ranges = [];
   for (let i = 0; i < count; i++) {
@@ -152,7 +161,7 @@ function zipDirectory(bytes, check, format) {
     checkExtraFields(bytes, cursor + 46 + nameLen, next - comment, false);
     const name = utf8(centralName), folder = name.endsWith('/');
     const path = folder ? name.slice(0, -1) : name;
-    if (!isPackagePartName(path) || seen.has(path) || (folder && path.split('/').includes('.'))) bad();
+    if (!(macros ? isSafePartName : isPackagePartName)(path) || seen.has(path) || (folder && path.split('/').includes('.'))) bad();
     if ((unixType && unixType !== (folder ? 0x4000 : 0x8000)) || (!folder && (attributes & 0x10))) bad();
     seen.add(path);
     if (!localHeaderMatches(bytes, offset, { flags, method, crc, compressed, size, nameLen })) bad();
@@ -163,6 +172,7 @@ function zipDirectory(bytes, check, format) {
     const memberEnd = flags & DESCRIPTOR_FLAG ? descriptorEnd(bytes, dataStart + compressed, { crc, compressed, size }) : dataStart + compressed;
     if (memberEnd > dir) bad();
     ranges.push([offset, memberEnd]);
+    members.push({ name, folder, size, compressed, local: [offset, memberEnd], header: [cursor, next] });
     if (folder) checkEmptyFolder(bytes.subarray(dataStart, dataStart + compressed), method, size, crc);
     else entries.set(name, { method, size, crc, start: dataStart, compressed });
     cursor = next;
@@ -181,14 +191,18 @@ function zipDirectory(bytes, check, format) {
     if (output.length !== part.size || crc32(output) !== part.crc) bad();
     return output;
   };
-  return { read(name) {
+  function readBytes(name) {
     const part = entries.get(name);
     if (!part) bad();
     if (part.size > MAX_PART) tooLarge(`${format} part ${name} is too large to read: ${grouped(part.size)} bytes of XML, over the ${grouped(MAX_PART)}-byte limit for one part.`);
     if (inflated + part.size > MAX_TOTAL) tooLarge(`${format} package is too large to read: its parts hold more than the ${grouped(MAX_TOTAL)} bytes of XML one extraction may read.`);
     inflated += part.size;
-    return utf8(inflate(part));
-  },
+    return inflate(part);
+  }
+  return { read: name => utf8(readBytes(name)),
+  // A part's text with a leading byte order mark kept, so that what an edit
+  // leaves alone is written back exactly.
+  readExact: name => exactUtf8(readBytes(name)),
   // A binary part (a picture) of at most `limit` bytes, for a caller that
   // shows it. The extraction readers never ask for one.
   bytes(name, limit) {
@@ -198,14 +212,18 @@ function zipDirectory(bytes, check, format) {
     return Buffer.from(inflate(part));
   },
   size: name => entries.get(name)?.size ?? null,
-  names: [...entries.keys()] };
+  names: [...entries.keys()], members };
 }
 
 // The parts of a package: names, and read(name) for one part's text.
 // format: the name used in refusal messages (DOCX, XLSX or PPTX; OOXML when not given).
-export function zipParts(bytes, check, format = 'OOXML') {
-  const zip = inFormat(format, () => zipDirectory(bytes, check, format));
-  return { names: zip.names, read: name => inFormat(format, () => zip.read(name)),
+// macros: see isPackagePartName. members: every stored file and folder in
+// directory order, with the byte ranges of its local entry and its
+// directory header, for the editor that copies them unchanged.
+export function zipParts(bytes, check, format = 'OOXML', options) {
+  const zip = inFormat(format, () => zipDirectory(bytes, check, format, options));
+  return { names: zip.names, members: zip.members, read: name => inFormat(format, () => zip.read(name)),
+    readExact: name => inFormat(format, () => zip.readExact(name)),
     // For display only (the artifact previews): a picture's bytes and size.
     bytes: (name, limit) => inFormat(format, () => zip.bytes(name, limit)), size: zip.size };
 }
@@ -217,6 +235,8 @@ export function zipParts(bytes, check, format = 'OOXML') {
 const MAX_XML_DEPTH = 256;
 
 // Namespace-aware and bounded; a document type declaration is refused.
+// open and close also get the index just after the tag in `xml`, for the
+// editor (src/documents/xml-edit.js).
 export function parseXml(xml, callbacks, check, format = 'OOXML') {
   inFormat(format, () => readXml(xml, callbacks, check, format));
 }
@@ -226,7 +246,7 @@ function readXml(xml, callbacks, check, format) {
   parser.on('doctype', bad);
   parser.on('opentag', tag => {
     if (++depth > MAX_XML_DEPTH) throw new Error(`${format} XML nesting exceeds the limit of ${MAX_XML_DEPTH} levels.`);
-    callbacks.open?.(tag);
+    callbacks.open?.(tag, parser.position);
   });
   // CDATA carries ordinary character data, with no entity expansion. Use
   // the same callbacks, including their text limits and omission rules.
@@ -234,7 +254,7 @@ function readXml(xml, callbacks, check, format) {
     parser.on('text', callbacks.text);
     parser.on('cdata', callbacks.text);
   }
-  parser.on('closetag', tag => { callbacks.close?.(tag); depth--; });
+  parser.on('closetag', tag => { callbacks.close?.(tag, parser.position); depth--; });
   parser.on('error', bad);
   for (let i = 0; i < xml.length; i += 4096) { check(); parser.write(xml.slice(i, i + 4096)); }
   parser.close();
@@ -256,11 +276,13 @@ export const relationshipId = (tag) => Object.values(tag.attributes).find((item)
 // point anywhere; it is marked hyperlink and never followed) and
 // strictTargets (a target is a path inside the package: relative, or
 // package-absolute with one leading /, as pptxgenjs writes chart targets;
-// no : \ ? or #).
+// no : \ ? or #). external: a relationship to something outside the file is
+// marked external and never followed (the editor keeps it); without it such
+// a package is refused.
 export function readRelationships(xml, check, format, options = {}) {
   return inFormat(format, () => relationshipsOf(xml, check, format, options));
 }
-function relationshipsOf(xml, check, format, { hyperlinks = false, strictTargets = false }) {
+function relationshipsOf(xml, check, format, { hyperlinks = false, strictTargets = false, external = false }) {
   const rels = new Map(); let depth = 0, root = false;
   parseXml(xml, {
     open(tag) {
@@ -271,6 +293,7 @@ function relationshipsOf(xml, check, format, { hyperlinks = false, strictTargets
       if (!id || !type || target === undefined || rels.has(id)) bad();
       if (hyperlinks && type === HYPERLINK_RELATIONSHIP) { rels.set(id, { type, target, hyperlink: true }); return; }
       const mode = attribute(tag, 'TargetMode');
+      if (external && mode === 'External') { rels.set(id, { type, target, external: true }); return; }
       if (!target || (mode !== undefined && mode !== 'Internal')) bad();
       if ((strictTargets || mode === 'Internal') && (/[:\\?#]/.test(target) || target.startsWith('//'))) bad();
       rels.set(id, { type, target });

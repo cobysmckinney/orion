@@ -12,7 +12,7 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, extname } from "node:path";
 import { offerArtifact } from "../artifacts/store.js";
-import { destinationRefusal, existingFile, rememberDestination, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
+import { existingFile, holdDestination, rememberDestination, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
 import { fileRevision } from "../file-writes.js";
 import { describeProtection, isPrivateConfigFile, resolveAbsPath } from "../paths.js";
 import { clipLine } from "../plain-text.js";
@@ -155,10 +155,8 @@ function updateApproval(args) {
   return { approval_text: `${what}\n${plan.target.replaces ? "Replace" : "Save as"} ${shownPath(plan.target.path)}\n\n${reviewText(plan.review)}`, effect: saveEffect(what, plan.target) };
 }
 
-// Save bytes where the call said, if nothing there changed since.
-async function save(args, target, bytes, signal) {
-  const refusal = destinationRefusal(args, target);
-  if (refusal) return notExecuted(refusal);
+// Save bytes where the call said. The caller has just rechecked the target.
+async function save(target, bytes, signal) {
   try { await writeDocumentBytes(target.writePath, bytes, target.previous, signal); }
   catch (error) {
     signal?.throwIfAborted();
@@ -178,13 +176,15 @@ async function update(args, { signal, headless } = {}) {
   if (plan.reasons.length && (!plan.shown || headless?.() !== false)) return notExecuted(nobody(plan.reasons));
   let bytes, target;
   try {
+    const held = holdDestination(args, () => updateTarget(args, sourcePath(args.path)));
     ({ bytes } = await stigJob({ job: "update", path: plan.path, expected: plan.sha256, args: { changes: args.changes } }, signal));
-    target = updateTarget(args, sourcePath(args.path));
+    held.recheck();
+    ({ target } = held);
   } catch (error) {
     signal?.throwIfAborted();
     return notExecuted(error.message);
   }
-  const saved = await save(args, target, Buffer.from(bytes), signal);
+  const saved = await save(target, Buffer.from(bytes), signal);
   if (saved.error) return saved;
   return { action: target.replaces ? "checklist_replaced" : "checklist_created", path: target.path, sha256: saved.sha256,
     changes: plan.review.map(({ stig, rule, old_status, new_status, changed }) => ({ stig, rule, old_status, new_status, changed })),
@@ -211,15 +211,16 @@ async function exportFindings(args, context = {}) {
   let result, target;
   try {
     const { path, output_path, overwrite, ...filters } = args;
-    const { format } = exportTarget(args);
-    result = await stigJob({ job: "export", path: sourcePath(path), args: filters, format }, signal);
-    target = exportTarget(args);
+    const held = holdDestination(args, () => exportTarget(args));
+    ({ target } = held);
+    result = await stigJob({ job: "export", path: sourcePath(path), args: filters, format: target.format }, signal);
+    held.recheck();
   } catch (error) {
     signal?.throwIfAborted();
     return notExecuted(error.message);
   }
   const { bytes, ...facts } = result;
-  const saved = await save(args, target, Buffer.from(bytes), signal);
+  const saved = await save(target, Buffer.from(bytes), signal);
   if (saved.error) return saved;
   // Like any workbook Gizmo saves, it opens beside the chat.
   if (target.format === "xlsx") offerArtifact(featureStates, { path: target.path, bytes: bytes.length, revision: saved.sha256 });
