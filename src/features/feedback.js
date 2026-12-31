@@ -97,6 +97,7 @@ export default {
   group: {
     id: "feedback", title: "Gizmo feedback",
     summary: "File Gizmo bugs and feature requests on GitHub with approval. Use only this tool for Gizmo feedback.",
+    about: "Send a bug report or an idea about Gizmo to its developers.",
   },
   definitions: [toolDefinition(TOOL,
     "Propose one public issue about Gizmo itself when the user asks to file it. Use every relevant known choice. " +

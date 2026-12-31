@@ -88,6 +88,16 @@ export default [
     params: [arg('id', v.string()), arg('action', v.string()), arg('payload', null, { default: null })],
     invalid: 'Invalid bot action.',
   }),
+  // Changes one tool group at a time, so two windows never undo each other.
+  method('bots.startingTools', 'bot-starting-tools', {
+    params: [arg('id', v.string({ pattern: 'BOT_ID' }))], invalid: 'Invalid bot.',
+    notes: '`{ groups: [{ id, title, about, chosen, chats, runs, always?, tokens? }] }`: the tool groups this bot may use, whether each can load in its chats and scheduled runs now, and roughly how many tokens it adds to a request. A chosen group that cannot load stays listed.',
+  }),
+  method('bots.setStartingTool', 'bot-starting-tool-set', {
+    params: [arg('id', v.string({ pattern: 'BOT_ID' })), arg('group', v.string({ nonBlank: true, max: 32 })), arg('on', v.boolean())],
+    invalid: 'Invalid starting tool.',
+    notes: 'Load one group at the start of this bot’s chats and scheduled runs, or stop. Grants no permission or account. Resolves the same view.',
+  }),
   // The bot's notebook versions, newest first, with diffs. Explicit null for Gizmo.
   method('bots.notebookHistory', 'bot-notebook-history', {
     params: [arg('id', v.nullOr(v.string({ pattern: 'BOT_ID' })))],

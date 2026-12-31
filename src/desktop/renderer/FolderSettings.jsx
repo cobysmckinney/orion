@@ -32,7 +32,7 @@ function Tasks({ bot, tasks }) {
   </div>;
 }
 
-export function FolderSettings({ api, bot, active, onSave }) {
+export function FolderSettings({ api, bot, active, onSave, onFolder }) {
   const primary = bot.id === MAIN_BOT;
   const current = bot.computer ?? { ownFolder: false, ownBrowser: false };
   const tasks = bot.schedule ? [bot, ...bot.tasks] : bot.tasks;
@@ -43,6 +43,10 @@ export function FolderSettings({ api, bot, active, onSave }) {
   const [wait, setWait] = useState(true);
   const [saved, setSaved] = useState(false);
   const changed = current.ownFolder !== settings.ownFolder || current.ownBrowser !== settings.ownBrowser;
+  // Leaving the separate folder can lead back to a system folder.
+  const system = !settings.ownFolder && current.ownFolder && bot.locations?.originalSystem;
+  const [accepted, setAccepted] = useState(false);
+  const unconfirmed = Boolean(system) && !accepted;
   const recreate = bot.folderUnavailable && settings.ownFolder;
   const saveLabel = recreate ? changed ? 'Create folder and save' : 'Create folder' : 'Save changes';
   const stale = draft && (draft.revision !== revision || draft.taskIds.join() !== taskIds.join());
@@ -57,7 +61,8 @@ export function FolderSettings({ api, bot, active, onSave }) {
     if (stale || !revision) return;
     request.current = crypto.randomUUID();
     try {
-      await onSave(bot.id, 'computer', { ...settings, taskIds, revision, waitForDownloads: wait, request: request.current });
+      await onSave(bot.id, 'computer', { ...settings, taskIds, revision, waitForDownloads: wait, request: request.current,
+        ...(system && accepted && { systemFolder: bot.locations.original }) });
       setDraft(null);
       setSaved(true);
       setWait(true);
@@ -67,6 +72,7 @@ export function FolderSettings({ api, bot, active, onSave }) {
     setDraft(next ? { settings: next, taskIds, revision } : null);
     setError('');
     setSaved(false);
+    setAccepted(false);
     if (!next || (next.ownFolder === current.ownFolder && next.ownBrowser === current.ownBrowser)) setWait(true);
   };
   const open = () => api.bots.openFolder(primary ? null : bot.id).catch(problem => setError(problem.message));
@@ -83,6 +89,11 @@ export function FolderSettings({ api, bot, active, onSave }) {
       <Locations bot={bot} settings={current} />
       {(changed || bot.folderUnavailable) && <Locations bot={bot} settings={settings} next />}
     </div>
+    {system && <div className="page-warning folder-notice">
+      <p>The original folder is {system}. Your home folder is a safer place to work.</p>
+      <label><input id="bot-system-folder" type="checkbox" checked={accepted} disabled={saving} onChange={event => setAccepted(event.target.checked)} /> Work in this system folder anyway</label>
+      <div><Button small className="use-home-folder" disabled={saving} onClick={() => onFolder(bot.id, 'home-folder', bot.locations.original)}>Use home folder instead</Button></div>
+    </div>}
     {!primary && <Tasks bot={bot} tasks={tasks} />}
     <p className="page-note">All bots share bookmarks. Connected accounts and their permissions stay as set in Settings → Accounts.</p>
     {bot.folderUnavailable && <p className="page-warning" role="status">
@@ -99,7 +110,7 @@ export function FolderSettings({ api, bot, active, onSave }) {
           {saving && wait ? <Button variant="text" onClick={cancelWait}>Cancel switch</Button>
             : changed && <Button variant="text" disabled={saving} onClick={() => edit(null)}>Cancel</Button>}
           {!saving && stale ? <Button onClick={() => edit(settings)}>Review updated choices</Button>
-            : <Button variant="primary" disabled={saving || !revision} onClick={apply}>
+            : <Button variant="primary" disabled={saving || !revision || unconfirmed} onClick={apply}>
               {wait ? saveLabel : recreate ? 'Stop downloads and create folder' : 'Stop downloads and save'}
             </Button>}
         </div>

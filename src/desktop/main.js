@@ -93,6 +93,7 @@ import { createDictationController, microphonePermissions, workerEnvironment } f
 import { WORKER_PATH as DICTATION_WORKER } from '../dictation/transcriber.js';
 import { isExistingDirectory } from '../workspace.js';
 import { leaveSystemFolder } from '../start-folder.js';
+import { confirmSystemFolder } from './folder-question.js';
 import { helpTopics, helpTopic, MAX_HELP_QUERY_CHARS } from '../help-topics.js';
 import { createZoomStore, nextZoomLevel, scaleBounds, textSizeLevel, textSizeView, validPanelBounds } from './zoom.js';
 import { applyTheme, windowBackground } from './theme.js';
@@ -601,6 +602,7 @@ function installChatHandlers() {
   handle('preferences:set', changes => savePreferences(changes));
   handle('chats:activate', chatId => chats.activate(chatId));
   handle('chats:snapshot', chatId => chats.snapshot(chatId));
+  handle('chats:saved-system-folder', id => { checkSessionId(id); return chats.savedSystemFolder(id); });
   handle('chats:open-session', async (id, here = false) => { checkSessionId(id); return chats.openSession(id, { here }); });
   handle('chats:new-conversation', chatId => chats.freshConversation(chatId));
   handle('chats:task-queue', chatId => chats.taskQueues.view(chatId));
@@ -628,6 +630,8 @@ function installChatHandlers() {
       defaultPath: current ?? undefined, properties: ['openDirectory', 'createDirectory'],
     });
     if (canceled || !filePaths[0]) return chats.get(chatId).agent.directory;
+    const confirmed = await confirmSystemFolder(filePaths[0], current, question => dialog.showMessageBox(window, question));
+    if (!confirmed) return chats.get(chatId).agent.directory;
     await chats.whenStarted(chatId);
     return chats.setDirectory(chatId, filePaths[0]);
   });

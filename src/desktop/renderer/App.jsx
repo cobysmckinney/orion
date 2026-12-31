@@ -502,8 +502,8 @@ export function App() {
     <Splash ready={launched} version={store.updateStatus?.current?.version} onGone={() => setSplashGone(true)} />
     {groupEditor && <BotGroupEditor group={groupEditor} groups={roster.groups} profiles={directory.profiles}
       notices={notices} onSave={saveGroups} onClose={() => setGroupEditor(null)} />}
-    {handlers.workspacePrompt && <WorkspacePrompt onCancel={handlers.cancelWorkspacePrompt}
-      onResumeHere={() => handlers.resume(handlers.workspacePrompt.sessionId, true)} />}
+    {handlers.workspacePrompt && <WorkspacePrompt system={handlers.workspacePrompt.system} onCancel={handlers.cancelWorkspacePrompt}
+      onResume={here => handlers.resume(handlers.workspacePrompt.sessionId, here)} />}
     {tour && page === 'chat' && <ErrorBoundary area="tour" overlay><Tour tour={tour} onStep={tourStep} onClose={closeTour} /></ErrorBoundary>}
   </div></MinuteClock></WhatsNewContext.Provider></SidebarOpenerContext.Provider></ChatActionsContext.Provider></PreferencesContext.Provider></NavigationContext.Provider>
     </ReportDirectory.Provider>

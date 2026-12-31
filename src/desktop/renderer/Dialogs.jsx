@@ -36,9 +36,18 @@ export function Confirmation({ id, title, children, onCancel, action, className 
   </div>;
 }
 
-export function WorkspacePrompt({ onCancel, onResumeHere }) {
+// system: the system folder the chat worked in ({ folder, what, here? }), or null.
+export function WorkspacePrompt({ system, onCancel, onResume }) {
+  if (system) return <Confirmation id="workspace-prompt" title="Continue in your home folder?" onCancel={onCancel}
+    action={<>
+      {system.here && <Button onClick={() => onResume(true)}>Continue here</Button>}
+      <Button variant="primary" onClick={() => onResume('home')}>Use home folder</Button>
+    </>}>
+    This chat worked in <span className="folder-path">{system.folder}</span>, {system.what}. {system.here && <>
+      Gizmo now works in <span className="folder-path">{system.here}</span>. </>}File paths and earlier results may not apply in another folder.
+  </Confirmation>;
   return <Confirmation id="workspace-prompt" title="Continue in this workspace?" onCancel={onCancel}
-    action={<Button variant="primary" onClick={onResumeHere}>Continue here</Button>}>
+    action={<Button variant="primary" onClick={() => onResume(true)}>Continue here</Button>}>
     This work was saved in a different folder. File paths and earlier results may not apply here.
   </Confirmation>;
 }

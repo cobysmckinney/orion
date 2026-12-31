@@ -194,6 +194,7 @@ export default {
     id: "artifacts",
     title: "Artifacts (documents)",
     summary: "Load to make an HTML page, PDF or PowerPoint as a file shown in the app, or to show an existing one there.",
+    about: "Make web pages, PDFs and PowerPoint files and show them beside the chat.",
   },
   guidance:
     "Artifacts: when the user asks for a page, a report, a one-pager or a slide deck, make it with create_artifact (html, pdf or pptx) " +
