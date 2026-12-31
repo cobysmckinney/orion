@@ -7,8 +7,8 @@ import { resolve } from "node:path";
 import { browserOperationEffect } from "./browser/operations.js";
 import { isGraphBatch, parseGraphPath, batchRequests } from "./graph/policy.js";
 import { resolveAbsPath } from "./paths.js";
-import { isKnownCause, isSignInCause, runAccounts, runCauses, OTHER_CAUSE } from "./run-causes.js";
-import { asksForSignIn, hasSignInField, looksLikeSignIn, BARE_PAGE_TEXT, SHORT_PAGE_TEXT } from "./sign-in-page.js";
+import { isKnownCause, isSignInCause, isUserCause, runAccounts, runCauses, OTHER_CAUSE } from "./run-causes.js";
+import { asksForSignIn, hasSignInField, hasSignInPath, looksLikeSignIn, BARE_PAGE_TEXT, SHORT_PAGE_TEXT } from "./sign-in-page.js";
 import { unavailableSource } from "./source-coverage.js";
 import { isToolFailure, toolOperationKey } from "./tool-results.js";
 
@@ -23,7 +23,8 @@ function failureCause(name, result) {
   if (result.approval_status || result.denied) return "blocked";
   if (isKnownCause(result.failure)) return result.failure;
   if (result.sign_in_expired) return "sign_in_expired";
-  if (result.sign_in_required || result.certificate_request || result.needs_user) return "sign_in_needed";
+  if (result.sign_in_required || result.certificate_request) return "sign_in_needed";
+  if (result.needs_user) return "needs_user";
   if (result.missing_permission) return "access_denied";
   if (name === "app_read" && Object.hasOwn(APP_REASONS, result.reason)) return APP_REASONS[result.reason];
   const status = result.http_status ?? result.status;
@@ -64,9 +65,9 @@ function causeOf(tool, result) {
   return result.certificate_request || showsSignIn(tool, result) ? "sign_in_needed" : null;
 }
 
-// Whether the browser stopped at a sign-in only the user can do.
-export function isSignInPage(tool, result) {
-  try { return tool.name === "browser" && Boolean(result) && isSignInCause(causeOf(tool, result)); } catch { return false; }
+// Whether the browser stopped at a sign-in or a step only the user can do.
+export function stopsForUser(tool, result) {
+  try { return tool.name === "browser" && Boolean(result) && isUserCause(causeOf(tool, result)); } catch { return false; }
 }
 
 // Someone or a rule said no to this very action.
@@ -105,9 +106,25 @@ function fileKey(path) {
 function address(value) {
   try {
     const url = new URL(value);
-    return ["http:", "https:"].includes(url.protocol) ? { site: url.hostname, origin: url.origin, page: `page:${url.host}${url.pathname}${url.search}` } : null;
+    return ["http:", "https:"].includes(url.protocol) ? { site: url.hostname, origin: url.origin, page: `page:${url.host}${url.pathname}${url.search}`, signIn: looksLikeSignIn(value) } : null;
   } catch { return null; }
 }
+
+// The page a tab is on for: the one last asked for, also while it shows the
+// sign-in page it was sent to. A step that led to another site moves it there.
+function pageFor(asked, now, known, needsUser) {
+  const shown = now ?? known?.now;
+  const moved = now && known?.now && now.site !== known.now.site && !now.signIn;
+  const page = asked ?? (moved ? now : known?.asked) ?? now;
+  // The tab went on by itself since its last step, and stands on this site.
+  const stopped = needsUser?.site ? address(`https://${needsUser.site}`) : null;
+  return stopped && stopped.site !== shown?.site && !stopped.signIn ? stopped : page;
+}
+
+// The sites a page that asks for nothing shows to be open to the run. One
+// whose address looks like a sign-in's counts when it is the site asked for,
+// as accounts.example.com with its invoices.
+const reachedSites = (page, now, url) => !now.signIn ? [page, now] : page.site === now.site && !hasSignInPath(url) ? [now] : [];
 
 export function observeCauses({ clock = Date.now } = {}) {
   const failures = new Map(); // what was tried -> { cause, tool, account?, site? }
@@ -155,8 +172,7 @@ export function observeCauses({ clock = Date.now } = {}) {
     const known = tabs.get(tab);
     // A ref or a point is a control of the page it was on.
     action += `@${known?.now?.page}`;
-    // After a redirect to a sign-in page, the site is still the one asked for.
-    const page = asked ?? known?.asked ?? now;
+    const page = pageFor(asked, now, known, result.needs_user);
     if (tab && !refused) {
       tabs.delete(tab);
       tabs.set(tab, { asked: page, now: now ?? known?.now });
@@ -164,12 +180,14 @@ export function observeCauses({ clock = Date.now } = {}) {
     }
     if (refused) return note("blocked", [], { ...target, action, refused });
     target = { ...target, action, site: page?.site, origin: page?.origin };
-    const cause = causeOf(tool, result);
-    if (isSignInCause(cause)) sites.delete(page?.site);
-    else if (!cause && now && !looksLikeSignIn(result.url)) for (const { site } of [page, now]) sites.set(site, clock());
+    let cause = causeOf(tool, result);
+    // Handed over while it asks for a sign-in, that is what the user has to do.
+    if (cause === "needs_user" && ((now ?? known?.now)?.signIn || isSignInCause(failures.get(page?.page)?.cause))) cause = "sign_in_needed";
+    if (isUserCause(cause)) sites.delete(page?.site);
+    else if (!cause && now) for (const { site } of reachedSites(page, now, result.url)) sites.set(site, clock());
     const step = `tab:${tab}:${browserOperationEffect(operation)}`;
     if (!cause) return note(null, [step, asked?.page, now?.page].filter(Boolean), target);
-    note(cause, [(asked || isSignInCause(cause)) && page ? page.page : step], target);
+    note(cause, [(asked || isUserCause(cause)) && page ? page.page : step], target);
   }
 
   function step(tool, result) {
@@ -198,15 +216,15 @@ export function observeCauses({ clock = Date.now } = {}) {
       // A malformed call still goes through the normal tool error path.
       try { step(tool, result); } catch { /* nothing to name */ }
     },
-    causes: () => runCauses([...failures.values()].sort((a, b) => isSignInCause(b.cause) - isSignInCause(a.cause))),
+    causes: () => runCauses([...failures.values()].sort((a, b) => isUserCause(b.cause) - isUserCause(a.cause))),
     accounts: () => [...accounts],
     working: () => new Map(working),
     sites: () => new Map(sites),
-    // The site in Gizmo's browser that only the user can sign in to: its
-    // host, and its address without a path or query. Null when none is left.
-    signIn() {
-      const stop = [...failures.values()].find(({ tool, cause, site, origin }) => tool === "browser" && isSignInCause(cause) && site && origin);
-      return stop ? { site: stop.site, origin: stop.origin } : null;
+    // The site in Gizmo's browser where only the user can go on: the cause,
+    // its host, and its address without a path or query. Null when none is left.
+    stop() {
+      const stop = [...failures.values()].find(({ tool, cause, site, origin }) => tool === "browser" && isUserCause(cause) && site && origin);
+      return stop ? { cause: stop.cause, site: stop.site, origin: stop.origin } : null;
     },
   };
 }

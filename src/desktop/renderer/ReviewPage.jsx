@@ -190,7 +190,7 @@ export function ReviewPage({ review, handlers }) {
     await review.reload();
   });
   return <main className="page review-page" aria-label="Needs review">
-    <section aria-label="Waiting now">
+    <section aria-label={anyWaiting ? 'Waiting now' : undefined}>
       {anyWaiting && <h2>Waiting now</h2>}
       <WaitingRuns rows={waitingRuns} decide={api.review.wait} onOpenSite={review.openSite} onChanged={review.reload} />
       {waiting.length > 0 && <ul className="review-list">{waiting.map(row => {

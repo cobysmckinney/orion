@@ -5,21 +5,24 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentFixture, removeTree } from "./helpers/fixture-home.js";
 import { markup } from "./fixtures/renderer-components.js";
 
-const { workspace } = agentFixture("waiting-runs-desktop");
+const { workspace, home } = agentFixture("waiting-runs-desktop");
 const { CONFIG_DIR } = await import("../src/constants.js");
 const { addJob, findJob, readJobs, updateJobs, convertJobToBot } = await import("../src/schedule.js");
 const { writeRunRecord, runStem, readRun } = await import("../src/run-records.js");
 const { startScheduler } = await import("../src/scheduler.js");
 const { newEntry, startWaiting, taskBasis, botBasis, ownerJob, queueContinue, claimContinue, digest } = await import("../src/waiting-runs.js");
-const { waitingEntry, waitingEntries } = await import("../src/waiting-store.js");
+const { moveEntry, waitingEntry, waitingEntries } = await import("../src/waiting-store.js");
 const { waitingRows, decideWaiting, endChangedWaits, waitingEvent } = await import("../src/desktop/waiting-runs.js");
 const { reviewList } = await import("../src/desktop/run-review.js");
 const { createJobFromDesktop, jobActionFromDesktop, scheduleView } = await import("../src/desktop/data.js");
 const { createBot } = await import("../src/bots.js");
+const { installAutomationHandlers } = await import("../src/desktop/automation-handlers.js");
+const { windowsSystemTool } = await import("../src/windows-system.js");
 const { BRIEF_SCOPE } = await import("../src/daily-brief.js");
 const { reportSite } = await import("../src/sign-in-notices.js");
 const { TaskEditor } = await import("../src/desktop/renderer/BotEditor.jsx");
@@ -60,11 +63,53 @@ test("Needs review lists the waiting run by its site, apart from the issues", as
   assert.match(page, /Sign-in needed: <bdi>portal\.example<\/bdi>/);
   assert.match(page, /ends as incomplete at /);
   assert.match(page, /2 scheduled runs skipped since/);
-  for (const label of ["Open browser", "Continue", "Cancel run"]) assert.ok(page.includes(label), label);
+  for (const label of ["Open browser", "Continue", "Cancel run"]) assert.ok(page.includes(`aria-label="${label}: Portal check"`), label);
+  assert.match(page, /<section aria-label="Waiting now">/);
   assert.doesNotMatch(page, /caught up/);
   assert.deepEqual(waitingEvent(job, entry), { type: "open-waiting", jobId: job.id, ticket: entry.ticket });
   const view = scheduleView().jobs[0];
-  assert.equal(botStatus(view).label, "Waiting for sign-in");
+  assert.equal(botStatus(view).label, "Waiting for you");
+});
+
+test("a run that needs something else than a sign-in says so, and nothing waiting is no landmark", async () => {
+  const { job, entry } = await waitingTask();
+  await moveEntry(job.id, entry.ticket, ["waiting"], current => ({ ...current, cause: "needs_user" }));
+  const list = waiting => markup(ReviewPage, { review: { data: { items: [], unreadable: 0, waiting }, openSite() {}, reload() {} }, handlers: {} });
+  const page = list(waitingRows());
+  assert.match(page, /Needs you: <bdi>portal\.example<\/bdi>/);
+  assert.match(page, /Do what the site asks in Gizmo’s browser, then choose Continue/);
+  assert.doesNotMatch(page, /Sign-in needed|sign-in/);
+  assert.doesNotMatch(list([]), /Waiting now/);
+});
+
+test("Use home folder ends the wait at once, and Keep this folder leaves it", async () => {
+  const SYSTEM = process.platform === "win32" ? dirname(windowsSystemTool("reg.exe")) : "/";
+  const handlers = {};
+  installAutomationHandlers({ handle: (name, run) => { handlers[name] = run; }, chats: { folderChange: () => ({}) }, specialties: { view: view => view, saved() {}, cancel() {} }, withBackground: view => view });
+  const bot = createBot({ name: "Clerk", mission: "Check portals.", workspace: SYSTEM });
+  const tasks = [[(await waitingTask({ workspace: SYSTEM })), "schedule-action"], [(await waitingTask({ botId: bot.id })), "bot-action"]];
+  for (const [{ job, stem, entry }, action] of tasks) {
+    const id = job.ownerBotId ?? job.id;
+    assert.equal(job.workspace, SYSTEM);
+    await handlers[action](id, "keep-folder", SYSTEM);
+    assert.deepEqual(waitingEntry(job.id), entry, "keeping it changes nothing the run relied on");
+    await queueContinue(job.id, entry.ticket);
+    await handlers[action](id, "home-folder", SYSTEM);
+    assert.equal(findJob(job.id).workspace, home);
+    assert.equal(waitingEntry(job.id), null, "also one that was about to go on");
+    assert.equal(findJob(job.id).last_status, "Partial");
+    assert.match(readRun(job.id, stem).report, /^Sign-in needed: portal\.example\. The (task was|bot’s instructions, folder, browser or permissions were) changed/);
+  }
+});
+
+test("a run that is going on keeps its folder", async () => {
+  const SYSTEM = process.platform === "win32" ? dirname(windowsSystemTool("reg.exe")) : "/";
+  const { job, entry } = await waitingTask({ workspace: SYSTEM });
+  await queueContinue(job.id, entry.ticket);
+  await claimContinue(job.id, entry.ticket);
+  updateJobs(jobs => jobs.map(item => item.id === job.id ? { ...item, last_status: "running" } : item));
+  await assert.rejects(jobActionFromDesktop(job.id, "home-folder", SYSTEM), /Portal check is running\. Try again when the run ends/);
+  assert.equal(findJob(job.id).workspace, SYSTEM);
 });
 
 test("Continue queues the run for this app's scheduler and lets the site be news again", async t => {

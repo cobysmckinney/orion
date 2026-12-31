@@ -1,9 +1,11 @@
-// Scheduled runs that wait for the user to sign in to a site (Needs review).
-// The user signs in in the bot's own browser and decides here.
-import React, { useState } from 'react';
+// Scheduled runs that wait for the user to sign in to a site, or to do what
+// it asks (Needs review). The user does it in the bot's own browser and
+// decides here.
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Button } from './ui.jsx';
 import { BotAvatar } from './BotAvatar.jsx';
 import { useSubmission } from './EditorForm.jsx';
+import { focusIsLost } from './focus-policy.js';
 import { formatDate } from './date-format.js';
 
 const time = value => formatDate(new Date(value), { dateStyle: 'medium', timeStyle: 'short' });
@@ -11,22 +13,24 @@ const skippedText = count => count === 1 ? '1 scheduled run skipped since' : `${
 
 function WaitingRun({ row, onOpenSite, onDecide, disabled }) {
   const starting = row.state === 'queued';
+  // Several runs may wait: a button's name says which one it is for.
+  const label = action => `${action}: ${row.task}`;
   return <li className="review-row" data-waiting-run={row.id}>
     <div className="review-meta">
       <strong>{row.bot}</strong><span className="caption">Since {time(row.since)}</span>
-      <span className="review-status">{starting ? 'Continues shortly' : 'Waiting for sign-in'}</span>
+      <span className="review-status">{starting ? 'Continues shortly' : row.signIn ? 'Waiting for sign-in' : 'Waiting for you'}</span>
     </div>
     <h2>{row.task}</h2>
-    <p>Sign-in needed: <bdi>{row.site}</bdi></p>
+    <p>{row.signIn ? 'Sign-in needed' : 'Needs you'}: <bdi>{row.site}</bdi></p>
     <p className="subtext">{starting ? 'The run goes on as soon as the scheduler is free.'
-      : `Sign in to the site in ${row.bot}’s browser, then choose Continue. Without that, the run ends as incomplete at ${time(row.until)}.`}
+      : `${row.signIn ? 'Sign in to the site' : 'Do what the site asks'} in ${row.bot}’s browser, then choose Continue. Without that, the run ends as incomplete at ${time(row.until)}.`}
       {row.skipped > 0 && ` ${skippedText(row.skipped)}.`}</p>
     <div className="page-actions">
       {!starting && <>
-        <Button small icon="globe" disabled={disabled} onClick={() => onOpenSite(row)}>Open browser</Button>
-        <Button small variant="primary" disabled={disabled} onClick={() => onDecide(row, 'continue')}>Continue</Button>
+        <Button small icon="globe" aria-label={label('Open browser')} disabled={disabled} onClick={() => onOpenSite(row)}>Open browser</Button>
+        <Button small variant="primary" aria-label={label('Continue')} disabled={disabled} onClick={() => onDecide(row, 'continue')}>Continue</Button>
       </>}
-      <Button small disabled={disabled} onClick={() => onDecide(row, 'cancel')}>Cancel run</Button>
+      <Button small aria-label={label('Cancel run')} disabled={disabled} onClick={() => onDecide(row, 'cancel')}>Cancel run</Button>
     </div>
   </li>;
 }
@@ -42,9 +46,12 @@ export function WaitingRuns({ rows, decide, onOpenSite, onChanged }) {
         : ended ? `${row.task} can’t go on. ${ended}` : `${row.task} goes on.`);
     } finally { await onChanged(); }
   });
+  // The button that was used goes with its row: what came of it gets the focus.
+  const said = useRef(null);
+  useLayoutEffect(() => { if ((notice || error) && focusIsLost()) said.current.focus(); }, [notice, error, saving]);
   return <>
-    {error && <p role="alert">{error}</p>}
-    {notice && <p className="review-notice" role="status">{notice}</p>}
+    {error && <p ref={said} tabIndex={-1} role="alert">{error}</p>}
+    {notice && <p ref={said} tabIndex={-1} className="review-notice" role="status">{notice}</p>}
     {rows.length > 0 && <ul className="review-list">{rows.map(row =>
       <WaitingRun key={row.ticket} row={row} onOpenSite={onOpenSite} onDecide={run} disabled={saving} />)}</ul>}
   </>;

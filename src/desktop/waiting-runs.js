@@ -1,12 +1,11 @@
 // Runs that wait for the user to sign in to a site, as Needs review shows them,
 // and what the user decides there (#1609, src/waiting-runs.js).
 import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
-import { botComputer } from '../bot-computer.js';
 import { recordDiagnostic } from '../diagnostics.js';
 import { reviewOwner, reviewId } from '../run-issues.js';
 import { findJob, readJobs } from '../schedule.js';
 import { sitesWork } from '../sign-in-notices.js';
-import { endWait, ownerJob, queueContinue, waitOver } from '../waiting-runs.js';
+import { endWait, ownerJob, queueContinue, waitCause, waitOver } from '../waiting-runs.js';
 import { waitingEntries, waitingEntry } from '../waiting-store.js';
 import { schedulerView } from './data.js';
 
@@ -21,7 +20,7 @@ export function waitingRows(jobs = readJobs()) {
     if (!job || entry.state === 'continuing') continue;
     const owner = reviewOwner(job);
     rows.push({ id, ticket: entry.ticket, state: entry.state, task: job.name, owner, bot: ownerJob(job, jobs)?.name ?? MAIN_BOT_IDENTITY.name,
-      site: entry.site, origin: entry.origin, since: Date.parse(entry.since), until: Date.parse(entry.until), skipped: entry.skipped?.count ?? 0,
+      site: entry.site, signIn: waitCause(entry).cause !== 'needs_user', origin: entry.origin, since: Date.parse(entry.since), until: Date.parse(entry.until), skipped: entry.skipped?.count ?? 0,
       reviewId: reviewId(job, entry.stem) });
   }
   return rows.sort((a, b) => a.since - b.since || a.id.localeCompare(b.id));
@@ -48,8 +47,7 @@ async function continueRun(job, entry, start) {
   if (problem) throw new Error(problem);
   if (!await queueContinue(job.id, entry.ticket)) throw new Error(GONE);
   // The user says the sign-in is done: if the site still asks, that is news.
-  const bot = ownerJob(job, jobs);
-  await sitesWork(new Map([[entry.site, Date.now()]]), bot ? botComputer(bot).profile : null)
+  await sitesWork(new Map([[entry.site, Date.now()]]), entry.profile ?? null)
     .catch(error => recordDiagnostic('scheduled_run_wait_failed', { job: job.id, phase: 'desktop', error }));
   start();
   return { ended: null };

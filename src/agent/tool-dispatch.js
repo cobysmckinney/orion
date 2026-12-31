@@ -724,7 +724,7 @@ export function installToolDispatch(ctx) {
     for (const { tool, index } of batch) {
       // Features may claim a call (a batch row for edit_file) or refuse it
       // before anything in this batch is dispatched or checkpointed.
-      const refused = readOnlyRefusal(turn, tool) ?? repeatRefusal(turn, tool);
+      const refused = readOnlyRefusal(turn, tool) ?? await repeatRefusal(turn, tool);
       const prepared = refused ? { refused } : prepareFeatureCall(ctx.featureStates, tool, hookContext({ signal }));
       if (prepared.refused) featureRefusals.set(tool, prepared.refused);
       else featureClaims.set(tool, prepared.claims);

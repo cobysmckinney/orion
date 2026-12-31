@@ -12,6 +12,10 @@ const SIGN_IN_FIELD = /\] (?:textbox|spinbutton) "[^"\n]*\b(?:password|passcode|
 
 export const hasSignInField = outline => SIGN_IN_FIELD.test(outline);
 
+export function hasSignInPath(address) {
+  try { return SIGN_IN_PATH.test(new URL(address).pathname); } catch { return false; }
+}
+
 // By the address's host and path alone.
 export function looksLikeSignIn(address) {
   try {

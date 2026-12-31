@@ -2870,7 +2870,7 @@ try {
       // The deliberate requests for a foreign tab and unattended handoff
       // fail, so the run must not become a successful recurring baseline.
       assert.equal(run.outcome, 'Partial');
-      assert.equal(run.reply, `Sign-in needed: 127.0.0.1.\n\nRun report: Signed in as ${expected}; tabs 1; other tab hidden; show refused.`, JSON.stringify(run));
+      assert.equal(run.reply, `Needs you: 127.0.0.1.\n\nRun report: Signed in as ${expected}; tabs 1; other tab hidden; show refused.`, JSON.stringify(run));
       assert.deepEqual((await browserState()).tabs.map(tab => tab.id), tabsBefore, 'only the task’s tab closed');
     } finally { removeJob(job.id); }
   }
@@ -5904,8 +5904,9 @@ try {
     const row = `[data-waiting-run="${task.id}"]`;
     await until(`document.querySelector('${row}')?.textContent.includes('Sign-in needed: ${site.hostname}')`);
     await shot('waiting-run');
-    await js(`[...document.querySelectorAll('${row} button')].find(button => button.textContent === 'Cancel run').click()`);
+    await js(`{ const cancel = [...document.querySelectorAll('${row} button')].find(button => button.textContent === 'Cancel run'); cancel.focus(); cancel.click(); }`);
     await until(`!document.querySelector('${row}') && document.querySelector('.review-page').textContent.includes('Cancelled ${task.name}')`);
+    assert.match(await js('document.activeElement.textContent'), /^Cancelled Portal check/, 'the focus does not go with the row');
     assert.equal(waitingEntry(task.id), null);
     assert.equal(findJob(id).last_status, 'Partial');
     removeJob(id);

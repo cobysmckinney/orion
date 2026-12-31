@@ -14,16 +14,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isBotJob } from "./bot-tasks.js";
 import { recordDiagnostic } from "./diagnostics.js";
-import { runCauses, runAccounts, causesText } from "./run-causes.js";
+import { causeText, causesText, runAccounts, runCauses } from "./run-causes.js";
 import { markReviewed } from "./run-issues.js";
 import { amendRunRecord } from "./run-records.js";
 import { updateJobsAsync } from "./schedule.js";
+import { sitesWork } from "./sign-in-notices.js";
 import { canonicalJson, toolOperationKey } from "./tool-results.js";
 import { WAIT_HOURS } from "./sign-in-wait.js";
-import { moveEntry, saveEntry, waitingEntry } from "./waiting-store.js";
+import { dropEntry, moveEntry, saveEntry, waitingEntries, waitingEntry } from "./waiting-store.js";
 
 const MAX_DONE = 1_000;
 const MAX_TIMES = 5;
+// How long a run the user continued may take to start, at least.
+const START_HOURS = 1;
 export const WAITING_OUTCOME = "Paused";
 export const digest = value => createHash("sha256").update(canonicalJson(value ?? null)).digest("hex");
 
@@ -68,7 +71,8 @@ export function waitOver(entry, job, jobs, now = Date.now()) {
   if (ranSince(entry, job)) return "The task ran again first.";
   if (entry.basis.task !== taskBasis(job)) return CHANGED.task;
   if (entry.basis.bot !== botBasis(ownerJob(job, jobs))) return CHANGED.bot;
-  if (entry.state === "waiting" && Date.parse(entry.until) <= now) return "The time to sign in ran out.";
+  if (entry.state === "queued") return Date.parse(entry.startBy ?? entry.until) > now ? null : "It could not go on in time.";
+  if (entry.state === "waiting" && Date.parse(entry.until) <= now) return handedOver(entry) ? "The time to do it ran out." : "The time to sign in ran out.";
   return null;
 }
 
@@ -77,50 +81,44 @@ export function waitOver(entry, job, jobs, now = Date.now()) {
 // A change the run made before it stopped is never made again: the same call
 // is refused in every frame (src/agent/tool-dispatch.js). Only digests are
 // kept. A browser step names a control of a page that has closed since, so
-// it cannot be matched: the run is told what it did there instead.
+// it cannot be matched: the run is told what it did there instead
+// (src/browser-steps.js). A command that only looks may run again.
 export function createDoneSteps(earlier = []) {
   const before = new Set(earlier);
   const now = new Set();
   const key = tool => digest([tool.name, toolOperationKey(tool)]);
   return {
-    note(tool) { if (tool.name !== "browser" && now.size < MAX_DONE) now.add(key(tool)); },
-    refuse(tool) {
-      if (tool.name === "browser" || !before.has(key(tool))) return null;
+    note(tool) { if (tool.name !== "browser") now.add(key(tool)); },
+    async refuse(tool) {
+      if (tool.name === "browser" || !before.has(key(tool)) || await onlyLooks(tool)) return null;
       return { error: "Not executed: this run already did exactly this before it waited for the sign-in, and it is not done twice. " +
         "Its result is earlier in this conversation. To check it, read what it changed.", not_executed: true, already_done: true };
     },
-    digests: () => [...new Set([...before, ...now])].slice(-MAX_DONE),
+    digests: () => [...new Set([...before, ...now])],
+    // Whether nothing is missing. A run without the whole list does not wait.
+    complete: () => new Set([...before, ...now]).size <= MAX_DONE,
   };
 }
 
-// Browser steps that may have changed something on a site, unlike opening a
-// page or moving between pages and tabs.
-const BROWSER_CHANGES = new Set(["click", "type", "press", "select", "fill", "upload", "dialog"]);
-
-function parsed(text) {
-  try { return JSON.parse(text) ?? {}; } catch { return {}; }
-}
-
-// What the run did in the browser, from its own conversation, in order:
-// "click on portal.example". A control's name is the page's own text, so it
-// stays in the results of the steps, never in what the scheduler says.
-export function browserChanges(messages) {
-  const results = new Map(messages.filter(message => message.role === "tool").map(message => [message.tool_call_id, parsed(message.content)]));
-  return messages.flatMap(message => message.tool_calls ?? []).flatMap(({ id, function: called }) => {
-    if (called?.name !== "browser") return [];
-    const { operation } = parsed(called.arguments), result = results.get(id);
-    if (!BROWSER_CHANGES.has(operation) || !result || result.not_executed) return [];
-    const site = URL.canParse(result.url) ? new URL(result.url).hostname : "";
-    return [`${operation}${site && ` on ${site}`}${result.error ? " (failed or uncertain)" : ""}`];
-  });
+// Whether a shell command is known to change nothing (src/read-only-commands.js).
+async function onlyLooks({ name, args }) {
+  if (name !== "run_shell" || typeof args?.command !== "string") return false;
+  try {
+    const { bashReadOnlyProblem, powerShellReadOnlyProblem } = await import("./read-only-commands.js");
+    return !await (process.platform === "win32" ? powerShellReadOnlyProblem(args.command) : bashReadOnlyProblem(args.command));
+  } catch { return false; }
 }
 
 // --- Its texts ------------------------------------------------------------------
 
 const localTime = value => new Date(value).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
-const waitsUntil = entry => `Sign-in needed: ${entry.site}. This run waits until `;
-const waitingNote = entry => `${waitsUntil(entry)}${localTime(entry.until)}. Sign in to ${entry.site} in the bot’s browser, ` +
-  "then choose Continue in Needs review.";
+// The site wants something else than a sign-in: a check, a code, a review.
+const handedOver = entry => entry.cause === "needs_user";
+export const waitCause = ({ cause, site }) => ({ cause: cause ?? "sign_in_needed", site });
+export const waitedFor = entry => handedOver(entry) ? `This run waited for you at ${entry.site}.` : `This run waited for a sign-in to ${entry.site}.`;
+const waitsUntil = entry => `${causeText(waitCause(entry))}. This run waits until `;
+const waitingNote = entry => `${waitsUntil(entry)}${localTime(entry.until)}. ` +
+  `${handedOver(entry) ? `Do what ${entry.site} asks` : `Sign in to ${entry.site}`} in the bot’s browser, then choose Continue in Needs review.`;
 
 export const waitingReport = (entry, answer) => [waitingNote(entry), answer].filter(Boolean).join("\n\n");
 // Without that note, which is its first paragraph.
@@ -134,11 +132,13 @@ export function skippedNote({ skipped }) {
     `${skipped.count > skipped.times.length ? ` and ${skipped.count - skipped.times.length} earlier` : ""}.`;
 }
 
-export const waitingNotice = (job, entry) => `Sign-in needed: ${entry.site}. “${job.name}” waits for you. Sign in, then choose Continue in Needs review.`;
+export const waitingNotice = (job, entry) => `${causeText(waitCause(entry))}. “${job.name}” waits for you. ` +
+  `${handedOver(entry) ? "Do what the site asks" : "Sign in"}, then choose Continue in Needs review.`;
 
 // --- Its steps ------------------------------------------------------------------
 
-// fields: { stem, ran (the task's last_run_at), started, site, origin, session, used, basis, done, earlier }.
+// fields: { stem, ran (the task's last_run_at), started, cause, site, origin, profile, session, used, basis,
+// done (createDoneSteps), browser (src/browser-steps.js), earlier }.
 // previous: the entry this run went on from, when it stopped once more. It
 // keeps the time the first wait was given.
 export function newEntry(fields, previous, now = Date.now()) {
@@ -153,10 +153,25 @@ export async function startWaiting(job, entry) {
   recordDiagnostic("scheduled_run_waiting", { job: job.id, phase: "run-job" });
 }
 
+// The user was told of the site for a wait that is over: the next run that
+// stops there tells them again, unless another one still waits for it.
+async function forgetSite({ site, profile = null }) {
+  const waits = [...waitingEntries().values()].some(entry => entry.site === site && (entry.profile ?? null) === profile);
+  if (!waits) await sitesWork(new Map([[site, Date.now()]]), profile);
+}
+
+// The task was deleted, and its records with it.
+export async function dropWait(id) {
+  const entry = waitingEntry(id);
+  await dropEntry(id);
+  if (entry) await forgetSite(entry);
+}
+
 // Ends a wait nobody continued: the run becomes Partial, for the reason
 // given. Resolves its record's path, or null when it had moved on.
 export async function endWait(job, entry, reason) {
   if (!await moveEntry(job.id, entry.ticket, ["waiting", "queued"], () => null)) return null;
+  await forgetSite(entry);
   const path = amendRunRecord(job, entry.stem, record => ({ outcome: "Partial", finished: new Date().toISOString(),
     reply: [`${causesText(record.causes)} ${reason} The run did not go on.`, skippedNote(entry), answerOf(entry, String(record.reply ?? ""))].filter(Boolean).join("\n\n") }));
   await updateJobsAsync(jobs => jobs.map(current => current.id === job.id && current.last_run_stem === entry.stem && current.last_status === WAITING_OUTCOME
@@ -165,8 +180,10 @@ export async function endWait(job, entry, reason) {
   return path;
 }
 
-// The user chose Continue. Resolves whether the entry was still waiting.
-export const queueContinue = async (id, ticket) => Boolean(await moveEntry(id, ticket, ["waiting"], entry => ({ ...entry, state: "queued" })));
+// The user chose Continue. Resolves whether the entry was still waiting. A
+// run in progress may hold the scheduler past the time the user was given.
+export const queueContinue = async (id, ticket, now = Date.now()) => Boolean(await moveEntry(id, ticket, ["waiting"], entry => ({ ...entry, state: "queued",
+  startBy: new Date(Math.max(Date.parse(entry.until), now + START_HOURS * 3_600_000)).toISOString() })));
 
 // The scheduler starts the run now, once. false: something else took it.
 export const claimContinue = async (id, ticket) => Boolean(await moveEntry(id, ticket, ["queued"], entry => ({ ...entry, state: "continuing" })));
@@ -185,11 +202,11 @@ export async function openContinue(id, ticket) {
 // The run is over, unless it waits again (with a ticket of its own).
 export const finishContinue = (id, ticket) => moveEntry(id, ticket, ["continuing"], () => null);
 
-// The report of the part before the wait says where it went on. The later
-// run's own report takes its place, so nobody has to look at this one.
+// The report of the part before the wait says that the next one follows: how
+// the run went on, or why it did not. So nobody has to look at this one.
 export async function markContinued(job, entry, at) {
   try {
-    amendRunRecord(job, entry.stem, record => ({ reply: [`This run waited for a sign-in to ${entry.site}. It went on at ${localTime(at)}, in the next report.`,
+    amendRunRecord(job, entry.stem, record => ({ reply: [`${waitedFor(entry)} You chose Continue, and the next report, from ${localTime(at)}, says how it went on.`,
       answerOf(entry, String(record.reply ?? ""))].filter(Boolean).join("\n\n") }));
     await markReviewed(job, entry.stem);
   } catch (error) { recordDiagnostic("scheduled_run_record_failed", { job: job.id, phase: "scheduler", error }); }

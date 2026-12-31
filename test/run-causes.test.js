@@ -216,6 +216,21 @@ test("a page that asks for a sign-in names the site that was asked for, never th
   assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url: signIn, tab: "t1" }), browse({ operation: "read", tab: "t1" }, { ok: true, url, tab: "t1", text: "x" })]), []);
 });
 
+test("the site that needs the user is the one the tab is on, not one it came from", () => {
+  const stopOf = steps => { const causes = observeCauses(); for (const [tool, result] of steps) causes.observe(tool, result); return causes.stop(); };
+  const portal = "https://portal.example.invalid/", pay = "https://pay.example.invalid/verify", login = "https://login.example.invalid/signin", tab = "t1";
+  const opened = browse({ operation: "open", url: portal }, { ok: true, url: portal, tab });
+  const click = url => browse({ operation: "click", tab, ref: "e2" }, { ok: true, url, tab });
+  const show = site => browse({ operation: "show", tab, wait: true }, { error: "nobody", not_executed: true, tab, needs_user: { site } });
+  const atPay = { cause: "needs_user", site: "pay.example.invalid", origin: "https://pay.example.invalid" };
+  assert.deepEqual(stopOf([opened, click(pay), show("pay.example.invalid")]), atPay);
+  assert.deepEqual(stopOf([opened, click(portal), show("pay.example.invalid")]), atPay, "the page went on by itself");
+  // Sent to a sign-in, the site asked for is still the one to open.
+  assert.deepEqual(stopOf([opened, click(login), show("login.example.invalid")]), { cause: "sign_in_needed", site: "portal.example.invalid", origin: "https://portal.example.invalid" });
+  assert.equal(causesText([atPay]), "Needs you: pay.example.invalid.");
+  assert.match(causeStep(atPay).hint, /Do what it asks/);
+});
+
 test("connected apps, batches and errors without a cause", () => {
   const app = (reason, extra) => [{ name: "app_read", args: { app: "slack", action: "messages" } }, { error: "x", reason, ...extra }];
   for (const [reason, cause] of [["unconfigured", "sign_in_needed"], ["expired", "sign_in_expired"], ["permissions", "access_denied"], ["missing", "not_found"], ["timeout", "timed_out"]]) {

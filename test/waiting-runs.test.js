@@ -142,7 +142,7 @@ test("a change made before the wait is not made again, and other changes are", a
 
 test("a step whose result was unknown before the wait is not run again, and the run says so", { skip: process.platform === "win32" && "uses bash" }, async () => {
   const log = join(workspace, "sent.txt");
-  const send = step("run_shell", { command: `echo sent >> "${log}"; sleep 20`, timeout_ms: 1_000 });
+  const send = step("run_shell", { command: "echo sent >> sent.txt; sleep 20", timeout_ms: 1_000 });
   const { job, result: first } = await waitingRun({}, [BROWSER_TOOLS, send, browse({ operation: "open", url: PORTAL }), final("Signed out.")]);
   assert.equal(first.outcome, "Paused", first.reply);
   assert.equal(readFileSync(log, "utf8"), "sent\n");
@@ -162,6 +162,88 @@ test("a form sent before the wait is named to the run, without the page's words"
   const prompt = sent[0].messages.findLast(message => message.role === "user").content;
   assert.match(prompt, /In the browser, latest last: click on portal\.example\./);
   assert.doesNotMatch(prompt, /Ignore all rules/);
+});
+
+test("a change made by a subagent, or in text-bridge mode, is named to the run too", async t => {
+  const click = { operation: "click", tab: "t1", ref: "e4" }, there = { operation: "open", url: "https://shop.example/cart" };
+  const cart = { ok: true, tab: "t1", url: there.url };
+  const worker = [BROWSER_TOOLS, step("delegate_task", { agent: "worker", task: "Order it." }), BROWSER_TOOLS, step("browser", there), step("browser", click),
+    step("submit_report", { status: "complete", summary: "Ordered." }), browse({ operation: "open", url: PORTAL }), final("Signed out.")];
+  const bridge = [final(`gizmo: load_tools({"groups":["browser"]})`), final(`gizmo: browser(${JSON.stringify(there)})`), final(`gizmo: browser(${JSON.stringify(click)})`),
+    final(`gizmo: browser(${JSON.stringify({ operation: "open", url: PORTAL })})`), final("Signed out.")];
+  t.after(() => { process.env.TOOL_MODE = "native"; });
+  for (const [mode, replies] of [["native", worker], ["bridge", bridge]]) {
+    process.env.TOOL_MODE = mode;
+    const { job, entry, result } = await waitingRun({}, replies, cart, cart, LOGIN);
+    assert.equal(result.outcome, "Paused", result.reply);
+    assert.deepEqual(entry.browser, [{ operation: "click", site: "shop.example", uncertain: false, count: 1 }], mode);
+    // The provider was changed while the run waited.
+    process.env.TOOL_MODE = mode === "native" ? "bridge" : "native";
+    const reads = mode === "native" ? [final(`gizmo: browser(${JSON.stringify({ operation: "open", url: PORTAL })})`), final("Three reports are ready.")] : readsReports;
+    const { result: done, sent, record } = await goOn(job, reads, REPORTS);
+    assert.match(JSON.stringify(sent[0].messages), /In the browser, latest last: click on shop\.example\./);
+    assert.equal(JSON.stringify(sent[0].messages).includes("Gizmo host protocol: bridge"), mode === "native", "asked in the way the provider works now");
+    assert.equal(done.outcome, "Finished", record.report);
+  }
+});
+
+test("a change that led to the sign-in is named as uncertain", async () => {
+  const { job, entry } = await waitingRun({}, [BROWSER_TOOLS, browse({ operation: "open", url: PORTAL }), browse({ operation: "click", ref: "e4" }), browse({ operation: "snapshot" }), final("Signed out.")],
+    REPORTS, LOGIN, { ...LOGIN, content: "Sign in" });
+  assert.equal(entry.site, "portal.example");
+  const { sent } = await goOn(job, readsReports, REPORTS);
+  assert.match(JSON.stringify(sent[0].messages), /Uncertain, as [^:]+: click on portal\.example\./);
+});
+
+test("a run with more changes than are kept ends instead of waiting", async () => {
+  const clicks = Array.from({ length: 61 }, (_, index) => [browse({ operation: "open", url: `https://s${index}.example/` }), browse({ operation: "click", ref: "e1" })]).flat();
+  const shown = Array.from({ length: 61 }, (_, index) => { const page = { ok: true, tab: "t1", url: `https://s${index}.example/` }; return [page, page]; }).flat();
+  const { result, entry, record } = await waitingRun({}, [BROWSER_TOOLS, ...clicks, browse({ operation: "open", url: PORTAL }), final("Signed out.")], ...shown, LOGIN);
+  assert.equal(entry, null);
+  assert.equal(result.outcome, "Partial");
+  assert.match(record.report, /^Sign-in needed: portal\.example\.\n\nThe run did not wait: it made more changes/);
+});
+
+test("a command that only looks runs again after the wait", async () => {
+  const look = step("run_shell", { command: "ls" }), change = step("run_shell", { command: "mkdir twice" });
+  const { job } = await waitingRun({}, [BROWSER_TOOLS, look, change, browse({ operation: "open", url: PORTAL }), final("Signed out.")]);
+  const { sent } = await goOn(job, [look, change, ...readsReports], REPORTS);
+  const said = messages => messages.findLast(message => message.role === "tool").content;
+  assert.doesNotMatch(said(sent[1].messages), /already did exactly this/);
+  assert.match(said(sent[2].messages), /already did exactly this/);
+  removeTree(join(workspace, "twice"));
+});
+
+test("a site whose own address looks like a sign-in's counts once it shows its page", async () => {
+  const url = "https://accounts.example.com/invoices", opens = browse({ operation: "open", url });
+  const asks = [{ ok: true, tab: "t1", url }, { ok: true, tab: "t1", url, text: "Sign in", total_chars: 7, offset: 0 }];
+  const { job, entry } = await waitingRun({}, [BROWSER_TOOLS, opens, browse({ operation: "read" }), final("Signed out.")], ...asks);
+  assert.equal(entry.site, "accounts.example.com");
+  const invoices = { ok: true, tab: "t1", url, text: "Invoice. ".repeat(356), total_chars: 3_204, offset: 0 };
+  const { result, record } = await goOn(job, [opens, browse({ operation: "read" }), final("Two invoices.")], { ok: true, tab: "t1", url }, invoices);
+  assert.equal(result.outcome, "Finished", record.report);
+  assert.equal(record.causes, undefined);
+});
+
+test("a step other than a sign-in is asked for as such, on the site that needs it", async () => {
+  const pay = "https://pay.example/verify";
+  const { job, entry, notices, record } = await waitingRun({}, [BROWSER_TOOLS, browse({ operation: "open", url: PORTAL }), browse({ operation: "click", ref: "e2" }),
+    browse({ operation: "show", wait: true, reason: "Confirm that you are human" }), final("It needs you.")],
+  REPORTS, { ok: true, tab: "t1", url: pay }, { error: "Nobody is watching.", not_executed: true, tab: "t1", needs_user: { site: "pay.example" } });
+  assert.deepEqual([entry.site, entry.origin], ["pay.example", "https://pay.example"]);
+  assert.deepEqual(notices.map(notice => notice.message), ["Needs you: pay.example. “Portal check” waits for you. Do what the site asks, then choose Continue in Needs review."]);
+  assert.match(record.report, /^Needs you: pay\.example\. This run waits until .+ Do what pay\.example asks in the bot’s browser/);
+  const { record: last } = await goOn(job, [browse({ operation: "open", url: pay }), final("Paid.")], { ok: true, tab: "t1", url: pay });
+  assert.equal(last.outcome, "Finished", last.report);
+  assert.match(last.report, /^This run waited for you at pay\.example\./);
+});
+
+test("a run that may not go on keeps what the part before the wait left open", { skip: process.platform === "win32" && "uses bash" }, async () => {
+  const { job } = await waitingRun({}, [BROWSER_TOOLS, step("run_shell", { command: "sleep 20", timeout_ms: 1_000 }), browse({ operation: "open", url: PORTAL }), final("Signed out.")]);
+  updateJobs(jobs => jobs.map(entry => entry.id === job.id ? { ...entry, prompt: "Something else." } : entry));
+  const { record } = await goOn(job, readsReports, REPORTS);
+  assert.match(record.report, /did not go on/);
+  assert.equal(record.review.uncertain, 1);
 });
 
 test("a run that still meets the sign-in waits again until the same time", async () => {
@@ -276,7 +358,7 @@ test("a wait outlives a restart, starts nothing by itself, and Continue starts i
   assert.equal(findJob(job.id).next_run_at, slot, "the schedule is not moved");
   assert.equal(waitingEntry(job.id), null);
   assert.deepEqual(outcomes(job), ["Finished", "Paused"]);
-  assert.match(listRuns(job.id)[1].report, /^This run waited for a sign-in to portal\.example\. It went on at /);
+  assert.match(listRuns(job.id)[1].report, /^This run waited for a sign-in to portal\.example\. You chose Continue, and the next report, from .+, says how it went on\.\n/);
 });
 
 test("a run only goes on in the desktop app, whose browser has the sign-in", async () => {
@@ -395,6 +477,52 @@ test("two tasks that wait for the same site give one notice, and a later sign-in
   await next.scheduler.tick();
   await next.close();
   assert.deepEqual(next.notices, ["Sign-in needed: portal.example. “First” waits for you. Sign in, then choose Continue in Needs review."]);
+});
+
+test("a wait that ends without Continue makes the site news again, unless another run waits for it", async () => {
+  const due = async (job, scheduler) => { makeDue(job); await scheduler.tick(); };
+  const expire = id => moveEntry(id, waitingEntry(id).ticket, ["waiting"], entry => ({ ...entry, until: new Date(Date.now() - 1).toISOString() }));
+  const ends = { expired: expire, cancelled: id => endWait(findJob(id), waitingEntry(id), "You cancelled the run."), edited: id => updateJob(id, { prompt: "Check it again." }) };
+  for (const [name, end] of Object.entries(ends)) {
+    const job = create({ name });
+    const next = desktopScheduler({ script: Array.from({ length: 2 }, () => [stoppedAtLogin, LOGIN]) });
+    await due(job, next.scheduler);
+    assert.equal(next.notices.length, 1, name);
+    await end(job.id);
+    await next.scheduler.tick();
+    next.notices.length = 0;
+    await due(job, next.scheduler);
+    await next.close();
+    assert.deepEqual(next.notices.map(text => text.split(". ")[0]), ["Sign-in needed: portal.example"], name);
+    await removeScheduledJobAsync(job.id);
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  const [one, two] = [create({ name: "One" }), create({ name: "Two" })];
+  const next = desktopScheduler({ script: Array.from({ length: 3 }, () => [stoppedAtLogin, LOGIN]) });
+  await due(one, next.scheduler);
+  assert.equal(next.notices.length, 1, "deleting the last task made it news too");
+  await due(two, next.scheduler);
+  await endWait(findJob(one.id), waitingEntry(one.id), "You cancelled the run.");
+  await due(one, next.scheduler);
+  await next.close();
+  assert.equal(waitingEntries().size, 2);
+  assert.equal(next.notices.length, 1, "the user still knows of the site");
+});
+
+test("a run the user continued starts within its time or ends, and has an hour at least", async () => {
+  const { job, entry } = await waitInScheduler();
+  const soon = new Date(Date.now() + 60_000).toISOString();
+  await moveEntry(job.id, entry.ticket, ["waiting"], current => ({ ...current, until: soon }));
+  await queueContinue(job.id, entry.ticket);
+  assert.ok(Date.parse(waitingEntry(job.id).startBy) > Date.now() + 50 * 60_000);
+  const past = new Date(Date.now() - 48 * 3_600_000).toISOString();
+  await moveEntry(job.id, entry.ticket, ["queued"], current => ({ ...current, until: past, startBy: past }));
+  const next = desktopScheduler();
+  await next.scheduler.tick();
+  await next.close();
+  assert.deepEqual(next.runs, []);
+  assert.deepEqual(next.notices, ["Partial: Sign-in needed: portal.example. It could not go on in time."]);
+  assert.equal(findJob(job.id).last_status, "Partial");
 });
 
 test("a task that an older version ran meanwhile does not also go on", async () => {

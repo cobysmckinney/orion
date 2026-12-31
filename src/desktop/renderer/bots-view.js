@@ -30,7 +30,7 @@ export function botStatus(bot) {
   if (phase === 'paused') return { label: 'Paused', className: PAUSED_TAG };
   if (phase === 'waiting') return { label: NETWORK_WAIT_LABEL, className: RUNNING_TAG };
   if (phase === 'queued') return { label: 'Queued', className: toneTagClass('good') };
-  if (bot.waitingForSignIn) return { label: 'Waiting for sign-in', className: RUNNING_TAG };
+  if (bot.waitingForSignIn) return { label: 'Waiting for you', className: RUNNING_TAG };
   const tone = bot.lastStatus ? runTone(bot.lastStatus) : 'good';
   if (tone === 'bad') {
     const error = typeof bot.lastError === 'string' && bot.lastError.trim() ? bot.lastError.trim() : '';

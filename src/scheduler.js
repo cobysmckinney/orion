@@ -13,10 +13,11 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { hasTaskThread, ownerOf } from "./bot-tasks.js";
-import { browserChanges, readContinueArgument, continueArgument, WAITING_OUTCOME, claimContinue, createDoneSteps, endWait, finishContinue, joinChecks, joinFacts, markContinued, newEntry, noteSkipped, ranSince,
-  openContinue, ownerJob, skippedNote, startWaiting, unclaimContinue, waitingNotice, waitingReport, waitOver } from "./waiting-runs.js";
-import { dropEntry, isWaiting, waitingEntries } from "./waiting-store.js";
+import { readContinueArgument, continueArgument, WAITING_OUTCOME, claimContinue, createDoneSteps, dropWait, endWait, finishContinue, joinChecks, joinFacts, markContinued, newEntry, noteSkipped, ranSince,
+  openContinue, ownerJob, skippedNote, startWaiting, unclaimContinue, waitCause, waitedFor, waitingNotice, waitingReport, waitOver } from "./waiting-runs.js";
+import { isWaiting, waitingEntries } from "./waiting-store.js";
 import { waitsForSignIn } from "./sign-in-wait.js";
+import { browserStepsText, createBrowserSteps } from "./browser-steps.js";
 import { botComputer } from "./bot-computer.js";
 import { mayStartMission, missionDelivery, missionArgument, parseMissionArgument, prepareAutomaticWork } from "./automatic-work.js";
 import { readJobs, intactJobs, updateJobs, findJob, removeJob, removeJobAsync, isBotJob, isRunNow, jobRunMode, jobWorkspaceMissing, endIfPast } from "./schedule.js";
@@ -47,7 +48,7 @@ import { LOCK_PATH, INTERRUPTED_STATUS, INTERRUPTED_NOTE, interruptedRuns, recov
 export { acquireSchedulerLock, beatSchedulerLock, schedulerStatus } from "./scheduler-lock.js";
 import { HOST_RESULT_PREFIX, startsWithMarker } from "./context.js";
 import { NETWORK_WAIT_MINUTES } from "./schedule-preview.js";
-import { causesText, causeText, expiredSignIns, isSignInCause, runCauses } from "./run-causes.js";
+import { causesText, causeText, expiredSignIns, isUserCause, runCauses } from "./run-causes.js";
 import { reportSignIns, reportSite, signInsReported, signInsWork, sitesWork } from "./sign-in-notices.js";
 import { rememberToolGroups, usedToolGroups } from "./used-tool-groups.js";
 
@@ -237,7 +238,7 @@ export async function removeScheduledJobAsync(id, check) {
 function afterJobRemoved(job) {
   for (const task of job.removedTasks ?? []) afterJobRemoved(task);
   stopJobRun(job);
-  if (isWaiting(job.id)) dropEntry(job.id).catch(error => recordDiagnostic("scheduled_run_wait_failed", { job: job.id, phase: "scheduler", error }));
+  if (isWaiting(job.id)) dropWait(job.id).catch(error => recordDiagnostic("scheduled_run_wait_failed", { job: job.id, phase: "scheduler", error }));
   try { removeRunRecords(job.id); }
   catch (error) { recordDiagnostic("scheduled_run_records_not_removed", { job: job.id, phase: "scheduler", error }); }
   return job;
@@ -751,7 +752,7 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
   }
 
   async function stillWaiting(job, id, entry, busy) {
-    if (!job) { await dropEntry(id); return false; }
+    if (!job) { await dropWait(id); return false; }
     if (entry.state === "continuing") {
       if (busy || job.last_status === "running") return true;
       // Taken, but never marked as started on the task: nothing ran.
@@ -766,7 +767,7 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
     const result = { outcome: "Partial", runRecord };
     announce({ type: "finished", job, result });
     if (notify) {
-      try { await notify({ title: noticeTitle(job), message: `Partial: Sign-in needed: ${entry.site}. ${reason}`, job: noticeJob(job), result }); } catch {}
+      try { await notify({ title: noticeTitle(job), message: `Partial: ${causeText(waitCause(entry))}. ${reason}`, job: noticeJob(job), result }); } catch {}
     }
     return false;
   }
@@ -1189,7 +1190,7 @@ const CANNOT_REOPEN = "The run’s saved conversation could not be opened.";
 async function cannotContinue(wait, job, policy) {
   const { changedSince } = await import("./waiting-basis.js");
   const changed = await changedSince(wait, job, readJobs(), policy).catch(() => "What the run relied on could not be checked.");
-  return changed ?? (await savedConversation(wait) ? null : CANNOT_REOPEN);
+  return changed ?? (await savedConversation(wait) && Array.isArray(wait.browser) ? null : CANNOT_REOPEN);
 }
 
 async function savedConversation(wait) {
@@ -1201,10 +1202,11 @@ async function savedConversation(wait) {
 }
 
 // Opens the conversation the run was saved with. /resume reports a problem
-// as a message, so what is open afterwards decides.
+// as a message, so what is open afterwards decides. The provider may have
+// been changed since: it is asked in the way it works now.
 async function reopenRun(agent, wait) {
   const id = await savedConversation(wait);
-  if (id) await agent.submit(`/resume ${wait.session} --here`);
+  if (id) await agent.submit(`/resume ${wait.session} --here`, { keepToolMode: true });
   if (!id || agent.conversationId !== id) throw new Error(CANNOT_REOPEN);
 }
 
@@ -1224,28 +1226,31 @@ const MAX_DONE_LISTED = 20;
 // What the model is told as the run goes on. The host's own record says what
 // was done; steps still open are in every request (src/agent/unresolved-steps.js).
 function continuePrompt(job, wait, agent) {
-  const { taskEvidence: task, messages } = agent.sessionSnapshot();
+  const { taskEvidence: task } = agent.sessionSnapshot();
   const done = [task, ...(task.subrecords ?? [])].flatMap(recordedActions).filter(action => action.name !== "browser" && ["submitted", "verified"].includes(action.state));
-  const inBrowser = browserChanges(messages);
+  const inBrowser = browserStepsText(wait.browser);
+  const settled = waitCause(wait).cause === "needs_user" ? "what it asked of them should be done" : "they should be signed in";
   return `/continue ${task.taskId} SCHEDULED TASK "${job.name}" (id ${job.id}) goes on, started by Gizmo's scheduler at ${new Date().toLocaleString()}.\n` +
-    `The run stopped because ${wait.site} needed the user. They have chosen Continue, so open ${wait.site} again: they should be signed in now. ` +
+    `The run stopped because ${wait.site} needed the user. They have chosen Continue, so open ${wait.site} again: ${settled} now. ` +
     "Its earlier tabs are closed. If it still asks for the user, do not wait or try to get around it: end the run and report it.\n" +
-    "Everything this run already did is in this conversation and stays done. Do not do any of it again, also not in another way, and never send a form a second time." +
+    "What this run already did stays done, unless a step is uncertain. Do not do any of it again, also not in another way, and never send a form a second time." +
     (done.length ? ` Changes so far: ${describeActions(done, MAX_DONE_LISTED)}.` : "") +
-    (inBrowser.length ? ` In the browser, latest last: ${inBrowser.slice(-MAX_DONE_LISTED).join("; ")}.` : "") +
-    " If you cannot tell whether an earlier step took effect, look at what it changed first. If that does not settle it, leave the step and say so.\n" +
+    (inBrowser && ` ${inBrowser}`) +
+    " For an uncertain step, or if you cannot tell whether an earlier step took effect, look at what it changed first. If that does not settle it, leave the step and say so.\n" +
     "Nobody is watching this run. Do not ask questions or wait for replies; operations that need approval are denied. " +
     "Do what is left of the task, then finish with one short report on the whole run, leading with anything that needs the user's attention.";
 }
 
-// A run that may not go on ends as incomplete, and says why.
+// A run that may not go on ends as incomplete, and says why. What the part
+// before the wait left open is listed with this report, the last of the run.
 async function refuseContinue(job, wait, reason, { notify, startedAt }) {
-  const causes = [...(wait.earlier?.causes ?? []), { cause: "sign_in_needed", site: wait.site }];
+  const refused = wait.earlier?.refused;
+  const facts = joinFacts(wait.earlier, { causes: [waitCause(wait)], accounts: [], errors: [], approval: refused ? { mode: jobRunMode(job), refused: 0 } : null });
   const started = new Date(startedAt).toISOString();
-  const reply = [`${causesText(causes)} ${reason} The run did not go on, and nothing more was done.`, skippedNote(wait)].filter(Boolean).join("\n\n");
-  const runRecord = writeRunRecord(job, { started, finished: new Date().toISOString(), outcome: "Partial", reply, errors: [], sessionId: wait.session,
-    workspace: job.workspace, evidence: "not run", causes });
-  const message = `Partial: Sign-in needed: ${wait.site}. ${reason}`;
+  const reply = [`${causesText(facts.causes)} ${reason} The run did not go on, and nothing more was done.`, skippedNote(wait)].filter(Boolean).join("\n\n");
+  const runRecord = writeRunRecord(job, { started, finished: new Date().toISOString(), outcome: "Partial", reply, sessionId: wait.session,
+    workspace: job.workspace, evidence: "not run", ...facts });
+  const message = `Partial: ${causeText(waitCause(wait))}. ${reason}`;
   recordDiagnostic("scheduled_run_wait_ended", { job: job.id, phase: "run-job" });
   if (notify) {
     try { await notify({ title: noticeTitle(job), message }); } catch {}
@@ -1253,20 +1258,19 @@ async function refuseContinue(job, wait, reason, { notify, startedAt }) {
   return { outcome: "Partial", sessionId: wait.session, runRecord, reply, notice: { message } };
 }
 
-// The run stopped at a sign-in only the user can do. Its conversation is
+// The run stopped where only the user can go on. Its conversation is
 // saved: keep what it needs to go on, and report it as paused. Its task's
 // history does not move until the run is over.
-async function pauseRun(job, stop, { started, sessionId, wait, doneSteps, usedTools, answer, evidence, facts, observed, policy, notify, profile }) {
+async function pauseRun(job, stop, { started, sessionId, wait, doneSteps, browserSteps, usedTools, answer, evidence, facts, observed, policy, notify, profile }) {
   const { runBasis } = await import("./waiting-basis.js");
   const used = { tools: [...usedTools], accounts: facts.accounts };
-  const signIn = { cause: "sign_in_needed", site: stop.site };
-  const entry = newEntry({ stem: runStem(started), ran: findJob(job.id)?.last_run_at ?? null, started, ...stop, session: sessionId, used, basis: await runBasis(job, ownerJob(job, readJobs()), used, policy), done: doneSteps.digests(),
-    earlier: { causes: facts.causes.filter(cause => causeText(cause) !== causeText(signIn)), accounts: facts.accounts, review: facts.review, coverage: facts.coverage,
+  const entry = newEntry({ stem: runStem(started), ran: findJob(job.id)?.last_run_at ?? null, started, ...stop, profile, session: sessionId, used, basis: await runBasis(job, ownerJob(job, readJobs()), used, policy), done: doneSteps.digests(), browser: browserSteps.lines(),
+    earlier: { causes: facts.causes.filter(cause => causeText(cause) !== causeText(stop)), accounts: facts.accounts, review: facts.review, coverage: facts.coverage,
       refused: facts.approval?.refused, checks: observed?.checks, problem: observed?.problem } }, wait);
   await startWaiting(job, entry);
   const reply = waitingReport(entry, answer);
   const runRecord = writeRunRecord(job, { started, finished: new Date().toISOString(), outcome: WAITING_OUTCOME, reply, sessionId, workspace: job.workspace, evidence,
-    ...facts, causes: [signIn, ...entry.earlier.causes] });
+    ...facts, causes: [waitCause(entry), ...entry.earlier.causes] });
   const result = { outcome: WAITING_OUTCOME, sessionId, runRecord, reply: reply.slice(0, 2_000), notice: { message: waitingNotice(job, entry) },
     waiting: { site: entry.site, profile, ticket: entry.ticket } };
   if (notify) await announceWait(job, result, notify);
@@ -1316,10 +1320,11 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   const requiredSources = isDailyBrief(job) ? requiredBriefSources(job) : null;
   const observations = keepsTaskHistory(job) ? observeTask(startedAt, requiredSources) : null;
   const brief = requiredSources ? (await import("./briefing-run.js")).createBriefingRun(job, { onItems: observations?.briefItems }) : null;
-  const { observeCauses, isSignInPage } = await import("./step-causes.js");
+  const { observeCauses, stopsForUser } = await import("./step-causes.js");
   const steps = observeCauses();
   const mayWait = hasBrowser && waitsForSignIn(job);
   const doneSteps = mayWait || wait ? createDoneSteps(wait?.done) : null;
+  const browserSteps = doneSteps && createBrowserSteps(wait?.browser);
   const usedTools = new Set(wait?.used.tools);
   const { toolGroupOf } = await import("./toolsets.js");
   const groups = new Set();
@@ -1327,12 +1332,13 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     // Done before the wait: refusing it once more leaves nothing undone.
     if (result?.already_done) return;
     steps.observe(tool, result);
+    browserSteps?.observe(tool, result);
     if (!result?.not_executed) usedTools.add(tool.name);
     const group = toolGroupOf(tool.name);
     if (group && result && !result.error && !result.not_executed) groups.add(group);
     const pageFailures = brief?.observe(tool, result);
     // A site's sign-in page is what the run waits for, not something it read.
-    if (!doneSteps || !isSignInPage(tool, result)) observations?.observe(tool, result, pageFailures);
+    if (!doneSteps || !stopsForUser(tool, result)) observations?.observe(tool, result, pageFailures);
     event?.observe(tool, result);
     work?.observe(tool, result);
   } });
@@ -1443,7 +1449,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     }
   }
   // The site the run waited for never showed a page: the run still needs it.
-  const unreached = wait && !steps.signIn() && !steps.sites().has(wait.site) ? [{ cause: "sign_in_needed", site: wait.site }] : [];
+  const unreached = wait && !steps.stop() && !steps.sites().has(wait.site) ? [waitCause(wait)] : [];
   const causes = runCauses([...(stoppedAtLimit ? [{ cause: "timed_out" }] : []), ...unreached, ...steps.causes(), ...(wait?.earlier?.causes ?? [])]);
   const signIns = expiredSignIns(causes);
   // A task with a history says what its steps missed as it is saved
@@ -1451,8 +1457,12 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   // expired sign-in kept it from an account.
   const missed = !observations && (signIns.length || (wait && causes.length)) ? causesText(causes) : "";
   if (missed) reported = partialOutcome(reported);
-  const continued = wait && [`This run waited for a sign-in to ${wait.site}. It began at ${new Date(wait.started).toLocaleString()}.`, skippedNote(wait)].filter(Boolean).join(" ");
-  const report = [missed, continued, work?.report(), sources?.text, answer, event?.report].filter(Boolean).join("\n\n");
+  const continued = wait && [`${waitedFor(wait)} It began at ${new Date(wait.started).toLocaleString()}.`, skippedNote(wait)].filter(Boolean).join(" ");
+  // Without the whole list of its changes, a run that went on could make one twice.
+  const stop = mayWait && steps.stop();
+  const listed = doneSteps?.complete() && browserSteps.complete();
+  const unlisted = stop && !listed ? "The run did not wait: it made more changes than Gizmo keeps count of to avoid making one twice." : "";
+  const report = [missed, unlisted, continued, work?.report(), sources?.text, answer, event?.report].filter(Boolean).join("\n\n");
   const reportErrors = [...errors, ...ui.errors].map(reportText);
   // The mode the run worked in and how many steps it refused (counts only).
   const approval = submitted ? { mode: agent.approvalMode, refused: ui.refusedSteps } : null;
@@ -1461,11 +1471,10 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   const observed = joinChecks(wait?.earlier, observations?.result());
   const profile = mayWait || wait ? browserProfile(job) : null;
   if (mayWait || wait) await sitesWork(steps.sites(), profile);
-  const stop = mayWait && steps.signIn();
-  if (stop && sessionId && !stoppedAtLimit && !reportErrors.length && ENDED_WELL.has(reported) && !(wait && Date.parse(wait.until) <= Date.now())) {
-    return pauseRun(job, stop, { started, sessionId, wait, doneSteps, usedTools, answer, evidence, facts, observed, policy, notify, profile });
+  if (stop && listed && sessionId && !stoppedAtLimit && !reportErrors.length && ENDED_WELL.has(reported) && !(wait && Date.parse(wait.until) <= Date.now())) {
+    return pauseRun(job, stop, { started, sessionId, wait, doneSteps, browserSteps, usedTools, answer, evidence, facts, observed, policy, notify, profile });
   }
-  if (doneSteps && observed && causes.some(({ cause }) => isSignInCause(cause))) observed.problem ??= STEP_PROBLEM;
+  if (doneSteps && observed && causes.some(({ cause }) => isUserCause(cause))) observed.problem ??= STEP_PROBLEM;
   const saved = await saveTaskRun(job, { started, finished: new Date().toISOString(), outcome: executionOutcome({ ...facts, outcome: reported }),
     reply: report, sessionId, workspace: job.workspace, evidence, ...facts, ...(automatic && { automatic: automatic.key }) },
     observed, notes, writeRunRecord, brief?.accountKey);
