@@ -89,7 +89,10 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   workbook it saves is offered to the panel (offerArtifact,
   src/artifacts/store.js). edit_document there changes part of an existing
   one (src/documents/edit.js): it splices the affected XML elements, copies
-  every other part's bytes, and refuses what it cannot change safely. The desktop shows an artifact in the Files
+  every other part's bytes, refuses what it cannot change safely, and
+  compares the result with rules for what each edit means
+  (src/documents/structure.js) before it is saved; a new kind of edit adds
+  its rule. The desktop shows an artifact in the Files
   panel (src/desktop/artifact-view.js): a native view in the offline session
   of src/desktop/artifact-session.js. Keep that session locked down: in
   memory, pages only from the `orion-artifact:` scheme, every other request

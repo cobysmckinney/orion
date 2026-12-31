@@ -10,6 +10,7 @@ import { zipParts, readRelationships, readContentTypes, resolveRelationshipTarge
 import { walkXml, applyEdits } from "./xml-edit.js";
 
 const OOXML = "application/vnd.openxmlformats-officedocument.";
+const CONTENT_TYPES = "[Content_Types].xml";
 // By extension: the kind of file and what its main part must be declared as.
 const FORMATS = {
   docx: { kind: "word", main: `${OOXML}wordprocessingml.document.main+xml` },
@@ -58,6 +59,9 @@ export function openPackage(bytes, format, check) {
   checkDeclaredSizes(zip.members);
   const { kind, main: mainType, macros } = FORMATS[format];
   const names = new Set(zip.names);
+  if (new Set(zip.members.map(({ name }) => name.toLowerCase())).size !== zip.members.length) {
+    throw new Error("The file holds two parts whose names differ only in upper and lower case, so it is not clear which one counts. Nothing was changed.");
+  }
   if (!macros && zip.names.some(isMacroPart)) throw new Error(`The file holds macros but is named .${format}. Gizmo does not change it.`);
   const texts = new Map();
   const read = (name) => {
@@ -89,7 +93,7 @@ export function openPackage(bytes, format, check) {
   }
   const main = mains[0]?.part;
   if (mains.length !== 1 || !main) inFormat(label, bad);
-  const { overrides } = readContentTypes(read("[Content_Types].xml"), names, check, label, { overrideTypes: false, absentOverrides: true });
+  const { overrides } = readContentTypes(read(CONTENT_TYPES), names, check, label, { overrideTypes: false, absentOverrides: true });
   if (overrides.get(main) !== mainType) throw new Error(`The contents of the file do not match its .${format} extension (it may be a template or have macros).`);
   return { bytes, zip, format, label, kind, main, names, read, relationships, check };
 }
@@ -125,9 +129,19 @@ function writeFields(header, at, { flags, crc, compressed, size }) {
   header.writeUInt32LE(size, at + 18);
 }
 
+// Changed text is written as UTF-8, so a part that says it is something else
+// would show wrong letters. Office always writes UTF-8.
+function checkEncoding(name, text) {
+  const encoding = /^\uFEFF?<\?xml[^>]*?\sencoding\s*=\s*["']([^"']*)["']/.exec(text)?.[1];
+  if (encoding !== undefined && encoding.toLowerCase() !== "utf-8") {
+    throw new Error(`Part of the file (${name}) is written in ${encoding.slice(0, 40)}, not UTF-8, so nothing was changed. Ask the user to save the file again in Word or Excel.`);
+  }
+}
+
 // The package with some parts replaced (name -> text) or removed (name ->
 // null). Every other entry keeps its bytes, its place and its header.
-export function writePackage({ bytes, zip }, changes) {
+export function writePackage({ bytes, zip, read }, changes) {
+  for (const [name, text] of changes) if (text !== null) checkEncoding(name, read(name));
   const kept = zip.members.filter(({ name }) => changes.get(name) !== null);
   const locals = [], written = new Map();
   let offset = 0;
@@ -167,13 +181,18 @@ export function verifyUnchanged(before, after, changes) {
 }
 
 // Removes a part with the relationship and content type that name it.
-export function removePart(opened, source, part, changes) {
+// expected: what the check of the result (structure.js) should find.
+export function removePart(opened, source, part, changes, expected) {
   changes.set(part, null);
+  expected.set(part, null);
   const rels = relationshipsPartOf(source);
   const ids = new Set(opened.relationships(source).filter((item) => item.part === part).map((item) => item.id));
   dropElements(opened, rels, changes, (tag) => tag.uri === PACKAGE_RELATIONSHIPS_NS && tag.local === "Relationship" && ids.has(tag.attributes.Id?.value));
-  dropElements(opened, "[Content_Types].xml", changes, (tag) => tag.uri === CONTENT_TYPES_NS && tag.local === "Override" &&
+  dropElements(opened, CONTENT_TYPES, changes, (tag) => tag.uri === CONTENT_TYPES_NS && tag.local === "Override" &&
     tag.attributes.PartName?.value === `/${part}`);
+  const without = (attribute, matches) => ({ open: ({ parent, attributes }) => ({ drop: Boolean(parent) && matches(attributes.get(attribute)) }) });
+  expected.set(rels, without("Id", (id) => ids.has(id)));
+  expected.set(CONTENT_TYPES, without("PartName", (name) => name === `/${part}`));
 }
 
 function dropElements(opened, name, changes, matches) {

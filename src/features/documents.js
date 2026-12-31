@@ -227,8 +227,8 @@ function recheckDestination(args, originalPath, previous) {
 
 // Writes the file and looks at what is on the disk: { sha256 }, or an error
 // result.
-async function saveChecked({ target, path, bytes, previous, replacing, signal }) {
-  try { await writeDocumentBytes(target, bytes, previous, signal); }
+async function saveChecked({ target, path, bytes, previous, replacing, signal, sharedAs }) {
+  try { await writeDocumentBytes(target, bytes, previous, signal, sharedAs); }
   catch (error) {
     if (signal?.aborted) throw error;
     return { path, error: writeFailure(error, path, replacing) };
@@ -323,7 +323,7 @@ function readOriginal(source) {
   if (stats.size > MAX_DOCUMENT_BYTES) throw new Error(`The file is larger than ${MAX_DOCUMENT_BYTES / 1_000_000} MB, more than Gizmo changes.`);
   const bytes = readFileSync(source);
   if (bytes.length > MAX_DOCUMENT_BYTES) throw new Error("The file changed while it was read. Try again.");
-  return bytes;
+  return { bytes, mode: stats.mode };
 }
 
 // The changed file, built once for the checks, the approval and the save.
@@ -331,7 +331,7 @@ function readOriginal(source) {
 const preparedEdits = new WeakMap();
 async function buildEdit(args, signal) {
   const { source, format } = planEdit(args);
-  const bytes = readOriginal(source), revision = fileRevision(bytes);
+  const { bytes } = readOriginal(source), revision = fileRevision(bytes);
   const content = await changeDocument({ edit: { bytes, format, request: pickChanges(args) } }, signal);
   return { ...content, revision, request: pickChanges(args) };
 }
@@ -350,15 +350,26 @@ async function preflightEdit(args = {}, { signal } = {}) {
 
 // Every change with what was there and what comes. The text is the file's or
 // the model's: it is shown on one line, without characters that hide or
-// reorder it.
+// reorder it. It is built in the main process, so it reads no more of the
+// text than it can show.
 function editReview({ changes, rows, notes }) {
-  const line = (text) => plainLine(text, MAX_LINE_CHARS);
-  const entries = [...changes.map(({ where, old, new: now }) => `${line(where)}\n- ${line(old)}\n+ ${line(now)}`),
-    ...rows.map(({ where, after, rows: added }) => `${line(where)}: ${added.length} new row${added.length === 1 ? "" : "s"}, ${line(after)}\n` +
-      added.map((row) => `+ ${line(row)}`).join("\n"))];
-  const text = entries.join("\n\n");
-  const cut = text.length > MAX_REVIEW_CHARS ? `${text.slice(0, text.lastIndexOf("\n", MAX_REVIEW_CHARS))}\n… the rest of the changes does not fit here.` : text;
-  return notes.length ? `${cut}\n\n${notes.map(line).join("\n")}` : cut;
+  const line = (text) => plainLine(text.length > 4 * MAX_LINE_CHARS ? `${text.slice(0, 4 * MAX_LINE_CHARS)}…` : text, MAX_LINE_CHARS);
+  function* lines() {
+    for (const { where, old, new: now } of changes) yield* [line(where), `- ${line(old)}`, `+ ${line(now)}`, ""];
+    for (const { where, after, rows: added } of rows) {
+      yield `${line(where)}: ${added.length} new row${added.length === 1 ? "" : "s"}, ${line(after)}`;
+      for (const row of added) yield `+ ${line(row)}`;
+      yield "";
+    }
+  }
+  const shown = [];
+  let length = 0;
+  for (const text of lines()) {
+    length += text.length + 1;
+    if (length > MAX_REVIEW_CHARS) { shown.push("… the rest of the changes does not fit here.", ""); break; }
+    shown.push(text);
+  }
+  return [...shown, ...notes.map(line)].join("\n").trimEnd();
 }
 
 async function editApproval(args = {}, { signal } = {}) {
@@ -390,21 +401,24 @@ function editSummary({ changes, rows }) {
 async function editDocumentTool(args = {}, context = {}) {
   let content = preparedEdit(args);
   preparedEdits.delete(args);
-  let planned;
+  let planned, sharedAs;
   const refused = (error) => ({ path: args.destination, error, not_executed: true });
   try {
     planned = planEdit(args);
     content ??= await buildEdit(args, context.signal);
-    if (fileRevision(readOriginal(planned.source)) !== content.revision) throw new Error("The original changed since the change was prepared. Read it again. Nothing was saved.");
+    const original = readOriginal(planned.source);
+    sharedAs = original.mode;
+    if (fileRevision(original.bytes) !== content.revision) throw new Error("The original changed since the change was prepared. Read it again. Nothing was saved.");
     if (context.signal?.aborted) throw new Error("Cancelled before the document was saved.");
     // Building it can take a while. Look at the destination again.
-    planned = planEdit(args);
+    const now = planEdit(args);
+    if (!isDeepStrictEqual(destination(now), destination(planned))) throw new Error("The destination changed while the change was being prepared. Nothing was saved.");
   } catch (error) { return refused(error.message); }
   const { source, path, format, existing } = planned;
   const refusal = destinationRefusal(args, destination(planned));
   if (refusal) return refused(refusal);
   const bytes = asBuffer(content.bytes), { writePath: target, previous } = destination(planned);
-  const saved = await saveChecked({ target, path, bytes, previous, replacing: Boolean(existing), signal: context.signal });
+  const saved = await saveChecked({ target, path, bytes, previous, replacing: Boolean(existing), signal: context.signal, sharedAs });
   if (saved.error) return saved;
   const preview = await showSaved(context, { target, bytes, sha256: saved.sha256 });
   return { action: existing ? "document_edited" : "document_edited_copy", path, source, format, bytes_written: bytes.length, sha256: saved.sha256,

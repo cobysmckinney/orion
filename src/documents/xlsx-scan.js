@@ -30,6 +30,7 @@ export function parseRange(ref) {
   const c2 = match[3] ? columnNumber(match[3]) : c1, r2 = match[4] ? Number(match[4]) : r1;
   return c1 <= c2 && r1 <= r2 && c2 <= MAX_COLUMNS && r2 <= MAX_ROW ? { c1, r1, c2, r2 } : null;
 }
+export const columnName = columnLetters;
 export const cellName = (column, row) => `${columnLetters(column)}${row}`;
 export const rangeName = ({ c1, r1, c2, r2 }) => `${cellName(c1, r1)}:${cellName(c2, r2)}`;
 export const overlaps = (a, b) => a.c1 <= b.c2 && b.c1 <= a.c2 && a.r1 <= b.r2 && b.r1 <= a.r2;

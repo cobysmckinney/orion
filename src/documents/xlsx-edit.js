@@ -11,7 +11,7 @@ import { encodeCellText } from "../spreadsheet-text.js";
 import { sharedStrings } from "../xlsx-extraction.js";
 import { applyEdits, asOpeningTag, withAttribute } from "./xml-edit.js";
 import { relatedParts, removePart } from "./package-edit.js";
-import { cellName, dateStyles, hasContent, holds, MAX_ROW, overlaps, parseRange, rangeName, readSheet, scanSheet, scanTable, scanWorkbook } from "./xlsx-scan.js";
+import { cellName, columnName, dateStyles, hasContent, holds, MAX_ROW, overlaps, parseRange, rangeName, readSheet, scanTable, scanWorkbook } from "./xlsx-scan.js";
 import { MAX_COLUMNS } from "../cell-reference.js";
 
 const refuse = (message) => { throw new Error(message); };
@@ -35,6 +35,7 @@ function sheetNamed(workbook, name) {
   return at;
 }
 
+const FIXED_REFERENCE = /^\$[A-Z]+\$\d+(?::\$[A-Z]+\$\d+)?$/;
 const SHEET_REFERENCE = /^(?:'((?:[^']|'')+)'|([^'!:]+))!(.+)$/;
 
 // A defined name that stands for one cell (or for one merged cell).
@@ -50,6 +51,9 @@ function definedCell(workbook, name, sheet) {
   }
   const match = SHEET_REFERENCE.exec(found.text.trim());
   const range = match && parseRange(match[3]);
+  if (range && !FIXED_REFERENCE.test(match[3])) {
+    refuse(`The name ${quoted(found.name)} is relative (${found.text.trim().slice(0, 100)}, without $ signs): it stands for another cell depending on where it is used. Pass the cell's address instead.`);
+  }
   if (!range) refuse(`The name ${quoted(found.name)} does not stand for one cell of this workbook.`);
   return { sheetIndex: sheetNamed(workbook, match[1]?.replaceAll("''", "'") ?? match[2]), range, name: found.name };
 }
@@ -107,10 +111,13 @@ const shown = (content) => {
 // Collects what to write by row and column, then writes it into the text.
 class SheetChanges {
   constructor(book, sheet) {
-    Object.assign(this, { book, sheet, rows: new Map(), byRow: new Map(sheet.rows.map((row) => [row.row, row])) });
+    Object.assign(this, { book, sheet, rows: new Map(), byRow: new Map(sheet.rows.map((row) => [row.row, row])), byColumn: new Map() });
   }
 
-  cellAt(column, row) { return this.byRow.get(row)?.cells.find((cell) => cell.column === column); }
+  cellAt(column, row) {
+    if (!this.byColumn.has(row)) this.byColumn.set(row, new Map((this.byRow.get(row)?.cells ?? []).map((cell) => [cell.column, cell])));
+    return this.byColumn.get(row).get(column);
+  }
 
   // The style of a cell that is not there yet: its row's, else its column's.
   styleAround(column, row) {
@@ -121,6 +128,7 @@ class SheetChanges {
     if (!this.rows.has(row)) this.rows.set(row, new Map());
     const cells = this.rows.get(row);
     if (cells.has(column)) refuse(`${this.name(column, row)} is changed twice in this call.`);
+    this.book.countCell();
     cells.set(column, { content, style });
   }
 
@@ -144,8 +152,10 @@ class SheetChanges {
       if (row) edits.push(...this.rowEdits(row, ordered));
       else newRows.push({ number, text: `<${prefix}row r="${number}">${ordered.map(([column, cell]) => this.newCell(column, number, cell)).join("")}</${prefix}row>` });
     }
+    let next = 0;
     const dataEdits = newRows.map(({ number, text }) => {
-      const at = sheet.rows.find((row) => row.row > number)?.start ?? data.closeStart;
+      while (sheet.rows[next]?.row < number) next++;
+      const at = sheet.rows[next]?.start ?? data.closeStart;
       return { start: at, end: at, text };
     });
     const xml = this.book.opened.read(sheet.part);
@@ -165,7 +175,7 @@ class SheetChanges {
   rowEdits(row, cells) {
     const xml = this.book.opened.read(this.sheet.part), edits = [], added = [];
     for (const [column, cell] of cells) {
-      const existing = row.cells.find((item) => item.column === column);
+      const existing = this.cellAt(column, row.row);
       if (existing) edits.push(...this.cellEdits(xml, existing, cell));
       else {
         const at = row.cells.find((item) => item.column > column)?.start ?? row.closeStart;
@@ -173,10 +183,8 @@ class SheetChanges {
       }
     }
     if (!added.length) return edits;
-    // "spans" is a hint of the columns a row uses; a wrong one is worse than none.
     let tag = xml.slice(row.start, row.openEnd);
-    const spans = /^(\d+):(\d+)$/.exec(row.spans ?? "");
-    if (row.spans !== undefined && !(spans && added.every(({ column }) => column >= Number(spans[1]) && column <= Number(spans[2])))) tag = withAttribute(tag, "spans", null);
+    if (!spansHold(row, added.map(({ column }) => column))) tag = withAttribute(tag, "spans", null);
     if (row.selfClosing) {
       return [{ start: row.start, end: row.end, text: `${asOpeningTag(tag)}${added.map((edit) => edit.text).join("")}</${this.sheet.prefix}row>` }];
     }
@@ -195,17 +203,84 @@ class SheetChanges {
     return [{ start: cell.start, end: cell.openEnd, text: tag + inner }, ...cell.pieces.map((piece) => ({ ...piece, text: "" }))];
   }
 
-  dimensionEdit(xml) {
+  // The sheet's used range after the change, or null when it stays.
+  dimensionAfter() {
     const { dimension } = this.sheet;
-    if (!dimension?.range) return [];
+    if (!dimension?.range) return null;
     const range = { ...dimension.range };
     for (const [row, cells] of this.rows) for (const column of cells.keys()) {
       range.c1 = Math.min(range.c1, column); range.c2 = Math.max(range.c2, column);
       range.r1 = Math.min(range.r1, row); range.r2 = Math.max(range.r2, row);
     }
-    if (rangeName(range) === rangeName(dimension.range)) return [];
-    return [{ start: dimension.start, end: dimension.end, text: withAttribute(xml.slice(dimension.start, dimension.end), "ref", rangeName(range)) }];
+    return rangeName(range) === rangeName(dimension.range) ? null : rangeName(range);
   }
+  dimensionEdit(xml) {
+    const ref = this.dimensionAfter();
+    if (!ref) return [];
+    const { start, end } = this.sheet.dimension;
+    return [{ start, end, text: withAttribute(xml.slice(start, end), "ref", ref) }];
+  }
+
+  // What the sheet is to be after the change, for structureOf.
+  rules() {
+    const { sheet, byRow, rows } = this, { prefix: p } = sheet;
+    const rowAt = new Map(sheet.rows.map((row) => [row.start, row]));
+    const cellAt = new Map([...rows.keys()].flatMap((number) => byRow.get(number)?.cells ?? []).map((cell) => [cell.start, cell]));
+    const byNumber = (map) => [...map].sort(([a], [b]) => a - b);
+    const newRows = byNumber(rows).filter(([number]) => !byRow.has(number));
+    let newCells = [];
+    const writeCells = (outline, row, before) => {
+      while (newCells.length && newCells[0][0] < before) {
+        const [column, { content, style }] = newCells.shift(), type = TYPES[content?.kind];
+        outline.element(`${p}c`, [["r", cellName(column, row)], ...(style ? [["s", style]] : []), ...(type ? [["t", type]] : [])], () => outlineContent(outline, p, content));
+      }
+    };
+    const writeRows = (outline, before) => {
+      while (newRows.length && newRows[0][0] < before) {
+        const [row, cells] = newRows.shift();
+        newCells = byNumber(cells);
+        outline.element(`${p}row`, [["r", String(row)]], () => writeCells(outline, row, Infinity));
+      }
+    };
+    return { open: (element, outline) => {
+      const { start, attributes, parent } = element, row = rowAt.get(start), cell = cellAt.get(start);
+      if (start === sheet.dimension?.start) attributes.set("ref", this.dimensionAfter() ?? attributes.get("ref"));
+      if (start === sheet.data.start) return { beforeEnd: () => writeRows(outline, Infinity) };
+      if (row) {
+        writeRows(outline, row.row);
+        newCells = byNumber(rows.get(row.row) ?? new Map()).filter(([column]) => !this.cellAt(column, row.row));
+        if (!spansHold(row, newCells.map(([column]) => column))) attributes.delete("spans");
+        return { beforeEnd: () => writeCells(outline, row.row, Infinity) };
+      }
+      if (cell) {
+        writeCells(outline, cell.row, cell.column);
+        const change = rows.get(cell.row).get(cell.column);
+        if (!change) return {};
+        element.changed = true;
+        const type = TYPES[change.content?.kind];
+        attributes.delete("t");
+        if (type) attributes.set("t", type);
+        if (change.style !== undefined) attributes.set("s", change.style);
+        return { inside: () => outlineContent(outline, p, change.content) };
+      }
+      return { drop: Boolean(parent?.changed) && [`${p}f`, `${p}v`, `${p}is`].includes(element.name) };
+    } };
+  }
+}
+
+// "spans" is a hint of the columns a row uses; a wrong one is worse than none.
+function spansHold({ spans }, columns) {
+  if (spans === undefined || !columns.length) return true;
+  const [, first, last] = /^(\d+):(\d+)$/.exec(spans) ?? [];
+  return columns.every((column) => column >= Number(first) && column <= Number(last));
+}
+
+const TYPES = { text: "inlineStr", boolean: "b" };
+function outlineContent(outline, p, content) {
+  if (!content) return;
+  const { kind, value } = content;
+  if (kind === "text") outline.element(`${p}is`, [], () => outline.element(`${p}t`, [["xml:space", "preserve"]], () => outline.text(encodeCellText(value))));
+  else outline.element(kind === "formula" ? `${p}f` : `${p}v`, [], () => outline.text(kind === "boolean" ? String(Number(value)) : String(value)));
 }
 
 // --- The workbook --------------------------------------------------------------------
@@ -216,9 +291,15 @@ class Book {
     this.workbook = scanWorkbook(opened);
     this.sheets = new Map();
     this.parts = new Map();
+    this.expected = new Map(); // What each part is to be, for the check of the result.
+    this.cells = 0;
     this.formulasChanged = false;
     this.notes = new Set();
     if (this.workbook.reserved) refuse("The workbook has a password to modify it, so nothing was changed. Ask the user for a copy without it.");
+  }
+  // A table can claim 16,384 columns, so what is counted is what is written.
+  countCell() {
+    if (++this.cells > MAX_TOUCHED_CELLS) refuse(`The change would write more than ${MAX_TOUCHED_CELLS.toLocaleString("en-US")} cells, counting formulas and styles filled into new rows; split it.`);
   }
   showsDate(style) { return (this.dates ??= dateStyles(this.opened))(style); }
 
@@ -325,16 +406,23 @@ const rowText = (changes, row, range) => {
 
 // Puts the rows in from range's corner. like: an existing row whose cells'
 // styles the new cells take; formulas: a table column's own formula, or null.
+// Only cells with a value, a formula or a style of their own are written: a
+// row's or a column's style shows without one.
 function placeRows(changes, range, rows, { like, formulas = [] }) {
+  const styled = (changes.byRow.get(like)?.cells ?? []).filter((cell) => cell.column >= range.c1 && cell.column <= range.c2 && cell.style && cell.style !== "0").map((cell) => cell.column);
+  const filled = [...styled, ...formulas.flatMap((formula, at) => (formula && range.c1 + at <= range.c2 ? [range.c1 + at] : []))];
   return rows.map((values, index) => {
     const row = range.r1 + index, line = [];
-    for (let column = range.c1; column <= range.c2; column++) {
+    let shownTo = range.c1 - 1;
+    for (const column of [...new Set([...values.keys().map((at) => range.c1 + at), ...filled])].sort((a, b) => a - b)) {
       const existing = changes.cellAt(column, row), model = like && changes.cellAt(column, like);
       const style = [existing?.style, model?.style].find((item) => item && item !== "0") ?? changes.styleAround(column, row);
       const value = values[column - range.c1] ?? null, formula = formulas[column - range.c1];
       const content = value === null && formula ? { kind: "formula", value: formula } : changes.content(value, style, changes.name(column, row));
       if (content || style) changes.set(column, row, content, style);
-      line.push(shown(content));
+      if (!content && column - range.c1 >= values.length) continue;
+      line.push(`${column === shownTo + 1 ? "" : `${columnName(column)}: `}${shown(content)}`);
+      shownTo = column;
     }
     return line.join(" | ");
   });
@@ -434,6 +522,13 @@ function growTable(book, table, lastRow) {
     edits.push({ start, end, text: withAttribute(xml.slice(start, end), "ref", grown(table.filter.range)) });
   }
   book.parts.set(table.part, applyEdits(xml, edits));
+  book.expected.set(table.part, { open({ start, attributes }) {
+    if (start === table.span.start) {
+      for (const name of ["insertRow", "insertRowShift"]) attributes.delete(name);
+      attributes.set("ref", grown(table.range));
+    }
+    if (table.filter?.range && start === table.filter.span.start) attributes.set("ref", grown(table.filter.range));
+  } });
 }
 
 function addRows(book, entries, replaceFormulas) {
@@ -449,6 +544,7 @@ function addRows(book, entries, replaceFormulas) {
 
 const MAX_SET_CELLS = 500;
 const MAX_ADDED_ROWS = 1_000;
+const MAX_TOUCHED_CELLS = 20_000;
 
 function checkRequest({ cells, add_rows: added }) {
   for (const [name, value] of [["cells", cells], ["add_rows", added]]) {
@@ -468,12 +564,14 @@ function recalculateOnOpen(book) {
   const edit = calculation ? { ...calculation, text: withAttribute(xml.slice(calculation.start, calculation.end), "fullCalcOnLoad", "1") }
     : { start: insertAt, end: insertAt, text: `<${prefix}calcPr fullCalcOnLoad="1"/>` };
   book.parts.set(opened.main, applyEdits(xml, [edit]));
+  book.expected.set(opened.main, calculation ? { open({ start, attributes }) { if (start === calculation.start) attributes.set("fullCalcOnLoad", "1"); } }
+    : { closed(end, outline) { if (end === insertAt) outline.element(`${prefix}calcPr`, [["fullCalcOnLoad", "1"]]); } });
   // The calculation chain lists the cells with formulas; Excel repairs a file
   // whose chain names a cell without one, and builds a missing chain itself.
-  if (book.formulasChanged) for (const part of relatedParts(opened, opened.main, "calcChain")) removePart(opened, opened.main, part, book.parts);
+  if (book.formulasChanged) for (const part of relatedParts(opened, opened.main, "calcChain")) removePart(opened, opened.main, part, book.parts, book.expected);
 }
 
-// { parts, changes, rows, notes } for the workbook in `opened`
+// { parts, expected, changes, rows, notes } for the workbook in `opened`
 // (openPackage, src/documents/package-edit.js).
 export function editWorkbook(opened, request) {
   checkRequest(request);
@@ -481,39 +579,18 @@ export function editWorkbook(opened, request) {
   const replaceFormulas = request.replace_formulas === true;
   const changes = setCells(book, request.cells ?? [], replaceFormulas);
   const rows = addRows(book, request.add_rows ?? [], replaceFormulas);
-  for (const item of book.sheets.values()) if (item.rows.size) book.parts.set(item.sheet.part, item.xml());
+  for (const item of book.sheets.values()) if (item.rows.size) {
+    book.parts.set(item.sheet.part, item.xml());
+    book.expected.set(item.sheet.part, item.rules());
+  }
   recalculateOnOpen(book);
   const notes = [...book.notes, "Results of formulas in the file are out of date until Excel opens it and works them out again."];
   if (book.workbook.manual) notes.push("The workbook is set to calculate by hand: press F9 in Excel.");
   if ([...opened.names].some((name) => name.startsWith("xl/pivotTables/"))) notes.push("Pivot tables show their old data until they are refreshed in Excel.");
   if (rows.length) notes.push("Charts, formulas, validation and formatting that name a fixed range of cells keep that range, so they may not include the new rows.");
   if (startsLikeFormula(request)) notes.push("Text starting with = was saved as text, not as a formula.");
-  return { parts: book.parts, changes, rows, notes, verify: (after) => verifyWorkbook(book, after) };
+  return { parts: book.parts, expected: book.expected, changes, rows, notes };
 }
 
 const startsLikeFormula = ({ cells = [], add_rows: added = [] }) => [...cells.map((cell) => cell.value), ...added.flatMap((entry) => entry.rows.flat())]
   .some((value) => typeof value === "string" && value.startsWith("="));
-
-// --- The check of the result -------------------------------------------------------------------
-
-const stored = ({ style, type, formula, value, inline, linked }) => JSON.stringify([style ?? "0", type, formula, value, inline, linked]);
-function expectedCell(content, style) {
-  const empty = { style, type: "n", formula: null, value: null, inline: null, linked: false };
-  if (!content) return stored(empty);
-  if (content.kind === "formula") return stored({ ...empty, formula: { text: content.value, kind: "normal" } });
-  if (content.kind === "text") return stored({ ...empty, type: "inlineStr", inline: content.value });
-  if (content.kind === "boolean") return stored({ ...empty, type: "b", value: content.value ? "1" : "0" });
-  return stored({ ...empty, value: String(content.value) });
-}
-
-// Reads each changed sheet again: the changed cells hold what was asked, and
-// every other cell what it held.
-function verifyWorkbook(book, after) {
-  for (const changes of book.sheets.values()) {
-    const expected = new Map(changes.sheet.rows.flatMap((row) => row.cells.map((cell) => [cellName(cell.column, cell.row), stored(cell)])));
-    for (const [row, cells] of changes.rows) for (const [column, { content, style }] of cells) expected.set(cellName(column, row), expectedCell(content, style));
-    const found = scanSheet(after, changes.sheet.part).rows.flatMap((row) => row.cells);
-    if (found.length !== expected.size || found.some((cell) => expected.get(cellName(cell.column, cell.row)) !== stored(cell))) return false;
-  }
-  return true;
-}

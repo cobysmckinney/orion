@@ -140,7 +140,9 @@ Everything that is not changed is copied byte for byte: styles, charts, pivot ta
 
 Gizmo does not calculate. It sets the workbook to recalculate when Excel opens it. Until then the stored formula results are out of date, and the result says so. A pivot table shows its old data until it is refreshed. Charts, formulas, validation and conditional formatting that name a fixed range keep it, so they may not include added rows. The result says that too.
 
-Encrypted and digitally signed files are refused, as are protected sheets and documents, files with a password to modify, locked or data-linked content controls, and Word paragraphs with tracked changes. Older `.doc` and `.xls` files and Strict Open XML files must be saved in the current format first. Limits: 500 cells and 1,000 new rows, or 200 replacements in one request.
+Encrypted and digitally signed files are refused, as are protected sheets and documents, files with a password to modify, anything inside a locked or data-linked content control (except the controls in a locked group), and Word paragraphs with tracked changes. Older `.doc` and `.xls` files and Strict Open XML files must be saved in the current format first. So is a file whose part to change is not written as UTF-8. Limits: 500 cells and 1,000 new rows, or 200 replacements in one request, and 20,000 cells written in all.
+
+Before it saves, Gizmo reads the changed file again. Parts that were not to change must have the same bytes. In the others every element, attribute and text must be as before, except what the request named. On macOS and Linux the copy gives other users no permission that the original does not.
 
 ## Artifacts
 

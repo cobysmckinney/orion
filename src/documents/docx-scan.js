@@ -10,8 +10,9 @@ const WORD = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const MATH = "http://schemas.openxmlformats.org/officeDocument/2006/math";
 const MC = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 // Stands in a paragraph's text for what is not text (a picture, a field
-// mark, a footnote number): no search matches across it.
-const OBJECT = "\uFFFC";
+// mark, a footnote number). XML cannot hold this character, so neither a
+// document's text nor a text to find ever matches it.
+export const OBJECT = "\uFFFF";
 
 export const wordAttribute = (tag, name) => Object.values(tag.attributes).find((item) => item.uri === WORD && item.local === name);
 const valueOf = (tag, name = "val") => wordAttribute(tag, name)?.value;
@@ -45,7 +46,7 @@ export function scanWordPart(opened, part) {
     return paragraph;
   }
   function addAtom(context, atom) {
-    const made = { controls: context.controls, run: context.run, field: inField(context), ...atom };
+    const made = { controls: context.controls, around: context.around, run: context.run, field: inField(context), ...atom };
     context.paragraph.atoms.push(made);
     return made;
   }
@@ -61,7 +62,12 @@ export function scanWordPart(opened, part) {
 
   // Inside a run every child is text, silent, or an object.
   function inRun(tag, name, span, context) {
-    if (name === "t") return { atom: addAtom(context, { text: "", start: span.start, end: span.end }) };
+    if (name === "t") {
+      // Spaces at the ends of a text only show when xml:space says so.
+      const own = tag.attributes["xml:space"]?.value;
+      return { atom: addAtom(context, { text: "", start: span.start, end: span.end, marked: own === "preserve", preserve: (own ?? context.space) === "preserve" }) };
+    }
+    if (name === "commentReference") context.paragraph.marks = true;
     if (Object.hasOwn(CHARACTERS, name) && !(name === "br" && !["textWrapping", undefined].includes(valueOf(tag, "type")))) {
       addAtom(context, { text: CHARACTERS[name], character: true, start: span.start, end: span.end });
     } else if (name === "fldChar") {
@@ -81,7 +87,7 @@ export function scanWordPart(opened, part) {
     else if (name === "lock") control.locked = ["contentLocked", "sdtContentLocked"].includes(valueOf(tag));
     else if (name === "dataBinding") control.bound = true;
     else if (name === "showingPlcHdr") control.prompt = isOnValue(valueOf(tag)) ? span : null;
-    else if (CONTROL_TYPES.has(name)) { control.type = name; control.typeTag = { tag, span }; }
+    else if (CONTROL_TYPES.has(name)) Object.assign(control, { type: name, typeTag: { tag, span }, oneLine: name === "text" && !(wordAttribute(tag, "multiLine") && isOnValue(valueOf(tag, "multiLine"))) });
   }
 
   walkXml(xml, {
@@ -90,11 +96,11 @@ export function scanWordPart(opened, part) {
       if (!stack.length) {
         if (!["document", "hdr", "ftr", "footnotes", "endnotes"].includes(name)) bad();
         found.prefix = prefixOf(tag);
-        return { name, context: { controls: [] } };
+        return { name, context: { controls: [], around: [], space: tag.attributes["xml:space"]?.value } };
       }
-      const outer = parent.context, context = { ...outer };
+      const outer = parent.context, context = { ...outer, space: tag.attributes["xml:space"]?.value ?? outer.space };
       const frame = { name, tag, context };
-      if (name === "txbxContent") Object.assign(context, { box: true, paragraph: null, run: null, cell: null, row: null, table: null, controls: [], });
+      if (name === "txbxContent") Object.assign(context, { box: true, paragraph: null, run: null, cell: null, row: null, table: null, controls: [] });
       else if (tag.uri === MC && tag.local === "AlternateContent") {
         context.alternate = true;
         if (parent.name === "r") addAtom(outer, { text: OBJECT, object: true, start: span.start, end: span.end });
@@ -115,6 +121,7 @@ export function scanWordPart(opened, part) {
       else if (parent.control && parent.name === "sdt" && name === "sdtContent") {
         frame.control = parent.control;
         context.controls = [...outer.controls, parent.control];
+        context.around = [...outer.around, parent.control];
       } else if (parent.name === "dropDownList" && name === "listItem") {
         parent.context.listOf?.push(valueOf(tag, "displayText") ?? valueOf(tag, "value") ?? "");
       } else if (name === "tbl") context.table = openTable(outer);
@@ -142,14 +149,15 @@ export function scanWordPart(opened, part) {
       if (name === "pPr" && parent?.name === "p") context.paragraph.properties = whole;
       // The paragraph mark's formatting is what Word gives text typed into
       // an empty paragraph.
-      if (name === "rPr" && parent?.name === "pPr" && context.paragraph) context.paragraph.markRun = xml.slice(whole.start, whole.end);
-      if (name === "rPr" && parent?.control) parent.control.runProperties = xml.slice(whole.openEnd, whole.closeStart);
+      if (name === "rPr" && parent?.name === "pPr" && context.paragraph) Object.assign(context.paragraph, { markRun: xml.slice(whole.start, whole.end), markRunStart: whole.start });
+      if (name === "rPr" && parent?.control) Object.assign(parent.control, { runProperties: xml.slice(whole.openEnd, whole.closeStart), runPropertiesStart: whole.start });
     },
   }, opened.check, opened.label);
   return found;
 
   function openControl(outer, context, frame, parent) {
-    const control = { title: undefined, tag: undefined, type: null, paragraphs: [], cells: [], runProperties: "", prompt: null, copy: outer.copy, row: outer.row,
+    // around: every control this one is in, also through a text box.
+    const control = { title: undefined, tag: undefined, type: null, around: outer.around, paragraphs: [], cells: [], runProperties: "", prompt: null, copy: outer.copy, row: outer.row,
       paragraph: outer.paragraph ?? null, level: outer.paragraph ? "run" : parent.name === "tr" ? "cell" : parent.name === "tbl" ? "row" : "block" };
     for (const around of outer.controls) around.nested = true;
     if (outer.cell && !outer.box) outer.cell.controls.push(control);
@@ -162,7 +170,7 @@ export function scanWordPart(opened, part) {
     return row;
   }
   function openCell(outer) {
-    const cell = { paragraphs: [], controls: [], nested: false, covered: false, row: outer.row };
+    const cell = { paragraphs: [], controls: [], around: outer.around, nested: false, covered: false, row: outer.row };
     outer.row.cells.push(cell);
     for (const control of outer.controls) if (control.level === "cell") control.cells.push(cell);
     return cell;
@@ -179,3 +187,12 @@ export function scanWordPart(opened, part) {
 
 export const isTracked = (paragraph) => Boolean(paragraph.tracked || paragraph.row?.tracked);
 export const textOf = (atoms) => atoms.map((atom) => atom.text).join("");
+
+// How many characters at a text's two ends do not show.
+export function hiddenEnds({ text, preserve, character, object }) {
+  if (preserve || character || object) return [0, 0];
+  const start = /^[ \t\r\n]*/.exec(text)[0].length;
+  return [start, start === text.length ? 0 : /[ \t\r\n]*$/.exec(text)[0].length];
+}
+// The text as Word shows it.
+export const shownText = (atoms) => atoms.map((atom) => { const [start, end] = hiddenEnds(atom); return atom.text.slice(start, atom.text.length - end); }).join("");

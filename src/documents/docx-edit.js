@@ -6,7 +6,7 @@
 import { unsupportedCharacter, xmlText } from "./xml.js";
 import { applyEdits, asOpeningTag, walkXml, withAttribute } from "./xml-edit.js";
 import { relatedParts } from "./package-edit.js";
-import { isOnValue, isTracked, scanWordPart, textOf, wordAttribute } from "./docx-scan.js";
+import { hiddenEnds, isOnValue, isTracked, OBJECT, scanWordPart, shownText, textOf, wordAttribute } from "./docx-scan.js";
 import { MAX_ITEM_CHARS } from "../ooxml-package.js";
 
 const MAX_CHANGES = 200;
@@ -45,6 +45,8 @@ function readChange(entry, index) {
   }
   const name = entry.find ?? entry.control;
   if (typeof name !== "string" || !name.trim() || name.length > MAX_FIND_CHARS) refuse(`${what} needs ${entry.find === undefined ? "control: the control's title or tag" : "find: the exact text"} (at most ${MAX_FIND_CHARS} characters).`);
+  const badName = unsupportedCharacter(name);
+  if (badName) refuse(`${what} looks for ${badName}, a character no Word document holds.`);
   return entry.find === undefined ? { text, control: name } : { text, find: name.replace(/\r\n?/g, "\n") };
 }
 
@@ -68,21 +70,58 @@ function checkSettings(opened) {
 
 // --- One part's changes ----------------------------------------------------------------
 
-// New text as run content, between text kept from around it. A line break or
-// a tab in new text is an element of its own; one in kept text was only the
-// file's own layout, and stays.
-function runContent(prefix, text, before = "", after = "") {
-  const lines = text.split(/([\n\t])/).map((piece) => (piece === "\n" || piece === "\t" ? { mark: piece } : { text: xmlText(piece) }));
-  const kept = (piece) => xmlText(piece).replace(/\r/g, "&#13;");
-  lines[0].text = kept(before) + lines[0].text;
-  lines.at(-1).text += kept(after);
-  return lines.map(({ mark, text: piece }) => (mark ? `<${prefix}${mark === "\n" ? "br" : "tab"}/>`
-    : piece && `<${prefix}t xml:space="preserve">${piece}</${prefix}t>`)).join("");
+// Run content as pieces: a mark (a line break or a tab, elements of their
+// own in new text) or a text, and whether that needs xml:space="preserve".
+// segments: new text ({ text }) and what is kept of `atom` around it ({ text,
+// from, to }, its place in the atom's text). A line break in
+// kept text was only the file's own layout, and stays. Spaces at the ends of
+// the old text that never showed must not show now.
+function piecesOf(segments, atom = null) {
+  const pieces = [{ text: "" }];
+  for (const { text, to } of segments) {
+    if (to !== undefined) pieces.at(-1).text += text;
+    else for (const part of text.split(/([\n\t])/)) {
+      if (part === "\n" || part === "\t") pieces.push({ mark: part === "\n" ? "br" : "tab" }, { text: "" });
+      else pieces.at(-1).text += part;
+    }
+  }
+  const [start, end] = atom ? hiddenEnds(atom) : [0, 0], first = segments[0], last = segments.at(-1);
+  const hiddenStart = first?.to === undefined ? 0 : Math.min(Math.max(start - first.from, 0), first.text.length);
+  const hiddenEnd = last?.to === undefined ? 0 : Math.min(Math.max(last.to - (atom.text.length - end), 0), last.text.length);
+  return pieces.flatMap((piece, index) => {
+    if (piece.mark) return [piece];
+    const shows = piece.text.slice(index ? 0 : hiddenStart, piece.text.length - (index === pieces.length - 1 ? hiddenEnd : 0));
+    if (!shows) return [];
+    const edge = /^[ \t\r\n]|[ \t\r\n]$/.test(shows);
+    return [{ text: edge ? shows : piece.text, preserve: edge || Boolean(atom?.marked) }];
+  });
+}
+
+const runContent = (prefix, pieces) => pieces.map(({ mark, text, preserve }) => (mark ? `<${prefix}${mark}/>`
+  : `<${prefix}t${preserve ? ' xml:space="preserve"' : ""}>${xmlText(text).replace(/\r/g, "&#13;")}</${prefix}t>`)).join("");
+
+// The same pieces for the check of the result (src/documents/structure.js).
+function outlinePieces(outline, prefix, pieces) {
+  for (const { mark, text, preserve } of pieces) {
+    if (mark) outline.element(`${prefix}${mark}`);
+    else outline.element(`${prefix}t`, preserve ? [["xml:space", "preserve"]] : [], () => outline.text(text));
+  }
 }
 
 class PartChanges {
   constructor(opened, part) {
-    Object.assign(this, { opened, scan: scanWordPart(opened, part), xml: opened.read(part), replaced: new Map(), edits: [], removed: new Set() });
+    Object.assign(this, { opened, scan: scanWordPart(opened, part), xml: opened.read(part), replaced: new Map(), edits: [], removed: new Set(),
+      // What the edits are meant to do, by the place of the element: runs put
+      // into one (inside) or after one (after), elements that go (dropped, with
+      // the run properties that take their place) and attributes that go.
+      meant: { inside: new Map(), after: new Map(), dropped: new Map(), attributes: new Map(), noted: new Map() } });
+  }
+
+  // The run properties written at `start`, as the check reads them there.
+  noted(start) {
+    const { noted } = this.meant;
+    if (!noted.has(start)) noted.set(start, []);
+    return noted.get(start);
   }
 
   // Replaces characters from..to of a paragraph, starting in atom `first`.
@@ -91,10 +130,16 @@ class PartChanges {
     this.replaced.get(paragraph).push({ from, to, first, text });
   }
 
-  // Puts text where a paragraph or a control has none yet.
-  insert(at, text, properties) {
-    const p = this.scan.prefix;
-    if (text) this.edits.push({ ...at, text: `${at.before ?? ""}<${p}r>${properties}${runContent(p, text)}</${p}r>${at.after ?? ""}`, inserted: text });
+  // Puts text where a paragraph or a control has none yet: just inside the
+  // element at `inside`, or after the one that ends at `after`. properties:
+  // the new run's, as text and as the check notes them.
+  insert(at, text, { xml = "", noted = null } = {}) {
+    if (!text) return;
+    const p = this.scan.prefix, pieces = piecesOf([{ text }]);
+    this.edits.push({ start: at.start, end: at.end, paragraph: at.paragraph, inserted: text,
+      text: `${at.before ?? ""}<${p}r>${xml}${runContent(p, pieces)}</${p}r>${at.after ?? ""}` });
+    const write = (outline) => outline.element(`${p}r`, [], () => { if (noted) noted(outline); outlinePieces(outline, p, pieces); });
+    this.meant[at.follows === undefined ? "inside" : "after"].set(at.follows ?? at.into, write);
   }
 
   // Swaps all the text of these atoms, which must hold nothing else.
@@ -122,10 +167,12 @@ class PartChanges {
     else if (isTracked(first)) refuse(`${where} ${TRACKED}`);
     else if (first.selfClosing) {
       const p = this.scan.prefix;
-      this.insert({ start: first.start, end: first.end, before: asOpeningTag(this.xml.slice(first.start, first.end)), after: `</${p}p>`, paragraph: first }, text, "");
+      this.insert({ start: first.start, end: first.end, into: first.start, before: asOpeningTag(this.xml.slice(first.start, first.end)), after: `</${p}p>`, paragraph: first }, text);
     } else {
       const at = first.properties?.end ?? first.openEnd;
-      this.insert({ start: at, end: at, paragraph: first }, text, first.markRun);
+      const noted = first.markRun ? this.noted(first.markRunStart) : null;
+      this.insert({ start: at, end: at, into: first.start, follows: first.properties?.end, paragraph: first }, text,
+        { xml: first.markRun, noted: noted && ((outline) => outline.repeat(noted)) });
     }
   }
 
@@ -135,14 +182,21 @@ class PartChanges {
     if (!control.prompt || control.settled) return;
     control.settled = true;
     this.edits.push({ start: control.prompt.start, end: control.prompt.end, text: "" });
+    this.meant.dropped.set(control.prompt.start, null);
+    const noted = control.runProperties ? this.noted(control.runPropertiesStart) : [];
     for (const style of new Set(runs.map((run) => run?.style).filter(Boolean))) {
       this.edits.push({ start: style.start, end: style.end, text: style.alone ? control.runProperties : "" });
+      this.meant.dropped.set(style.start, style.alone ? noted : null);
     }
   }
 
-  // Each paragraph's new text, for the check of the result.
+  // Each paragraph's new text as Word shows it, for the check of the result.
   textAfter(paragraph) {
-    const { atoms } = paragraph, text = textOf(atoms);
+    const { atoms } = paragraph, HIDDEN = "\uFFFE"; // Another character no text holds.
+    const text = atoms.map((atom) => {
+      const [start, end] = hiddenEnds(atom);
+      return HIDDEN.repeat(start) + atom.text.slice(start, atom.text.length - end) + HIDDEN.repeat(end);
+    }).join("");
     const inserted = this.edits.filter((edit) => edit.paragraph === paragraph && edit.inserted).map((edit) => {
       const from = textOf(atoms.filter((atom) => atom.start < edit.start)).length;
       return { from, to: from, text: edit.inserted, start: edit.start };
@@ -153,7 +207,7 @@ class PartChanges {
       result += text.slice(at, change.from) + change.text;
       at = change.to;
     }
-    return result + text.slice(at);
+    return (result + text.slice(at)).replaceAll(HIDDEN, "");
   }
 
   sorted(paragraph) {
@@ -164,36 +218,61 @@ class PartChanges {
     return changes;
   }
 
-  atomEdits(paragraph) {
-    const edits = [], p = this.scan.prefix;
-    const changes = this.sorted(paragraph);
+  // The atoms a paragraph's changes touch, with their new pieces.
+  touchedAtoms(paragraph) {
+    const touched = [], changes = this.sorted(paragraph);
     let from = 0;
     for (const [index, atom] of paragraph.atoms.entries()) {
-      const to = from + atom.text.length;
+      const to = from + atom.text.length, segments = [];
       const touching = changes.filter((change) => change.first === index || (change.first < index && change.to > from));
-      let at = from, xml = "";
+      const keep = (start, end) => ({ text: atom.text.slice(start, end), from: start, to: end });
+      let at = from;
       for (const change of touching) {
-        const starts = change.first === index, end = Math.min(change.to, to);
-        const next = touching[touching.indexOf(change) + 1];
-        const before = starts ? atom.text.slice(at - from, change.from - from) : "";
-        xml += runContent(p, starts ? change.text : "", before, next ? "" : atom.text.slice(end - from));
-        at = end;
+        if (change.first === index) segments.push(keep(at - from, change.from - from), { text: change.text });
+        at = Math.min(change.to, to);
       }
-      if (touching.length) edits.push({ start: atom.start, end: atom.end, text: xml });
+      segments.push(keep(at - from, atom.text.length));
+      if (touching.length) touched.push({ atom, pieces: piecesOf(segments.filter((segment) => segment.text), atom) });
       from = to;
     }
-    return edits;
+    return touched;
   }
 
   result() {
-    return applyEdits(this.xml, [...this.edits, ...[...this.replaced.keys()].flatMap((paragraph) => this.atomEdits(paragraph))]);
+    const p = this.scan.prefix;
+    this.touched = [...this.replaced.keys()].flatMap((paragraph) => this.touchedAtoms(paragraph));
+    return applyEdits(this.xml, [...this.edits, ...this.touched.map(({ atom, pieces }) => ({ start: atom.start, end: atom.end, text: runContent(p, pieces) }))]);
   }
 
-  // Reads the part again: the same paragraphs, with the new text where it
+  // What the part is to be after the edit, for structureOf.
+  rules() {
+    const p = this.scan.prefix, { inside, after, dropped, attributes, noted } = this.meant;
+    const atoms = new Map(this.touched.map(({ atom, pieces }) => [atom.start, pieces]));
+    const removed = new Set([...this.removed].map((paragraph) => paragraph.start));
+    return {
+      open(element, outline) {
+        const { start } = element, insert = inside.get(start);
+        if (removed.has(start)) return { drop: true };
+        if (atoms.has(start)) { outlinePieces(outline, p, atoms.get(start)); return { drop: true }; }
+        if (dropped.has(start)) {
+          // Without the element the properties were noted in.
+          outline.repeat((dropped.get(start) ?? []).slice(1, -1));
+          return { drop: true };
+        }
+        if (attributes.has(start)) element.attributes.delete(attributes.get(start));
+        return { inside: insert && (() => insert(outline)), record: noted.get(start) };
+      },
+      closed: (end, outline) => after.get(end)?.(outline),
+      verify: (result) => this.verify(result),
+    };
+  }
+
+  // Reads the changed part's text again, apart from how the new text was cut
+  // into pieces: the same paragraphs, with the new text where it
   // was asked for and the old text everywhere else.
   verify(after) {
     const expected = this.scan.paragraphs.filter((paragraph) => !this.removed.has(paragraph)).map((paragraph) => this.textAfter(paragraph));
-    const found = scanWordPart(after, this.scan.part).paragraphs.map((paragraph) => textOf(paragraph.atoms));
+    const found = scanWordPart(after, this.scan.part).paragraphs.map((paragraph) => shownText(paragraph.atoms));
     return found.length === expected.length && found.every((text, index) => text === expected[index]);
   }
 }
@@ -202,11 +281,22 @@ class PartChanges {
 
 const PLACEHOLDER = /\{\{[^{}\n]{1,60}\}\}|\$\{[^{}\n]{1,60}\}|<<[^<>\n]{1,60}>>|«[^»\n]{1,60}»|\[[^[\]\n]{2,60}\]/g;
 
-function controlRefusal(control, where) {
-  if (control.locked) return `${where} is locked against changes. Ask the user to unlock it in Word first.`;
-  if (control.bound) return `${where} is filled from data stored with the document, so Word would put the old text back. Ask the user to change it in Word.`;
+// Why the text in these controls may not change, or "". around: every
+// control around it, the outermost first; own: the one that is filled itself,
+// when it is named. A lock or a data link holds for everything inside, except
+// that Word lets people fill the controls inside a locked group.
+function controlRefusal(around, where, own = null) {
+  const all = own ? [...around, own] : around;
+  for (const [index, control] of all.entries()) {
+    const subject = control === own ? where : `The content control ${quoted(control.title || control.tag || "unnamed")} around ${where}`;
+    if (control.locked && !(control.type === "group" && index < all.length - 1)) return `${subject} is locked against changes. Ask the user to unlock it in Word first.`;
+    if (control.bound) return `${subject} is filled from data stored with the document, so Word would put the old text back. Ask the user to change it in Word.`;
+  }
   return "";
 }
+
+const lineRefusal = (control, text, where) => (control.oneLine && text.includes("\n")
+  ? `${where} is a plain-text control that takes one line. Pass text without a line break.` : "");
 
 function findText(parts, { find, text }) {
   let places = 0, inFields = 0;
@@ -219,8 +309,10 @@ function findText(parts, { find, text }) {
       if (touched.some((atom) => atom.field)) { inFields++; continue; }
       if (isTracked(paragraph)) refuse(`A paragraph with ${quoted(find)} ${TRACKED}`);
       const controls = [...new Set(touched.flatMap((atom) => atom.controls))];
-      const refusal = controls.map((control) => controlRefusal(control, `The content control around ${quoted(find)}`)).find(Boolean);
+      const refusal = touched.map((atom) => controlRefusal(atom.around, quoted(find))).find(Boolean) ||
+        controls.map((control) => lineRefusal(control, text, `The control around ${quoted(find)}`)).find(Boolean);
       if (refusal) refuse(refusal);
+      if (controls.some((control) => control.type === "dropDownList")) refuse(`${quoted(find)} is in a list of choices. Name the control instead, with one of its choices.`);
       part.replace(paragraph, { from, to, first: atoms.indexOf(touched[0]), text });
       for (const control of controls) part.settlePrompt(control, touched.map((atom) => atom.run));
       if (!paragraph.copy) places++;
@@ -228,7 +320,7 @@ function findText(parts, { find, text }) {
   }
   if (!places) {
     if (inFields) refuse(`${quoted(find)} appears only in a field (such as a table of contents or a mail-merge field), which Word fills in itself.`);
-    const placeholders = parts.flatMap((part) => part.scan.paragraphs.flatMap((paragraph) => textOf(paragraph.atoms).match(PLACEHOLDER) ?? []));
+    const placeholders = parts.flatMap((part) => part.scan.paragraphs.flatMap((paragraph) => textOf(paragraph.atoms).match(PLACEHOLDER) ?? [])).filter((item) => !item.includes(OBJECT));
     refuse(`${quoted(find)} is not in the document's text. Its placeholders: ${listed(placeholders)}.`);
   }
   return { where: places === 1 ? "Text" : `Text, ${places} places`, old: quoted(find), new: shown(text), inFields };
@@ -239,7 +331,7 @@ function findText(parts, { find, text }) {
 const TEXT_CONTROLS = new Set([null, "text", "richText", "comboBox", "dropDownList", "date"]);
 
 function fillControl(part, control, text, where) {
-  const refusal = controlRefusal(control, where);
+  const refusal = controlRefusal(control.around, where, control) || lineRefusal(control, text, where);
   if (refusal) refuse(refusal);
   if (!TEXT_CONTROLS.has(control.type)) refuse(`${where} is not a text control (${control.type}). Ask the user to change it in Word.`);
   if (control.level === "row" || control.nested || !control.content || control.cells.length > 1) refuse(`${where} holds other controls or table rows. Name the control inside it, or use find.`);
@@ -267,15 +359,17 @@ function fillControl(part, control, text, where) {
   if (attribute) {
     const { start, end } = control.typeTag.span;
     part.edits.push({ start, end, text: withAttribute(part.xml.slice(start, end), attribute.name, null) });
+    part.meant.attributes.set(start, attribute.name);
   }
   return old;
 }
 
 function insertInControl(part, control, text) {
   const { start, openEnd, end, selfClosing } = control.content, p = part.scan.prefix;
-  const properties = control.runProperties ? `<${p}rPr>${control.runProperties}</${p}rPr>` : "";
-  part.insert(selfClosing ? { start, end, before: asOpeningTag(part.xml.slice(start, end)), after: `</${p}sdtContent>`, paragraph: control.paragraph }
-    : { start: openEnd, end: openEnd, paragraph: control.paragraph }, text, properties);
+  const noted = control.runProperties ? part.noted(control.runPropertiesStart) : null;
+  const properties = noted ? { xml: `<${p}rPr>${control.runProperties}</${p}rPr>`, noted: (outline) => outline.element(`${p}rPr`, [], () => outline.repeat(noted.slice(1, -1))) } : {};
+  part.insert(selfClosing ? { start, end, into: start, before: asOpeningTag(part.xml.slice(start, end)), after: `</${p}sdtContent>`, paragraph: control.paragraph }
+    : { start: openEnd, end: openEnd, into: start, paragraph: control.paragraph }, text, properties);
 }
 
 function fillControls(parts, { control: name, text }) {
@@ -301,6 +395,8 @@ function fillCell(part, { at: [table, row, cell], text }) {
   if (found.nested) refuse(`${where} holds another table. Use find to change its text.`);
   if (found.controls.length) refuse(`${where} holds a content control (${listed(found.controls.map((control) => control.title || control.tag || "unnamed"))}). Pass control instead.`);
   if (!found.paragraphs.length) refuse(`${where} has no text Gizmo can change.`);
+  const refusal = controlRefusal(found.around, where);
+  if (refusal) refuse(refusal);
   const old = found.paragraphs.map((paragraph) => textOf(paragraph.atoms)).join("\n");
   part.replaceParagraphs(found.paragraphs, text, where);
   return { where, old: shown(old), new: shown(text) };
@@ -310,7 +406,7 @@ function fillCell(part, { at: [table, row, cell], text }) {
 
 const TEXT_PARTS = ["header", "footer", "footnotes", "endnotes"];
 
-// { parts, changes, notes, verify } for the document in `opened`
+// { parts, expected, changes, notes } for the document in `opened`
 // (openPackage, src/documents/package-edit.js). Every change is matched
 // against the document as it was, so new text is never searched.
 export function editWordDocument(opened, { replace }) {
@@ -325,7 +421,6 @@ export function editWordDocument(opened, { replace }) {
   const notes = [];
   if (done.some((change) => change.inFields)) notes.push("The old text also stands in a field, such as a table of contents. Word updates it: select everything and press F9.");
   if (tracking) notes.push("The document tracks changes, but this change is not marked as one.");
-  return { parts: new Map(changed.map((part) => [part.scan.part, part.result()])), notes,
-    changes: done.map(({ where, old, new: now }) => ({ where, old, new: now })),
-    verify: (after) => changed.every((part) => part.verify(after)) };
+  return { parts: new Map(changed.map((part) => [part.scan.part, part.result()])), expected: new Map(changed.map((part) => [part.scan.part, part.rules()])), notes,
+    changes: done.map(({ where, old, new: now }) => ({ where, old, new: now })) };
 }

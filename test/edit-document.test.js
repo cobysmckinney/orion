@@ -5,7 +5,7 @@
 import { askBefore } from "./helpers/approval-rules.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureHome } from "./helpers/fixture-home.js";
 import { altered, control, packed, relationships, wordParagraph, wordParts, wordRun, workbookParts } from "./fixtures/editable-package.js";
@@ -24,11 +24,15 @@ const { zipParts } = await import("../src/ooxml-package.js");
 const { parseXlsx } = await import("../src/xlsx-extraction.js");
 const { parseDocx } = await import("../src/docx-extraction.js");
 const { editDocument } = await import("../src/documents/edit.js");
+const { asExpected } = await import("../src/documents/structure.js");
+const { editWordDocument } = await import("../src/documents/docx-edit.js");
+const { openPackage, writePackage } = await import("../src/documents/package-edit.js");
 const { filesFromResult } = await import("../src/conversation-files.js");
 const { createTaskEvidence } = await import("../src/task-evidence.js");
 const { diagnosticEvents } = await import("../src/diagnostics.js");
 const { buildDebugPack } = await import("../src/debug.js");
 const { canonicalPath } = await import("../src/paths.js");
+const { columnLetters } = await import("../src/cell-reference.js");
 const documents = (await import("../src/features/documents.js")).default;
 
 const none = () => {};
@@ -236,6 +240,30 @@ test("a table that cannot grow safely is refused with what is in the way", () =>
   assert.doesNotMatch(edit(parts, add).notes.join("\n"), /covers/);
 });
 
+test("a name written without $ signs is refused, because it moves with the cell that uses it", () => {
+  for (const reference of ["Order!B2", "Order!$B2", "Order!B$2", "Order!A1:$C$1"]) {
+    refuses(altered(workbookParts(), BOOK, "Order!$B$2", reference), { cells: [{ cell: "Order_date", value: 1 }] }, /"Order_date" is relative .*Pass the cell's address/);
+  }
+});
+
+test("a table that claims every column gets only the cells it was given", () => {
+  const parts = workbookParts();
+  parts[TABLE] = parts[TABLE].replaceAll("A6:D8", "A6:XFD8");
+  parts["xl/drawings/drawing1.xml"] = parts["xl/drawings/drawing1.xml"].replace("<xdr:row>5</xdr:row>", "<xdr:row>9000</xdr:row>").replace("<xdr:row>18</xdr:row>", "<xdr:row>9010</xdr:row>");
+  const rows = Array.from({ length: 1000 }, (_, index) => [`Part ${index}`, index, 1]);
+  const result = edit(parts, addToTable(...rows));
+  const cells = (text) => text.split("<c ").length;
+  assert.equal(cells(result.read(SHEET)) - cells(parts[SHEET]), 4000);
+  assert.match(result.read(TABLE), /ref="A6:XFD1008"/);
+  assert.equal(result.rows[0].rows[2], `"Part 2" | 2 | 1 | =Orders[[#This Row],[Qty]]*Orders[[#This Row],[Price]]`);
+  // Styles to repeat count as well.
+  const styled = Array.from({ length: 12_000 }, (_, index) => `<c r="${columnLetters(index + 5)}8" s="4"/>`).join("");
+  const wide = altered(parts, SHEET, '<v>200</v></c></row>', `<v>200</v></c>${styled}</row>`);
+  refuses(wide, addToTable(["a"], ["b"]), /more than 20,000 cells/);
+  // A value far from the others says which column it is in.
+  assert.match(edit(workbookParts(), addToTable(["Screw"])).rows[0].rows[0], /^"Screw" \| D: =Orders/);
+});
+
 test("a table formula with addresses that depend on the row is left out and reported", () => {
   const formula = "Orders[[#This Row],[Qty]]*Orders[[#This Row],[Price]]</calculatedColumnFormula>";
   const withFormula = (text) => altered(workbookParts(), TABLE, formula, `${text}</calculatedColumnFormula>`);
@@ -275,6 +303,8 @@ test("workbooks saved by other programs can be changed and read back", () => {
 
 // --- Word -------------------------------------------------------------------------
 
+// Text whose ends need no xml:space, as Gizmo writes it where none was.
+const plain = (text) => `<w:t>${text}</w:t>`;
 const t = (text) => `<w:t xml:space="preserve">${text}</w:t>`;
 
 test("a placeholder is replaced everywhere, also when it is split over runs, and nothing else changes", () => {
@@ -342,7 +372,7 @@ test("an empty control is filled in place, and every control of a name is filled
   const result = word(parts, [{ control: "d", text: "May" }]);
   assert.deepEqual(parseDocx(result.bytes, none).items.map((item) => item.text), ["From May on", "May"]);
   assert.match(result.read(DOCUMENT), /<w:date><w:dateFormat/);
-  assert.ok(result.read(DOCUMENT).includes(`<w:sdtContent><w:r><w:rPr><w:b/></w:rPr>${t("May")}</w:r></w:sdtContent>`));
+  assert.ok(result.read(DOCUMENT).includes(`<w:sdtContent><w:r><w:rPr><w:b/></w:rPr>${plain("May")}</w:r></w:sdtContent>`));
   assert.equal(result.changes[0].where, 'Control "d", 2 places');
 });
 
@@ -368,7 +398,7 @@ test("table cells are named by the numbers extract_document gives", () => {
   const { table, row, cell } = items.find((item) => item.text === "Consulting");
   const result = word(parts, [{ table, row, cell, text: "Support" }, { table: 1, row: 2, cell: 2, text: "100" }]);
   assert.equal(result.read(DOCUMENT), swapped(parts[DOCUMENT], [t("Con"), t("Support")], [t("sulting"), ""],
-    ['<w:jc w:val="right"/><w:rPr><w:b/></w:rPr></w:pPr></w:p>', `<w:jc w:val="right"/><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:rPr><w:b/></w:rPr>${t("100")}</w:r></w:p>`]));
+    ['<w:jc w:val="right"/><w:rPr><w:b/></w:rPr></w:pPr></w:p>', `<w:jc w:val="right"/><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:rPr><w:b/></w:rPr>${plain("100")}</w:r></w:p>`]));
   assert.deepEqual(result.changes[1], { where: "Table 1, row 2, cell 2", old: "(empty)", new: '"100"' });
   const at = (place) => ({ replace: [{ ...place, text: "x" }] });
   refuses(parts, at({ table: 2, row: 1, cell: 1 }), /has 1 table; there is no table 2/, "docx");
@@ -381,7 +411,94 @@ test("table cells are named by the numbers extract_document gives", () => {
   refuses(only("", `<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>`), at({ table: 1, row: 1, cell: 1 }), /holds another table/, "docx");
   refuses(only("", wordParagraph(control('<w:tag w:val="c"/>', wordRun("x")))), at({ table: 1, row: 1, cell: 1 }), /content control \("c"\)/, "docx");
   refuses(only("", `${wordParagraph(wordRun("a"))}<w:p><w:bookmarkStart w:id="1" w:name="b"/></w:p>`), at({ table: 1, row: 1, cell: 1 }), /bookmarks, comments/, "docx");
-  assert.ok(word(only("", '<w:p w:rsidR="1"/>'), [{ table: 1, row: 1, cell: 1, text: "x" }]).read(DOCUMENT).includes(`<w:p w:rsidR="1"><w:r>${t("x")}</w:r></w:p>`));
+  assert.ok(word(only("", '<w:p w:rsidR="1"/>'), [{ table: 1, row: 1, cell: 1, text: "x" }]).read(DOCUMENT).includes(`<w:p w:rsidR="1"><w:r>${plain("x")}</w:r></w:p>`));
+});
+
+test("an object in the text is never found, but the character that often stands for one is", () => {
+  const objects = '<w:r><w:footnoteReference w:id="2"/></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> REF a </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>';
+  const parts = wordParts(wordParagraph(wordRun("a"), objects, wordRun("b")));
+  for (const find of ["\uFFFC", "a\uFFFC"]) refuses(parts, { replace: [{ find, text: "" }] }, /is not in the document's text/, "docx");
+  refuses(parts, { replace: [{ find: "a\uFFFF", text: "" }] }, /U\+FFFF, a character no Word document holds/, "docx");
+  const literal = wordParts(wordParagraph(wordRun("a\uFFFCb"), objects));
+  assert.equal(word(literal, [{ find: "\uFFFC", text: "-" }]).read(DOCUMENT), swapped(literal[DOCUMENT], ["a\uFFFCb", "a-b"]));
+});
+
+test("a text to find that no document can hold is refused as such", () => {
+  refuses(wordParts(), { replace: [{ find: "\uD83D", text: "" }] }, /looks for U\+D83D, a character no Word document holds/, "docx");
+});
+
+test("spaces that did not show stay hidden, and new ones show", () => {
+  const change = (from, find, text) => {
+    const parts = wordParts(wordParagraph(from.map((content) => `<w:r>${content}</w:r>`).join("")));
+    const xml = word(parts, [{ find, text }]).read(DOCUMENT);
+    return xml.slice(xml.indexOf("<w:p>") + 5, xml.indexOf("</w:p>")).replaceAll(/<\/?w:r>/g, "");
+  };
+  assert.equal(change([plain("\n  Hello {{X}}\n")], "{{X}}", "you"), plain("\n  Hello you\n"));
+  assert.equal(change([plain(" {{X}} ")], "{{X}}", " you"), t(" you"), "the old spaces would show now");
+  assert.equal(change([plain("Hello {{X}} there ")], "{{X}}", "a\nb"), `${plain("Hello a")}<w:br/>${plain("b there ")}`);
+  assert.equal(change([plain("Dear {{"), plain("X}} there")], "{{X}}", ""), t("Dear ") + t(" there"), "spaces inside the old text did show");
+  assert.equal(change([t("Dear {{X}}")], "{{X}}", "you"), t("Dear you"));
+});
+
+test("carriage returns in kept text stay", () => {
+  const parts = wordParts(wordParagraph(wordRun("a&#13;b {{X}}")));
+  assert.equal(word(parts, [{ find: "{{X}}", text: "y" }]).read(DOCUMENT), swapped(parts[DOCUMENT], ["{{X}}", "y"]));
+});
+
+test("footnotes and endnotes are searched too", () => {
+  const parts = wordParts(), word_ = "http://schemas.openxmlformats.org/wordprocessingml/2006/main", links = "word/_rels/document.xml.rels";
+  for (const kind of ["footnote", "endnote"]) {
+    parts[`word/${kind}s.xml`] = `<w:${kind}s xmlns:w="${word_}"><w:${kind} w:id="2">${wordParagraph(`<w:r><w:${kind}Ref/></w:r>`, wordRun(" See {{Note}}"))}</w:${kind}></w:${kind}s>`;
+    parts[links] = parts[links].replace("</Relationships>", `<Relationship Id="${kind}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${kind}s" Target="${kind}s.xml"/></Relationships>`);
+  }
+  const result = word(parts, [{ find: "{{Note}}", text: "page 3" }]);
+  assert.deepEqual(result.changed, ["word/endnotes.xml", "word/footnotes.xml"]);
+  for (const name of result.changed) assert.equal(result.read(name), parts[name].replace("{{Note}}", "page 3"));
+});
+
+test("a lock or data link on a control holds for everything inside it", () => {
+  const LOCKED = '<w:tag w:val="outer"/><w:lock w:val="sdtContentLocked"/>', BOUND = '<w:tag w:val="outer"/><w:dataBinding w:xpath="/a" w:storeItemID="{1}"/>', GROUP = `${LOCKED}<w:group/>`;
+  const table = `<w:tbl><w:tr><w:tc>${wordParagraph(wordRun("cell"))}</w:tc></w:tr></w:tbl>`;
+  const inner = wordParagraph(control('<w:tag w:val="inner"/><w:text/>', wordRun("text")));
+  const box = wordParagraph(`<w:r><w:pict><w:txbxContent>${inner}</w:txbxContent></w:pict></w:r>`);
+  const cell = { table: 1, row: 1, cell: 1, text: "x" }, fill = { control: "inner", text: "x" };
+  const refused = (properties, content, change, message) => refuses(wordParts(control(properties, content)), { replace: [change] }, message, "docx");
+  for (const [properties, message] of [[LOCKED, /"outer" around .* is locked/], ['<w:tag w:val="outer"/><w:lock w:val="contentLocked"/>', /"outer" around .* is locked/], [BOUND, /"outer" around .* is filled from data/]]) {
+    refused(properties, table, cell, message);
+    refused(properties, inner, fill, message);
+    refused(properties, inner, { find: "text", text: "x" }, message);
+    refused(properties, box, fill, message);
+  }
+  const row = `<w:tbl>${control(LOCKED, `<w:tr><w:tc>${wordParagraph(wordRun("cell"))}</w:tc></w:tr>`)}</w:tbl>`;
+  refuses(wordParts(row), { replace: [cell] }, /is locked/, "docx");
+  // People fill the controls in a locked group, and nothing else in it.
+  assert.ok(word(wordParts(control(GROUP, inner)), [fill]).read(DOCUMENT).includes(t("x")));
+  assert.ok(word(wordParts(control(GROUP, inner)), [{ find: "text", text: "x" }]));
+  refused(GROUP, table, cell, /is locked/);
+  refused(GROUP, inner + wordParagraph(wordRun("label")), { find: "label", text: "x" }, /is locked/);
+  refused(GROUP, control(LOCKED, inner), fill, /is locked/);
+  refused(LOCKED, control(GROUP, inner), fill, /is locked/);
+});
+
+test("a one-line control takes no line break, and a list only its choices", () => {
+  const parts = (properties) => wordParts(wordParagraph(control(`<w:tag w:val="c"/>${properties}`, wordRun("old"))));
+  for (const change of [{ control: "c", text: "a\nb" }, { find: "old", text: "a\nb" }]) {
+    refuses(parts("<w:text/>"), { replace: [change] }, /takes one line/, "docx");
+    refuses(parts('<w:text w:multiLine="0"/>'), { replace: [change] }, /takes one line/, "docx");
+    assert.ok(word(parts('<w:text w:multiLine="1"/>'), [change]).read(DOCUMENT).includes("<w:br/>"));
+  }
+  refuses(parts('<w:dropDownList><w:listItem w:value="old"/></w:dropDownList>'), { replace: [{ find: "old", text: "x" }] }, /list of choices/, "docx");
+});
+
+test("a paragraph with a comment's mark is not merged away", () => {
+  const paragraphs = wordParagraph(wordRun("a")) + wordParagraph(wordRun("b"), '<w:r><w:commentReference w:id="1"/></w:r>');
+  refuses(wordParts(control('<w:tag w:val="c"/>', paragraphs)), { replace: [{ control: "c", text: "x" }] }, /bookmarks, comments/, "docx");
+});
+
+test("table numbers that extract_document may count differently are refused", () => {
+  const table = `<w:tbl><w:tr><w:tc>${wordParagraph(wordRun("cell"))}</w:tc></w:tr></w:tbl>`, change = { replace: [{ table: 1, row: 1, cell: 1, text: "x" }] };
+  const alternate = `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="w">${table}</mc:Choice></mc:AlternateContent>`;
+  for (const body of [alternate + table, `<w:ins w:id="1" w:author="A">${table}</w:ins>${table}`]) refuses(wordParts(body), change, /table numbers are not certain/, "docx");
 });
 
 test("text in a box is replaced in the copy for older programs as well, and counted once", () => {
@@ -403,6 +520,81 @@ test("a protected document is refused, and one that tracks changes says the chan
 });
 
 // --- The package ------------------------------------------------------------------------
+
+test("a part that is not written as UTF-8 is not changed", () => {
+  const latin = (parts, name) => altered(parts, name, 'encoding="UTF-8"', 'encoding="ISO-8859-1"');
+  refuses(latin(wordParts(), DOCUMENT), { replace: [{ find: "{{Amount}}", text: "caf\u00e9" }] }, /document\.xml\) is written in ISO-8859-1, not UTF-8/, "docx");
+  refuses(altered(workbookParts(), SHEET, 'encoding="UTF-8"', "encoding='windows-1252'"), setCell("A2", "caf\u00e9"), /sheet1\.xml\) is written in windows-1252/);
+  assert.deepEqual(word(latin(wordParts(), "word/styles.xml"), [{ find: "{{Amount}}", text: "5" }]).changed, [DOCUMENT], "a part that is only read may be anything");
+  for (const declaration of ['encoding="utf-8" ', ""]) assert.ok(word(altered(wordParts(), DOCUMENT, 'encoding="UTF-8" ', declaration), [{ find: "{{Amount}}", text: "5" }]));
+});
+
+test("part names that differ only in case are refused", () => {
+  refuses({ ...workbookParts(), "xl/Workbook.xml": "<a/>" }, setCell("A2", 1), /differ only in upper and lower case/);
+});
+
+const FAULT = /not as intended, so nothing was saved/;
+// The edit with one mistake in what it writes to `name`.
+function withMistake(format, parts, request, name, from, to) {
+  const write = (before, changes) => {
+    const text = changes.get(name) ?? before.read(name);
+    assert.ok(text.includes(from), `${name} holds ${from}`);
+    return writePackage(before, new Map([...changes, [name, text.replace(from, () => to)]]));
+  };
+  return () => editDocument({ bytes: packed(parts), format, request }, none, { write });
+}
+
+test("a mistake anywhere in a changed sheet, table or workbook is caught before it is saved", () => {
+  const request = { ...setCell("B3", 5), ...addToTable(["Screw", 5, 2.5]) };
+  const mistakes = [[SHEET, '<mergeCells count="1"><mergeCell ref="A1:C1"/></mergeCells>', ""], [SHEET, /<conditionalFormatting.*<\/conditionalFormatting>/.exec(workbookParts()[SHEET])[0], ""],
+    [SHEET, '<drawing r:id="rId1"/>', '<drawing r:id="rId2"/>'], [SHEET, '<tableParts count="1"><tablePart r:id="rId3"/></tableParts>', ""], [SHEET, 'ht="30"', 'ht="31"'],
+    [SHEET, '<c r="B2" s="2">', '<c r="B2">'], [SHEET, "<v>46000</v>", "<v>46001</v>"], [SHEET, '<c r="B3" s="3">', '<c r="B3">'], [SHEET, "<v>5</v>", "<v>6</v>"], [SHEET, "Screw", "Screws"],
+    [SHEET, 'ref="A1:D9"', 'ref="A1:D90"'], [SHEET, '<c r="D9" s="4">', '<c r="D9" s="3">'], [SHEET, "</row></sheetData>", '</row><row r="10"/></sheetData>'], [SHEET, 'spans="1:4"', ""],
+    [TABLE, '<autoFilter ref="A6:D9"/>', '<autoFilter ref="A6:D8"/>'], [TABLE, 'ref="A6:D9"', 'ref="A6:D8"'], [TABLE, ' totalsRowShown="0"', ""],
+    [BOOK, ' fullCalcOnLoad="1"', ""], [BOOK, '<definedName name="Order_date">Order!$B$2</definedName>', ""], [BOOK, "$B$8", "$B$9"],
+    ["[Content_Types].xml", '<Override PartName="/xl/styles.xml"', '<Override PartName="/xl/style.xml"'], ["xl/_rels/workbook.xml.rels", 'Target="styles.xml"', 'Target="theme.xml"']];
+  for (const [name, from, to] of mistakes) assert.throws(withMistake("xlsx", workbookParts(), request, name, from, to), FAULT, `${name}: ${from}`);
+  const bare = altered(workbookParts(), BOOK, '<calcPr calcId="191029"/>', "");
+  assert.throws(withMistake("xlsx", bare, request, BOOK, '<calcPr fullCalcOnLoad="1"/>', ""), FAULT);
+  const without = (part) => () => editDocument({ bytes: packed(workbookParts()), format: "xlsx", request }, none,
+    { write: (before, changes) => writePackage(before, new Map([...changes].filter(([name]) => name !== part))) });
+  for (const part of [TABLE, BOOK, SHEET, "xl/calcChain.xml"]) assert.throws(without(part), /so nothing was saved/, `${part} was not written`);
+});
+
+test("a mistake anywhere in a changed Word part is caught before it is saved", () => {
+  const request = { replace: [{ find: "{{Client}}", text: "Acme" }, { control: "contact", text: "Jo" }, { control: "terms", text: "New" }, { table: 1, row: 2, cell: 2, text: "100" }] };
+  const mistakes = [["<w:b/><w:color w:val=\"FF0000\"/>", ""], ['<w:bookmarkStart w:id="0" w:name="here"/>', ""], ['w:type="default" r:id="rId3"', 'w:type="default" r:id="rId4"'],
+    ['<w:commentRangeStart w:id="1"/>', ""], ['<w:tblStyle w:val="TableGrid"/>', ""], ['<w:pStyle w:val="Heading1"/>', ""], ['<w:ins w:id="9"', '<w:ins w:id="8"'], [t("Offer for Acme"), t("Offer for Acne")],
+    [plain("100"), t("100")], [t("Closing line"), plain("Closing line")], ['<w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Jo', '<w:t xml:space="preserve">Jo'], ["</w:tbl>", "</w:tbl><w:p/>"],
+    ['<w:tag w:val="contact"/>', '<w:tag w:val="contact"/><w:showingPlcHdr/>'], ["Closing", "closing"]];
+  for (const [from, to] of mistakes) assert.throws(withMistake("docx", wordParts(), request, DOCUMENT, from, to), FAULT, from);
+  assert.ok(editDocument({ bytes: packed(wordParts()), format: "docx", request }, none));
+});
+
+test("the text of a changed Word part is read again as well", () => {
+  const before = openPackage(packed(wordParts()), "docx", none), { parts, expected } = editWordDocument(before, { replace: [{ find: "{{Amount}}", text: "5" }] });
+  const written = (changes) => openPackage(writePackage(before, changes), "docx", none);
+  assert.equal(expected.get(DOCUMENT).verify(written(parts)), true);
+  assert.equal(expected.get(DOCUMENT).verify(written(new Map([[DOCUMENT, parts.get(DOCUMENT).replace("Commented 5", "Commented 6")]]))), false);
+  assert.equal(asExpected(before, before, new Map([[DOCUMENT, { verify: () => true }]])), true);
+  assert.equal(asExpected(before, before, new Map([[DOCUMENT, { verify: () => false }]])), false);
+});
+
+test("a part that was not to change is checked byte for byte", () => {
+  const change = { replace: [{ find: "{{Amount}}", text: "5" }] };
+  assert.throws(withMistake("docx", wordParts(), change, "word/styles.xml", "808080", "808081"), /found a part of the file changed that should not have been/);
+  assert.throws(withMistake("xlsx", workbookParts(), setCell("A2", 1), "xl/charts/chart1.xml", "$B$8", "$B$9"), /found a part of the file changed/);
+});
+
+test("files laid out with line breaks and indents are changed and checked like any other", () => {
+  const spaced = (parts, name) => ({ ...parts, [name]: parts[name].replace(/><(?!\/w:t>|\/t>)/g, ">\n  <") });
+  const calculation = altered(workbookParts(), BOOK, '<calcPr calcId="191029"/>', "");
+  const book = [SHEET, BOOK, TABLE].reduce(spaced, calculation);
+  const result = edit(book, { cells: [{ sheet: "Order", cell: "B4", value: 1 }, { sheet: "Order", cell: "C3", value: 1 }], ...addToTable(["Screw", 1, 2]), replace_formulas: true });
+  assert.match(result.read(BOOK), /<\/definedNames><calcPr fullCalcOnLoad="1"\/>\n/);
+  const request = [{ find: "{{Client}}", text: "Acme" }, { control: "contact", text: "Jo" }, { control: "terms", text: "New" }, { table: 1, row: 2, cell: 2, text: "100" }];
+  assert.match(word(spaced(wordParts(), DOCUMENT), request).read(DOCUMENT), /Acme/);
+});
 
 test("an encrypted, signed or mislabelled file is refused with the reason", () => {
   const compound = Buffer.concat([Buffer.from("d0cf11e0a1b11ae1", "hex"), Buffer.alloc(600)]);
@@ -567,6 +759,57 @@ test("nothing is saved when the original or the destination changed while the ap
   const own = await changeInChat({ ...args, destination: path, overwrite: true }, () => { writeFileSync(path, "edited by hand"); return true; });
   assert.equal(own.result.not_executed, true);
   assert.equal(readFileSync(path, "utf8"), "edited by hand");
+});
+
+test("the original's file mode is never widened in the copy", { skip: process.platform === "win32" && "no file modes" }, async () => {
+  const path = saved(workbookParts(), ".xlsx"), mode = (file) => (statSync(file).mode & 0o777).toString(8);
+  const save = async (options = {}) => { const args = { path, destination: target(".xlsx"), ...setCell("A2", 1), ...options }; const result = await change(args); assert.equal(result.error, undefined); return args.destination; };
+  chmodSync(path, 0o600);
+  const copy = await save();
+  assert.equal(mode(copy), "600");
+  chmodSync(copy, 0o664);
+  assert.equal(mode(await save({ destination: copy, overwrite: true })), "600");
+  chmodSync(path, 0o400);
+  assert.equal(mode(await save()), "600", "the owner can still change the copy");
+  chmodSync(path, 0o666);
+  assert.equal(mode(await save()), (0o666 & ~process.umask()).toString(8));
+  chmodSync(path, 0o640);
+  assert.equal(mode(await save({ destination: path, overwrite: true })), "640");
+});
+
+test("Gizmo's own files are never read for a change", async () => {
+  mkdirSync(join(CONFIG_DIR, "sessions"), { recursive: true });
+  const path = join(CONFIG_DIR, "sessions", "private.docx"), destination = target(".docx");
+  writeFileSync(path, packed(wordParts()));
+  const result = await change({ path, destination, replace: [{ find: "{{Amount}}", text: "5" }] });
+  assert.deepEqual([result.not_executed, existsSync(destination)], [true, false]);
+  assert.match(result.error, /private configuration/);
+});
+
+test("a destination that changes while the change is prepared is left alone", async () => {
+  const path = saved(wordParts(), ".docx"), destination = target(".docx");
+  writeFileSync(destination, "first");
+  const running = change({ path, destination, overwrite: true, replace: [{ find: "{{Amount}}", text: "5" }] });
+  writeFileSync(destination, "second");
+  const result = await running;
+  assert.equal(result.not_executed, true);
+  assert.match(result.error, /destination changed while the change was being prepared/);
+  assert.equal(readFileSync(destination, "utf8"), "second");
+});
+
+test("the approval shows each text on one line, and says when it leaves some out", async () => {
+  const path = saved(wordParts(), ".docx");
+  const hidden = await changeInChat({ path, destination: target(".docx"), replace: [{ find: "{{Amount}}", text: "5\u202E\u200Bx" }] }, false);
+  assert.match(hidden.approvals[0], /\+ "5 x"/);
+  assert.doesNotMatch(hidden.approvals[0], /[\u202E\u200B]|does not fit/);
+  const formula = altered(workbookParts(), SHEET, "SUM(C7:C8)*B3", "SUM(C7:C8)\n+ 1");
+  const lines = await changeInChat({ path: saved(formula, ".xlsx"), destination: target(".xlsx"), ...setCell("B4", 1), replace_formulas: true }, false);
+  assert.match(lines.approvals[0], /- =SUM\(C7:C8\) \+ 1/);
+  const rows = Array.from({ length: 300 }, () => ["x".repeat(3000), 1, 2]);
+  const long = await changeInChat({ path: saved(workbookParts(), ".xlsx"), destination: target(".xlsx"), add_rows: [{ table: "Orders", rows }] }, false);
+  assert.match(long.approvals[0], /\n… the rest of the changes does not fit here\./);
+  assert.match(long.approvals[0], /out of date until Excel opens it/, "the notes are still there");
+  assert.ok(long.approvals[0].length < 65_000);
 });
 
 test("the task records the new file, in a form a release without the tool can read", async () => {

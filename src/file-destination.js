@@ -73,8 +73,9 @@ export function writeFileBytesSync(target, bytes, previous) {
   return previous ? retryBusyFileSync(write) : write();
 }
 
-export function writeDocumentBytes(target, bytes, previous, signal) {
-  return retryBusyFile(() => atomicWriteFile(target, bytes, previous), signal, previous ? RETRY_MS : []);
+// sharedAs: see atomicWriteFile.
+export function writeDocumentBytes(target, bytes, previous, signal, sharedAs) {
+  return retryBusyFile(() => atomicWriteFile(target, bytes, previous, sharedAs), signal, previous ? RETRY_MS : []);
 }
 
 // What to tell the model when writing a built file failed. `busy` is the
