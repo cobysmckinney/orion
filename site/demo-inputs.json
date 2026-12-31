@@ -179,8 +179,8 @@
     "src/desktop/renderer/history.css": "8afc1db2c1d0ae48e78f0c4b26ed6ada5fdbffe1a2907a8a364da8a5f26c845e",
     "src/desktop/renderer/latest-only.js": "2caba71e80533f427d1f17728dd67fc91d63bcf2132ae232963c2583b35fe717",
     "src/desktop/renderer/learning-view.js": "d0dbafb6544acca8617fa34d76d78af669fec6d3ea117a931abe99dd245a8abf",
-    "src/desktop/renderer/load-page.js": "8696482338c87c3622e863416652f5d04e2f3846c6f8e5fd0dc47b85f7fd3963",
-    "src/desktop/renderer/main.jsx": "bfb9142910f8578f75761c402bf71c79923b5361d151f9f375cf307a91a38838",
+    "src/desktop/renderer/load-page.js": "2ec21dc99350309456e3275145b78de2b9e08cac4015178972598653dfa65150",
+    "src/desktop/renderer/main.jsx": "e89f8737e556a64614cc65ff5033a3cd30c74d3dabfa57c9ad27c54e7648969f",
     "src/desktop/renderer/memory-view.js": "613fc06793082419d774d3c3ff1fa5ac9bd207a7f00e9401c1edfefb81c0a3ba",
     "src/desktop/renderer/message-input.js": "9f6a2a4247a2367c447fe2dc6e9aba9ec9be86faaf5336bf532822afc92c69f9",
     "src/desktop/renderer/model-picker-view.js": "d611a5bb6ff00cb071b4117722e66e0f684ed97fcde564c001e650f394362b6f",
@@ -275,8 +275,8 @@
   },
   "outputs": {
     "assets/index-B3txLF7I.css": "a2d21142ff49547a487f315b89993efd513a737baa73eae4bd6d221d9d2bfb91",
-    "assets/index-n6XNbWG9.js": "d8801ffec7f14f4bbbbd8c3a4624791abe5d70b6470b9e288e63a9f9f4a7ed22",
+    "assets/index-Fdrzb2v7.js": "ab4d599217ce362338ec4228de4a1ff03355acf86a827380e2ed79b841477326",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "854a81b618010fcb9e5356fd4fca24bac2b44f8387ff331ec2f5cec3509cfff9"
+    "index.html": "534392253d06d7a6b2a5a3b9d03a714f6a5827d1cd44643ee5066003908db4a9"
   }
 }

@@ -2,7 +2,11 @@
 // the keyboard, by the one rule in prompt-keyboard.js, once it is there.
 import { keyboard } from './prompt-keyboard.js';
 
-const api = window.orion;
+import { api } from './chat-actions.js';
+
+// The only way a page gets the keyboard without a click in it.
+keyboard.connect(tab => api.browser.focusPage(tab).catch(() => {}));
+
 const inTab = load => (tab, ...rest) => {
   keyboard.expectPage(tab);
   return load(tab, ...rest);
