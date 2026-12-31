@@ -466,7 +466,7 @@ function BalancingSettings({ view, onChanged, onError }) {
   if (view.providers.length < 2 && !view.balance?.enabled) return null;
   return <div className="balance-settings vstack">
     {(apiProviders.length >= 2 || view.balance?.enabled) && <Toggle id="provider-balance" label="Load balance across API providers" checked={view.balance?.enabled === true} disabled={busy}
-      description="Any compatible API provider can receive requests, sometimes two at once. This overrides each API provider’s quota choice."
+      description="Any compatible API provider can receive your conversation, tool results and attachments, sometimes two at once. This overrides each API provider’s quota choice."
       onChange={enabled => run(() => api.setBalancing(enabled))} />}
     {apiProviders.length > 0 && <div className="balance-status spread">
       <p>{view.balance?.enabled ? balanceSummary(view) : 'Backups must offer the same model, API format and tool mode.'}</p>
@@ -493,7 +493,8 @@ export function ProvidersSettings({ view, onChanged, onUse, onError }) {
   const useFirstModel = provider => provider.models[0] ? onUse(provider.id, provider.models[0]) : setEditing(provider.id);
   const addButton = editing !== 'new' && <Button small className="add-provider" icon="plus" onClick={() => setEditing('new')}> Add a provider</Button>;
   return <SettingsGroup id="settings-providers" title="Providers" action={addButton}
-    description="Each request goes only to the provider you use, unless you choose a backup.">
+    description={view.balance?.enabled ? 'While load balancing is on, any compatible API provider can receive your API requests.'
+      : 'Each request goes only to the provider you use, unless you choose a backup.'}>
       {view.providers.map(provider => editing === provider.id
         ? <ProviderEditor key={provider.id} provider={provider} onSaved={saved} onCancel={() => setEditing(null)} claudeCode={view.claudeCode} />
         : <div key={provider.id} className="provider-row hstack">

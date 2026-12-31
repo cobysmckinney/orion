@@ -167,7 +167,7 @@ function WindowSettings({ values, commit }) {
 
 // Bots and automation: whether Gizmo learns from finished work.
 const LEARNING_TEXT = {
-  auto: 'Bots save lessons from your work, and you can undo them.',
+  auto: 'Bots save lessons you can undo; some, such as standing instructions, may wait for review.',
   suggest: 'Bots suggest lessons from your work, and you decide what to keep.',
   off: 'Bots save nothing by themselves; you can still save a workflow.',
 };

@@ -32,7 +32,7 @@ export function DictationSetup({ view, onDownload, onCancel, onRemove }) {
   const partial = !installed && !downloading && retainedBytes > 0;
   const percent = progress?.total ? Math.min(100, Math.floor((progress.received / progress.total) * 100)) : 0;
   return <div className="dictation-setup vstack">
-    <p>Your speech becomes text on this computer and never leaves it.</p>
+    <p>Your voice never leaves this computer.</p>
     <small className="page-note">{model.name}: {model.license}{model.licenseUrl && <> (<a href={model.licenseUrl} onClick={event => { event.preventDefault(); api.openExternal(model.licenseUrl).catch(() => {}); }}>terms</a>)</>}.</small>
     {downloading && <div className="dictation-progress hstack" role="status">
       <progress max={100} value={percent} aria-label="Download progress" />

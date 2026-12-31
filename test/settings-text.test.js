@@ -10,6 +10,7 @@ import { helpTopic } from "../src/help-topics.js";
 import { markup } from "./fixtures/renderer-components.js";
 
 const { SettingsPanel } = await import("../src/desktop/renderer/SettingsPanel.jsx");
+const { ProvidersSettings } = await import("../src/desktop/renderer/ProvidersSettings.jsx");
 const { botChoice } = await import("../src/desktop/renderer/AutomaticWork.jsx");
 
 const MAX_WORDS = 15;
@@ -24,8 +25,8 @@ const LONGER = {
     "what idle work sends to the provider",
   "Mail, calendar, contacts, To Do and OneDrive for your bots. Sending, deleting and sharing always ask you first.":
     "what a Microsoft 365 sign-in lets bots do",
-  "Any compatible API provider can receive requests, sometimes two at once. This overrides each API provider’s quota choice.":
-    "who receives requests, and that two may be billed",
+  "Any compatible API provider can receive your conversation, tool results and attachments, sometimes two at once. This overrides each API provider’s quota choice.":
+    "who receives what, and that two may be billed",
 };
 
 const NAMES = /^(description|hint|keyHint|detail|LEARNING_TEXT|schedulingText|modes)$/;
@@ -130,7 +131,7 @@ test("cost, privacy and data-sharing facts stay beside their choices", async () 
   assert.match(render("system"), /Keys are saved as plain text/);
   const providers = readFileSync(new URL("ProvidersSettings.jsx", RENDERER), "utf8");
   assert.match(providers, /A backup receives your conversation, tool results and attachments\./);
-  assert.match(providers, /Any compatible API provider can receive requests, sometimes two at once/);
+  assert.match(providers, /Any compatible API provider can receive your conversation, tool results and attachments, sometimes two at once/);
   // What a watched folder sends is said for each bot, by its present choice.
   const bot = { id: "a", enabled: true, drafts: true, assignment: true, folder: { scope: "documents" } };
   assert.match(botChoice(bot, { automaticFollowUps: true, automaticActions: true }, "").why, /filenames and eligible document contents can reach the provider/);
@@ -148,4 +149,24 @@ test("text for a state shows only in that state", async () => {
   assert.match(page("behavior", { runsDisabled: true }), /Paused by your administrator; your schedule is saved/);
   assert.match(page("behavior", { learningMode: "off" }), /Bots save nothing by themselves/);
   assert.doesNotMatch(page("behavior", { learningMode: "auto" }), /Bots save nothing/);
+  // Standing instructions from chats wait unless Auto was chosen, not only the default.
+  assert.match(page("behavior", { learningMode: "auto" }), /standing instructions, may wait for review/);
+});
+
+// Balancing sends a request to more than the chosen provider, and hides the
+// backup choice of API providers with what it says a backup receives.
+test("the provider texts say who receives requests, with load balancing off and on", () => {
+  const provider = (id, kind = "api") => ({ id, name: id, kind, apiUrl: `https://${id}.invalid/v1`, toolMode: "bridge", keyConfigured: true, models: ["m"] });
+  const show = (enabled, providers = [provider("one"), provider("two")]) =>
+    markup(ProvidersSettings, { view: { active: "one", model: "m", balance: { enabled, providers: [] }, providers } });
+  const only = /Each request goes only to the provider you use, unless you choose a backup/;
+  const any = /any compatible API provider can receive your API requests/;
+  const receives = /can receive your conversation, tool results and attachments, sometimes two at once/;
+  const backup = /A backup receives your conversation, tool results and attachments/;
+  for (const text of [only, receives, backup]) assert.match(show(false), text);
+  assert.doesNotMatch(show(false), any);
+  for (const text of [any, receives]) assert.match(show(true), text);
+  for (const text of [only, backup]) assert.doesNotMatch(show(true), text);
+  // One saved provider left: the switch still shows, so what it does is said.
+  for (const text of [any, receives]) assert.match(show(true, [provider("one")]), text);
 });
