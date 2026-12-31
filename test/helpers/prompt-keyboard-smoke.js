@@ -9,7 +9,7 @@ import { NAME, PASSWORD, signInServer } from './browser-sign-in-smoke.js';
 const MAC = process.platform === 'darwin';
 const COMMAND = MAC ? 'meta' : 'control';
 // How long Tab still counts as typing (prompt-keyboard.js), and a little more.
-const PAUSE_MS = 1_600;
+const PAUSE_MS = 1_900;
 const HELD = /Click, or pause and press Tab\.$/;
 
 export async function checkPromptKeyboard({ app, window, webContents, osFocus, session, profile, js, until, click, shot, browserState, selectedChat }) {
@@ -42,9 +42,12 @@ export async function checkPromptKeyboard({ app, window, webContents, osFocus, s
   const onCreated = (_event, contents) => watch(contents);
   app.on('web-contents-created', onCreated);
   webContents.getAllWebContents().forEach(watch);
+  // Times another program had the system's focus: then it says nothing about Gizmo.
+  let elsewhere = 0;
   const checkOwner = async what => {
     if (!osFocus) return;
     for (let i = 0; i < 40 && (owner ?? window.webContents).isFocused() !== true; i++) await pause(25);
+    if (!window.isFocused()) { elsewhere++; return; }
     const focused = webContents.getAllWebContents().filter(each => each.isFocused()).map(each => (each === window.webContents ? 'Gizmo' : each.getURL()));
     assert.deepEqual(focused, [owner ? owner.getURL() : 'Gizmo'], `${what}: the system agrees who has the keyboard`);
   };
@@ -228,6 +231,9 @@ export async function checkPromptKeyboard({ app, window, webContents, osFocus, s
     await write('q');
     await until("/q$/.test(document.querySelector('#browser-address').value)");
     for (const { id } of (await browserState()).tabs) await call('close', id);
+    if (elsewhere) console.log(`Another program had the system's focus at ${elsewhere} of the checks; they were skipped.`);
+    // Nobody else uses a CI runner.
+    if (process.env.CI) assert.equal(elsewhere, 0);
   } finally {
     app.off('web-contents-created', onCreated);
     for (const contents of watched.keys()) if (!contents.isDestroyed()) delete contents.focus;

@@ -384,7 +384,7 @@ export async function checkSignIn({ app, window, webContents, osFocus, session, 
         for (const type of ['keyDown', ...(keyCode === 'Tab' ? [] : ['char']), 'keyUp']) window.webContents.sendInputEvent({ type, modifiers, keyCode: type === 'char' ? { Enter: '\r', Space: ' ' }[keyCode] ?? keyCode : keyCode });
       };
       // How long Tab still counts as typing (prompt-keyboard.js), and a little more.
-      const PAUSE_MS = 1_600;
+      const PAUSE_MS = 1_900;
       const typedInto = card => js(`document.querySelector('${card} input:not([type=radio])')?.value ?? ''`);
       const onWhoAsks = card => js(`document.activeElement === document.querySelector('${card} form > p') || [document.activeElement.tagName, document.activeElement.className, document.activeElement.id].join()`);
       for (const from of Object.keys(kinds)) for (const to of Object.keys(kinds)) {
