@@ -6,7 +6,10 @@
 // already says that Chromium would sign in.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createServer as createSecureServer } from 'node:https';
+import { createServer as createSocketServer } from 'node:net';
 
 const NAME = 'jane-1606', PASSWORD = 'made-up-password-1606';
 const PRIVATE = /made-up-password-1606|jane-1606/;
@@ -15,7 +18,7 @@ const UNLISTED = [SINGLE, 'sub.portal.sign-in.test', 'evilportal.sign-in.test', 
 
 // Before Electron is ready.
 export function useSignInHosts(app) {
-  app.commandLine.appendSwitch('host-resolver-rules', ['sign-in.test', '*.sign-in.test', '*.sign-in.test.', SINGLE].map(name => `MAP ${name} 127.0.0.1`).join(','));
+  app.commandLine.appendSwitch('host-resolver-rules', ['asks-*.test', 'sign-in.test', '*.sign-in.test', '*.sign-in.test.', SINGLE].map(name => `MAP ${name} 127.0.0.1`).join(','));
 }
 
 const md5 = value => createHash('md5').update(value).digest('hex');
@@ -63,7 +66,8 @@ async function signInServer() {
     const kind = header.split(' ')[0];
     if (header) seen.push({ host, kind });
     if (host === 'news.sign-in.test') return answer(200, `<title>News</title><iframe src="http://frame.sign-in.test:${server.address().port}/"></iframe>`);
-    if (host === 'bank.sign-in.test') return answer(200, '<title>Bank</title><input id="secret" type="password">');
+    if (host.startsWith('asks-')) return answer(200, `<title>Asks</title><script>setTimeout(() => ${host.startsWith('asks-prompt') ? "prompt('More?')" : "confirm('Sure?')"}, 50)</script>`);
+    if (['bank.sign-in.test', 'plain-a.sign-in.test', 'plain-b.sign-in.test'].includes(host)) return answer(200, '<title>Bank</title><input id="secret" type="password">');
     if (host === 'random.sign-in.test' || host.startsWith('evil!')) return answer(401, '<title>Random out</title>', { 'WWW-Authenticate': `Basic realm="${Math.random()}"` });
     if (['basic.sign-in.test', 'frame.sign-in.test'].includes(host)) {
       return header === basic ? answer(200, '<title>Basic in</title>') : answer(401, '<title>Basic out</title>', { 'WWW-Authenticate': 'Basic realm="basic"' });
@@ -84,6 +88,37 @@ async function signInServer() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   return { seen, state, port, at: (host, path = '/') => `http://${host}:${port}${path}`, close: () => { server.closeAllConnections(); server.close(); } };
+}
+
+// https and http on one port: the first byte says which. seen: the protocol
+// and path of every request that carried a sign-in.
+async function twoProtocolServer() {
+  const seen = [];
+  const handler = protocol => (request, response) => {
+    const url = new URL(request.url, `${protocol}://${request.headers.host}`);
+    const to = url.searchParams.get('to');
+    if (to) { response.writeHead(302, { Location: to }); return response.end(); }
+    if (request.headers.authorization) seen.push(`${protocol} ${url.pathname}`);
+    response.writeHead(request.headers.authorization ? 200 : 401, { 'Content-Type': 'text/html', 'WWW-Authenticate': 'Basic realm="same"' });
+    response.end('<title>Both</title>');
+  };
+  const pem = name => readFileSync(new URL(`../fixtures/tls/test-only-${name}.pem`, import.meta.url));
+  const secure = createSecureServer({ cert: pem('cert'), key: pem('key') }, handler('https'));
+  const plain = createServer(handler('http'));
+  const sockets = new Set();
+  const server = createSocketServer(socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket)).on('error', () => {});
+    socket.once('data', chunk => {
+      socket.pause();
+      socket.unshift(chunk);
+      (chunk[0] === 0x16 ? secure : plain).emit('connection', socket);
+      process.nextTick(() => socket.resume());
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const at = (protocol, path) => `${protocol}://both.sign-in.test:${server.address().port}${path}`;
+  return { seen, at, close: () => { for (const socket of sockets) socket.destroy(); server.close(); } };
 }
 
 export async function checkSignIn({ app, window, webContents, osFocus, session, profile, js, until, click, shot, browserState, browserHost, selectedChat }) {
@@ -123,6 +158,15 @@ export async function checkSignIn({ app, window, webContents, osFocus, session, 
   // Kerberos and its zones are Windows'. Elsewhere Negotiate needs a system
   // library and may never ask, so only NTLM is checked there.
   const schemes = process.platform === 'win32' ? ['/', '/negotiate'] : ['/'];
+  // The page at an address, once it has loaded.
+  const loaded = async url => {
+    for (let i = 0; i < 400; i++) {
+      const page = webContents.getAllWebContents().find(each => each.getURL() === url && !each.isLoadingMainFrame());
+      if (page) return page;
+      await pause(25);
+    }
+    throw new Error(`Not loaded: ${url}`);
+  };
   const site1 = host => `${host}:${server.port}`;
 
   try {
@@ -244,6 +288,113 @@ export async function checkSignIn({ app, window, webContents, osFocus, session, 
       await js("document.querySelector('.browser-dialog button[type=submit]').click()");
       assert.equal(await answered, true);
     } finally { delete window.webContents.focus; }
+
+    // One host and port over https and http: each asks for itself, and only
+    // the http one warns. A password for one is never sent to the other.
+    const both = await twoProtocolServer();
+    site.setCertificateVerifyProc((request, done) => done(request.hostname === 'both.sign-in.test' ? 0 : -3));
+    try {
+      const onPage = async (url, code, where = tab) => { await call('navigate', where, url); return (await loaded(url)).executeJavaScript(`{ ${code}; 1 }`); };
+      for (const order of [['https', 'http'], ['http', 'https']]) {
+        await site.clearAuthCache();
+        both.seen.length = 0;
+        await onPage(at('bank.sign-in.test'), `window.frames1 = ${JSON.stringify(order.map(protocol => both.at(protocol, '/ok/a')))}.map((src, index) => setTimeout(() => { const f = document.createElement('iframe'); f.src = src; document.body.append(f); }, index * 200))`);
+        await until(`!!${prompt}`);
+        await pause(500);
+        for (const [index, protocol] of order.entries()) {
+          await armed();
+          assert.equal(/not encrypted/.test(await text('.browser-sign-in-warning')), protocol === 'http', `${protocol} of ${order}`);
+          const before = await js(`${prompt}.querySelector('input').id`);
+          await answer(NAME, PASSWORD);
+          await until(`${prompt}?.querySelector('input').id !== ${JSON.stringify(before)}`);
+          for (let i = 0; i < 80 && both.seen.length <= index; i++) await pause(25);
+          await pause(150);
+          assert.deepEqual(both.seen, order.slice(0, index + 1).map(each => `${each} /ok/a`));
+        }
+      }
+      // A redirect from https to http warns as http.
+      await site.clearAuthCache();
+      await call('navigate', tab, both.at('https', `/?to=${encodeURIComponent(both.at('http', '/plain'))}`));
+      await until(`!!${prompt}`);
+      assert.match(await text('.browser-sign-in-warning'), /not encrypted/);
+      await cancel();
+      // Two tabs wait at one address: closing one leaves the other's prompt.
+      // Uncached, as Chromium's cache would let the second load wait for the first.
+      const load = `fetch(${JSON.stringify(both.at('https', '/twin'))}, { mode: 'no-cors', credentials: 'include', cache: 'no-store' }).catch(() => {})`;
+      await onPage(at('plain-a.sign-in.test'), load);
+      await until(`!!${prompt}`);
+      const twin = await call('open', '');
+      await onPage(at('plain-b.sign-in.test'), load, twin);
+      await until(`!!${prompt}`);
+      await call('close', twin);
+      await pause(500);
+      assert.equal((await browserState()).tabs.find(each => each.id === tab).signIn?.site, new URL(both.at('https', '/')).host, 'the other tab still asks');
+      await js(`window.orion.browser.activate(${JSON.stringify(tab)})`);
+      await until(`!!${prompt}`);
+      await cancel();
+    } finally {
+      site.setCertificateVerifyProc(null);
+      both.close();
+    }
+
+    // The page swaps one kind of prompt for another in the middle of typing:
+    // the new one's card has the keyboard, and keys answer nothing.
+    await js("document.hasFocus = () => true; 1");
+    try {
+      // Sites of their own: a page that holds a dialog blocks its process.
+      let visits = 0;
+      const askForCertificate = page => {
+        app.emit('select-client-certificate', { preventDefault() {} }, page, 'card.sign-in.test:443', [{ subject: { commonName: 'JANE' }, issuer: { commonName: 'CA' }, serialNumber: '0A', validExpiry: 4102444800, data: 'x' }], () => { answeredCertificates++; });
+      };
+      let answeredCertificates = 0;
+      const kinds = {
+        'sign-in': { card: '.browser-sign-in', show: () => call('navigate', tab, at('random.sign-in.test', `/${visits++}`)) },
+        prompt: { card: '.browser-dialog:not(.browser-sign-in):not(.browser-certificate)', show: () => call('navigate', tab, at(`asks-prompt${visits++ % 2}.test`)) },
+        confirm: { card: '.browser-dialog:not(.browser-sign-in):not(.browser-certificate)', show: () => call('navigate', tab, at(`asks-confirm${visits++ % 2}.test`)) },
+        certificate: { card: '.browser-certificate', show: async () => {
+          const url = at(visits++ % 2 ? 'plain-a.sign-in.test' : 'plain-b.sign-in.test');
+          await call('navigate', tab, url);
+          askForCertificate(await loaded(url));
+        } },
+      };
+      const waiting = async () => { const { signIn, dialog, certificate: held } = (await browserState()).tabs.find(each => each.id === tab); return JSON.stringify([signIn?.id, dialog?.id, held?.id]); };
+      const press = async keyCode => {
+        for (const type of ['keyDown', ...(keyCode === 'Tab' ? [] : ['char']), 'keyUp']) window.webContents.sendInputEvent({ type, keyCode: type === 'char' ? { Enter: '\r', Space: ' ' }[keyCode] ?? keyCode : keyCode });
+      };
+      for (const from of Object.keys(kinds)) for (const to of Object.keys(kinds)) {
+        await call('navigate', tab, at('bank.sign-in.test'));
+        await until("!document.querySelector('.browser-dialog')");
+        await loaded(at('bank.sign-in.test'));
+        await kinds[from].show();
+        await until(`!!document.querySelector('${kinds[from].card}')`);
+        await js(`{ const old = document.querySelector('${kinds[from].card}'); old.dataset.old = 1; (old.querySelector('input') ?? old.querySelector('button')).focus(); }`);
+        await kinds[to].show();
+        if (to === 'sign-in' && ['prompt', 'confirm'].includes(from)) {
+          // The old page and its dialog stay until the new one answers: both
+          // cards are shown. The keyboard stays in the field, or goes from the
+          // button to the new card.
+          await until(`!!${prompt}`);
+          await pause(100);
+          assert.equal(await js(from === 'prompt' ? "!!document.activeElement.closest('[data-old]')" : `document.activeElement === ${prompt}`), true, `${from} beside ${to}`);
+          continue;
+        }
+        await until(`!!document.querySelector('${kinds[to].card}:not([data-old])') && !document.querySelector('[data-old]')`);
+        const before = await waiting();
+        const focus = () => js("(node => node === document.body ? '' : node.className || node.id || node.tagName)(document.activeElement)");
+        for (let i = 0; i < 40 && !await focus(); i++) await pause(25);
+        assert.match(await focus(), /^browser-dialog/, `${from} to ${to}: the card has the keyboard`);
+        for (const key of ['x', 'Enter', 'Space']) await press(key);
+        // Also once its buttons accept input.
+        await until(`document.querySelector('${kinds[to].card} button[type=submit]')?.getAttribute('aria-disabled') === 'false'`);
+        for (const key of ['x', 'Enter', 'Space']) await press(key);
+        await pause(100);
+        assert.equal(await waiting(), before, `${from} to ${to}: no key answers it`);
+        assert.equal(await js(`document.querySelector('${kinds[to].card} input:not([type=radio])')?.value ?? ''`), '', `${from} to ${to}: nor types into it`);
+      }
+      assert.equal(answeredCertificates, 0);
+      await call('navigate', tab, at('bank.sign-in.test'));
+      await until("!document.querySelector('.browser-dialog')");
+    } finally { await js('delete document.hasFocus; 1'); }
 
     await site.setProxy({ mode: 'fixed_servers', proxyRules: `http://127.0.0.1:${server.port}` });
     assert.deepEqual(await visit('http://behind.sign-in.test/'), { prompt: `127.0.0.1:${server.port}` });

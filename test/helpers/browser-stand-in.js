@@ -103,7 +103,7 @@ export async function standInBrowser() {
     getUserAgent: () => "Mozilla/5.0 Electron/1.0", setUserAgent() {},
     setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {},
     on: (name, handler) => sessionEvents.on(name, handler), off: (name, handler) => sessionEvents.off(name, handler),
-    webRequest: { onBeforeRequest() {}, ...Object.fromEntries(["onErrorOccurred", "onBeforeRedirect", "onResponseStarted"].map((name) => [name, (listener) => { requestEvents[name] = listener; }])) },
+    webRequest: { onBeforeRequest() {}, ...Object.fromEntries(["onSendHeaders", "onCompleted", "onErrorOccurred", "onBeforeRedirect", "onResponseStarted"].map((name) => [name, (listener) => { requestEvents[name] = listener; }])) },
     clearStorageData: async () => { cleared.push("storage"); }, clearCache: async () => { cleared.push("cache"); },
     clearAuthCache: async () => { cleared.push("sign-ins"); }, closeAllConnections: async () => { cleared.push("connections"); },
     // What Chromium was told: the hosts that get the Windows account.

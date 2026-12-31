@@ -414,7 +414,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // request waits for the user's choice in the Browser panel. Nothing a page
   // causes (this, a sign-in, a dialog) moves the keyboard to Gizmo's window:
   // whoever is typing in the page would go on typing into the answer or the
-  // message box. The user clicks the prompt, or goes there with Ctrl+L and Tab.
+  // message box. The user clicks the prompt, or goes there with Ctrl+L (Cmd+L)
+  // and Tab.
   function onCertificateRequest(event, contents, url, list, callback) {
     // Never Electron's own handling: it sends the first certificate unasked.
     event.preventDefault();
@@ -501,9 +502,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     if (!request) {
       const signIn = tab.signInRequests[0];
       if (!signIn) return {};
-      const kind = signIn.proxy ? "proxy" : "site";
-      return { sign_in_request: { [kind]: signIn.site, answered_by: "the user" },
-        note: unattended || windowless ? nobodyThereNote(signInAskerName(signIn), SIGN_IN_NEED, unattended, kind) : signInWaitNote(signIn) };
+      const { shown } = signIn, kind = shown.proxy ? "proxy" : "site";
+      return { sign_in_request: { [kind]: shown.site, answered_by: "the user" },
+        note: unattended || windowless ? nobodyThereNote(signInAskerName(shown), SIGN_IN_NEED, unattended, kind) : signInWaitNote(shown) };
     }
     const note = unattended || windowless ? nobodyThereNote(request.site || "This site", "asks for the user's client certificate (a smart card or a certificate on this computer)", unattended)
       : certificateWaitNote(request.site);

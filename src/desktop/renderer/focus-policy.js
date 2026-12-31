@@ -8,7 +8,9 @@
 // The rules, in one place and without the DOM so they can be tested:
 //   - focus is never taken from a field the user is typing in;
 //   - a prompt a web page causes leaves the keyboard alone while the page has
-//     it: the app cannot see what is typed there;
+//     it (the app cannot see what is typed there), and otherwise gets it on its
+//     card only: a page can swap one prompt for another at any moment, also
+//     while the user pauses in the middle of a password;
 //   - a prompt that arrives while the user is typing gets focus on its card,
 //     not on a button, so no key press answers it;
 //   - a prompt's affirmative buttons accept nothing for a moment after it
@@ -124,11 +126,10 @@ export function promptFocus({ active, lastKeyAt = 0, now = Date.now(), affirmati
 // promptId: a new value is a new prompt. cardRef: the prompt's element
 // (tabIndex -1); buttonRef: its default button or field. affirmative: false
 // when that default refuses (Deny), so it may take focus from a typist.
-// fromPage: a web page caused the prompt, and may have the keyboard itself.
-export function usePromptFocus(promptId, cardRef, buttonRef, { affirmative = true, fromPage = false } = {}) {
+export function usePromptFocus(promptId, cardRef, buttonRef, { affirmative = true, elsewhere = () => false } = {}) {
   const [armed, setArmed] = useState(false);
   useEffect(() => {
-    const target = promptFocus({ active: document.activeElement, lastKeyAt: lastTypedAt(), affirmative, elsewhere: fromPage && !document.hasFocus() });
+    const target = promptFocus({ active: document.activeElement, lastKeyAt: lastTypedAt(), affirmative, elsewhere: elsewhere() });
     if (target === "card") cardRef.current?.focus();
     else if (target === "button" && document.activeElement !== cardRef.current) buttonRef.current?.focus();
     setArmed(false);
@@ -137,6 +138,11 @@ export function usePromptFocus(promptId, cardRef, buttonRef, { affirmative = tru
   }, [promptId]);
   return armed;
 }
+
+// The same for a prompt a web page causes (its dialog, a certificate or a
+// sign-in): the card or nothing, never a field or a button.
+export const usePagePromptFocus = (promptId, cardRef) =>
+  usePromptFocus(promptId, cardRef, cardRef, { elsewhere: () => !document.hasFocus() });
 
 // The time of the last key that types something. Modifier keys alone, and
 // keys pressed on a button, do not count as typing.

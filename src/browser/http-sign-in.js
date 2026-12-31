@@ -54,8 +54,12 @@ export function signInAsker(details, info, pageUrl) {
   return { site, proxy, embedded, page: page === host ? "" : page, encrypted: !proxy && (protocol === "https:" || protocol === "wss:") };
 }
 
-// Requests that one answer settles: the same challenge from the same place.
-export const signInKey = (info) => JSON.stringify([info?.isProxy === true, info?.scheme, info?.host, info?.port, info?.realm]);
+// Requests that one answer settles: the same challenge from the same place,
+// shown to the user in the same words. shown: everything the prompt says
+// (signInAsker's result and more), so whatever would read differently, such as
+// an unencrypted load of an encrypted site, asks for itself. The scheme is part
+// of it too: a password meant for Digest is never sent as Basic.
+export const signInKey = (shown, info) => JSON.stringify([shown, info?.scheme, info?.host, info?.port, info?.realm]);
 
 // What failed tries are counted for: the host and port, never the realm, which
 // the server can change each time. Frames of other sites count together, as a

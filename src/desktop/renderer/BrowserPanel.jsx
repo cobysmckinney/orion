@@ -8,7 +8,7 @@ import { tabLabel, addressOf, securityOf, downloadLabel, hostOf, certificateDeta
   LIBRARY_SECTIONS, visitsOf, timelineOf, timelineText, byDay, dayLabel, clockTime, suggestionRows, chosenRow, SUGGESTION_GROUPS, addressAtRest, addressParts } from './browser-panel-view.js';
 import { useFields, useSubmission } from './EditorForm.jsx';
 import { SuggestionInput } from './SuggestionInput.jsx';
-import { mayTakeFocus, usePromptFocus } from './focus-policy.js';
+import { mayTakeFocus, usePagePromptFocus } from './focus-policy.js';
 import { IS_MAC } from './app-shortcuts.js';
 import { browserShortcut } from '../shortcuts.js';
 import { PanelHead } from './PanelHead.jsx';
@@ -248,16 +248,16 @@ function BrowserPrompt({ card, label, className = '', armed, onAccept, onKeyDown
 // A page's alert, confirm or prompt, answered here instead of in a native
 // window. The page waits until it is answered (by the user, or by Gizmo).
 // Focus follows the prompt rule (focus-policy.js): someone typing elsewhere,
-// also in the page itself, keeps the keyboard, or it goes to the card where keys answer nothing, and
+// also in the page itself, keeps the keyboard. Else it goes to the card, where
+// keys answer nothing: never to the field, which would hand the page the rest
+// of what was being typed into the prompt before this one.
 // OK accepts nothing for a moment after the question appears.
 function PageDialog({ tab, onError }) {
   const { dialog } = tab;
   const [text, setText] = useState(dialog.defaultText);
   const card = useRef(null);
-  const primary = useRef(null);
-  const field = useRef(null);
   // Keyed on the dialog's id: the same question asked again is a new card, unarmed (#997).
-  const armed = usePromptFocus(`${tab.id}:${dialog.id}`, card, dialog.type === 'prompt' ? field : primary, { fromPage: true });
+  const armed = usePagePromptFocus(`${tab.id}:${dialog.id}`, card);
   const answer = accept => {
     if (dialog.id) api.browser.answerDialog(tab.id, dialog.id, accept, dialog.type === 'prompt' && accept ? text : null).catch(onError);
   };
@@ -265,10 +265,10 @@ function PageDialog({ tab, onError }) {
     onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); answer(dialog.type === 'alert'); } }}>
     <p className="browser-dialog-origin caption">{hostOf(tab.url) || 'This page'} says</p>
     <p className="browser-dialog-message">{dialog.message || '(no message)'}</p>
-    {dialog.type === 'prompt' && <input ref={field} type="text" aria-label="Your answer" maxLength={2000} value={text} onChange={event => setText(event.target.value)} />}
+    {dialog.type === 'prompt' && <input type="text" aria-label="Your answer" maxLength={2000} value={text} onChange={event => setText(event.target.value)} />}
     <div className="browser-dialog-actions">
       {dialog.type !== 'alert' && <Button small onClick={() => answer(false)}>Cancel</Button>}
-      <Button ref={primary} type="submit" variant="primary" small aria-disabled={!armed}>OK</Button>
+      <Button type="submit" variant="primary" small aria-disabled={!armed}>OK</Button>
     </div>
   </BrowserPrompt>;
 }
@@ -283,8 +283,7 @@ function CertificatePrompt({ tab, onError }) {
   const { certificate } = tab;
   const [selected, setSelected] = useState(() => defaultCertificate(certificate.choices));
   const card = useRef(null);
-  const primary = useRef(null);
-  const armed = usePromptFocus(`${tab.id}:${certificate.id}`, card, primary, { fromPage: true });
+  const armed = usePagePromptFocus(`${tab.id}:${certificate.id}`, card);
   const answer = index => api.browser.chooseCertificate(tab.id, certificate.id, index).catch(onError);
   return <BrowserPrompt card={card} className="browser-certificate" label="Choose a certificate" armed={armed} onAccept={() => answer(selected)}>
     <p className="browser-dialog-origin caption">{certificate.site || 'This site'} asks for a certificate to identify you</p>
@@ -300,7 +299,7 @@ function CertificatePrompt({ tab, onError }) {
     <p className="browser-certificate-note">For a smart card, your computer asks for the card's PIN in its own window. Gizmo never sees the PIN and cannot choose for you.</p>
     <div className="browser-dialog-actions">
       <Button small title="The site is not sent a certificate. It will not ask again until Gizmo restarts." onClick={() => answer(null)}>Continue without one</Button>
-      <Button ref={primary} type="submit" variant="primary" small aria-disabled={!armed}>Use this certificate</Button>
+      <Button type="submit" variant="primary" small aria-disabled={!armed}>Use this certificate</Button>
     </div>
   </BrowserPrompt>;
 }
@@ -316,9 +315,9 @@ function SignInPrompt({ tab, onError }) {
   const name = useRef(null);
   const password = useRef(null);
   const id = `browser-sign-in-${signIn.id}`;
-  const armed = usePromptFocus(`${tab.id}:${signIn.id}`, card, card, { fromPage: true });
+  const armed = usePagePromptFocus(`${tab.id}:${signIn.id}`, card);
   const { asks, where, warning } = signInText(signIn);
-  const about = [where && `${id}-where`, signIn.refused && `${id}-refused`, warning && `${id}-warning`].filter(Boolean).join(' ') || undefined;
+  const about = [`${id}-asks`, where && `${id}-where`, signIn.refused && `${id}-refused`, warning && `${id}-warning`].filter(Boolean).join(' ');
   const answer = accept => {
     if (accept && !name.current.value.trim()) { name.current.focus(); return; }
     const typed = accept ? [name.current.value, password.current.value] : [null, ''];
@@ -327,7 +326,7 @@ function SignInPrompt({ tab, onError }) {
   };
   return <BrowserPrompt card={card} className="browser-sign-in" label={asks} armed={armed} onAccept={() => answer(true)}
     onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); answer(false); } }}>
-    <p className="browser-sign-in-asks">{asks}</p>
+    <p id={`${id}-asks`} className="browser-sign-in-asks">{asks}</p>
     {where && <p id={`${id}-where`} className="browser-certificate-note">{where}</p>}
     {signIn.refused && <p id={`${id}-refused`} className="browser-sign-in-refused">The last name or password was not accepted.</p>}
     {warning && <p id={`${id}-warning`} className="browser-sign-in-warning">{warning}</p>}

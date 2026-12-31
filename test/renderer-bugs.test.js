@@ -613,15 +613,19 @@ test("the browser panel does not take the keyboard from someone typing, nor answ
   for (const [name, key] of [["PageDialog", "dialog.id"], ["CertificatePrompt", "certificate.id"]]) {
     const body = componentBody(panel, name);
     assert.doesNotMatch(body, /primary\.current\?\.focus\(\)|field\)\.current\?\.focus\(\)/, `${name} does not focus its button by itself`);
-    assert.match(body, new RegExp(`const armed = usePromptFocus\\(\`\\$\\{tab\\.id\\}:\\$\\{${key.replace(".", "\\.")}\\}\`, card, [^;]*\\{ fromPage: true \\}\\);`), name);
+    assert.match(body, new RegExp(`const armed = usePagePromptFocus\\(\`\\$\\{tab\\.id\\}:\\$\\{${key.replace(".", "\\.")}\\}\`, card\\);`), name);
+    assert.doesNotMatch(body, /\.focus\(\)/, `${name}: nothing else moves focus into it`);
     assert.match(body, /<BrowserPrompt card=\{card\}[^>]*armed=\{armed\} onAccept=\{\(\) => answer\(/, `${name}: use the guarded form`);
-    assert.match(body, /<Button ref=\{primary\} type="submit" variant="primary" small aria-disabled=\{!armed\}/, name);
+    assert.match(body, /<Button type="submit" variant="primary" small aria-disabled=\{!armed\}/, name);
   }
+  // A page can swap one of these for another at any moment: focus goes to the
+  // card, where keys do nothing, never to a field or a button.
+  assert.match(await rendererSource("focus-policy.js"), /usePagePromptFocus = \(promptId, cardRef\) =>\s+usePromptFocus\(promptId, cardRef, cardRef, \{ elsewhere: \(\) => !document\.hasFocus\(\) \}\);/);
   // A password is typed there: the same rule, and never kept in state.
   const signIn = componentBody(panel, "SignInPrompt");
-  assert.match(signIn, /const armed = usePromptFocus\(`\$\{tab\.id\}:\$\{signIn\.id\}`, card, card, \{ fromPage: true \}\)/, "the fields never take the keyboard themselves");
+  assert.match(signIn, /const armed = usePagePromptFocus\(`\$\{tab\.id\}:\$\{signIn\.id\}`, card\);/, "the fields never take the keyboard themselves");
   assert.equal(signIn.match(/\.focus\(\)/g).length, 1, "only the user's own Sign in without a name goes to the field");
-  assert.match(signIn, /const about = \[where && [^\n]*signIn\.refused && [^\n]*warning && /);
+  assert.match(signIn, /const about = \[`\$\{id\}-asks`, where && [^\n]*signIn\.refused && [^\n]*warning && /);
   assert.match(signIn, /ref=\{name\}[^>]*aria-describedby=\{about\}/, "who asks, a refusal and the warning are read with the name field");
   assert.match(panel, /role="alert">\{tab \? promptAnnouncement\(tab\) : ''\}/, "a prompt that takes no focus is still announced");
   assert.match(signIn, /<BrowserPrompt card=\{card\}[^>]*armed=\{armed\} onAccept=\{\(\) => answer\(true\)\}/);

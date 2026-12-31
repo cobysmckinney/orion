@@ -263,6 +263,34 @@ test("one answer never reaches another host, port or proxy", { skip }, () => wit
   assert.deepEqual(others.map((asked) => asked.answers), Array(5).fill([]));
 }));
 
+// Reproduced in Electron: http://host:443 joined the prompt of https://host.
+test("requests the prompt would show differently never share an answer", { skip }, () => withBrowser("shown", async (browser) => {
+  const secure = { url: "https://def.example/ok/a", details: frame };
+  const plain = { url: "http://def.example:443/ok/b", details: frame };
+  for (const [first, second, warned] of [[secure, plain, [false, true]], [plain, secure, [true, false]]]) {
+    const tab = await openTab(browser, "https://news.example/");
+    const asked = [first, second].map((each) => challenge(tab.contents, each));
+    for (const [index, warning] of warned.entries()) {
+      assert.equal(signInText(tab.shown()).warning !== "", warning);
+      browser.user.signIn(tab.id, tab.shown().id, NAME, PASSWORD);
+      assert.deepEqual(asked.map(({ answers }) => answers.length), index ? [1, 1] : [1, 0]);
+    }
+    browser.user.close(tab.id);
+  }
+  // Every word of the prompt: a frame or the page itself, and "not accepted".
+  for (const [name, details] of [["frame", frame], ["again", { firstAuthAttempt: false }]]) {
+    const url = `https://${name}.example/`;
+    const tab = await openTab(browser, url);
+    challenge(tab.contents, { url });
+    browser.user.signIn(tab.id, tab.shown().id, NAME, "wrong");
+    challenge(tab.contents, { url });
+    const other = challenge(tab.contents, { url, details });
+    browser.user.signIn(tab.id, tab.shown().id, NAME, PASSWORD);
+    assert.deepEqual(other.answers, [], name);
+    assert.ok(tab.shown().embedded || tab.shown().refused, name);
+  }
+}));
+
 test("a prompt goes when the frame or image that asked is gone", { skip }, () => withBrowser("gone", async (browser) => {
   const tab = await openTab(browser, "https://news.example/");
   const [a, b] = ["https://ads.example/a", "https://ads.example/b"];
@@ -274,12 +302,23 @@ test("a prompt goes when the frame or image that asked is gone", { skip }, () =>
   ended("onErrorOccurred", tab.contents, b);
   assert.equal(tab.shown(), null);
   assert.deepEqual(asked.map(({ answers }) => answers), [[[]], [[]]]);
-  // Electron does not name the page of a frame that is already gone.
-  challenge(tab.contents, { url: a, details: frame });
-  ended("onErrorOccurred", { id: undefined }, b);
-  assert.ok(tab.shown());
-  ended("onErrorOccurred", { id: undefined }, a);
+  // Electron does not name the page of a frame that is already gone, only the
+  // request. Another tab waiting at the same address keeps its prompt.
+  const twin = await openTab(browser, "https://news.example/twin");
+  const waiting = [[tab, 1], [twin, 2]].map(([each, id]) => {
+    ended("onSendHeaders", each.contents, a, { id });
+    return challenge(each.contents, { url: a, details: frame });
+  });
+  ended("onErrorOccurred", { id: undefined }, a, { id: 3 });
+  assert.ok(tab.shown() && twin.shown(), "a load nobody knows");
+  ended("onErrorOccurred", { id: undefined }, a, { id: 1 });
   assert.equal(tab.shown(), null);
+  assert.ok(twin.shown());
+  ended("onSendHeaders", tab.contents, a, { id: 4 });
+  challenge(tab.contents, { url: a, details: frame });
+  browser.user.close(tab.id);
+  ended("onErrorOccurred", { id: undefined }, a, { id: 4 });
+  assert.deepEqual([twin.shown() !== null, waiting[1].answers], [true, []], "closing a tab leaves its twin's prompt alone");
 }));
 
 // Any frame can ask. With the keyboard moved, the rest of a password typed in

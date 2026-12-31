@@ -40,32 +40,28 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
     // Nobody types a password for someone the prompt cannot name.
     const refusal = !asker.site ? "unnamed" : triesOf(tab, triesKey) >= MAX_SIGN_IN_TRIES ? "limit" : null;
     if (refusal) { record("browser_sign_in", { kind: refusal }); callback(); return; }
-    const key = signInKey(info);
+    // The same load asks again after a password was sent: it was not taken.
+    const shown = { ...asker, refused: details?.firstAuthAttempt === false && tab.signInTries.get(triesKey)?.sent === true };
+    const key = signInKey(shown, info);
     const load = { url: details?.url, callback };
     const waiting = tab.signInRequests.find((request) => request.key === key);
     if (waiting && waiting.loads.length < MAX_JOINED) { waiting.loads.push(load); return; }
     if (waiting || tab.signInRequests.length >= MAX_SIGN_IN_REQUESTS) { callback(); return; }
     record("browser_sign_in", { kind: "asked" });
-    // The same load asks again after a password was sent: it was not taken.
-    const refused = details?.firstAuthAttempt === false && tab.signInTries.get(triesKey)?.sent === true;
-    tab.signInRequests.push({ id: `s${nextRequest++}`, key, triesKey, loads: [load], refused, ...asker });
+    tab.signInRequests.push({ id: `s${nextRequest++}`, key, triesKey, loads: [load], shown });
     if (tab.signInRequests.length === 1) asked(tab);
     changed();
   }
   app.on("login", onLogin);
 
   // A load ended without an answer (its frame or image was removed, or it was
-  // aborted): the prompt goes with the last load it was for. Electron no longer
-  // knows the page of a frame that is gone: then every tab waiting at that
-  // address is meant, as a request cancelled in vain only has to be made again.
-  function loadGone({ webContentsId, url }) {
-    for (const tab of webContentsId === undefined ? liveTabs() : [tabOf(webContentsId)]) if (tab) endLoad(tab, url);
-  }
-  function endLoad(tab, url) {
-    const request = tab.signInRequests.find(({ loads }) => loads.some((load) => load.url === url));
+  // aborted): the prompt goes with the last load it was for.
+  function loadGone(pageId, url) {
+    const request = tabOf(pageId)?.signInRequests.find(({ loads }) => loads.some((load) => load.url === url));
     if (!request) return;
     settle(request.loads.splice(request.loads.findIndex((load) => load.url === url), 1));
     if (request.loads.length) return;
+    const tab = tabOf(pageId);
     tab.signInRequests.splice(tab.signInRequests.indexOf(request), 1);
     changed();
   }
@@ -81,9 +77,17 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
   }
 
   return {
-    // Follows the loads of a profile's session.
+    // Follows the loads of a profile's session. Electron does not say which
+    // page a load was in once its frame or tab is gone, so that is kept from
+    // the load's start to its end.
     watch(browserSession) {
-      browserSession.webRequest.onErrorOccurred(loadGone);
+      const pages = new Map();
+      browserSession.webRequest.onSendHeaders(({ id, webContentsId }) => { if (webContentsId !== undefined) pages.set(id, webContentsId); });
+      browserSession.webRequest.onCompleted(({ id }) => { pages.delete(id); });
+      browserSession.webRequest.onErrorOccurred(({ id, webContentsId, url }) => {
+        loadGone(webContentsId ?? pages.get(id), url);
+        pages.delete(id);
+      });
       browserSession.webRequest.onBeforeRedirect(loadAnswered);
       browserSession.webRequest.onResponseStarted(loadAnswered);
     },
@@ -91,15 +95,14 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
     view(tab) {
       const request = tab.signInRequests[0];
       if (!request) return null;
-      const { id, site, proxy, embedded, page, encrypted, refused } = request;
-      return { id, site, proxy, embedded, page, encrypted, refused };
+      return { id: request.id, ...request.shown };
     },
     // The user's answer; a null name cancels. False when it no longer waits.
     answer(tab, requestId, name, password) {
       checkSignInAnswer(requestId, name, password);
       const position = tab.signInRequests.findIndex((request) => request.id === requestId);
       if (position < 0) return false;
-      const [{ triesKey, proxy, loads }] = tab.signInRequests.splice(position, 1);
+      const [{ triesKey, shown: { proxy }, loads }] = tab.signInRequests.splice(position, 1);
       const sent = name !== null;
       tab.signInTries.set(triesKey, { sent, count: triesOf(tab, triesKey) + 1 });
       if (sent) for (const { url } of loads) tab.signInSent.set(url, { triesKey, proxy });
