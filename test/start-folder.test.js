@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, parse } from "node:path";
 import { removeTree } from "./helpers/fixture-home.js";
@@ -121,13 +121,48 @@ test("the desktop and the background scheduler leave a system folder before anyt
 
 test("an update restart never carries a system folder along", (t) => {
   const install = folder(t);
+  mkdirSync(join(install, "docs"));
+  writeFileSync(join(install, "release.json"), "{}");
   const cwdFrom = (path) => relaunchCommand({ node: "node", root: install, cwd: () => path })[2].cwd;
   assert.equal(cwdFrom(SYSTEM_START), homedir());
   assert.equal(cwdFrom(parse(process.cwd()).root), homedir());
   assert.equal(cwdFrom(install), homedir());
+  assert.equal(cwdFrom(join(install, "docs")), homedir());
   const project = folder(t);
   assert.equal(cwdFrom(project), project);
 });
+
+test("a restart of a git checkout stays in the checkout, and in a folder of it", (t) => {
+  const checkout = folder(t), docs = join(checkout, "docs");
+  mkdirSync(docs);
+  mkdirSync(join(checkout, ".git"));
+  for (const path of [checkout, docs]) assert.equal(relaunchCommand({ node: "node", root: checkout, cwd: () => path })[2].cwd, path);
+  assert.equal(relaunchCommand({ node: "node", root: PACKAGE_ROOT, cwd: () => PACKAGE_ROOT })[2].cwd, PACKAGE_ROOT);
+});
+
+// The real entry points, started in a system folder: a preload reports the
+// first folder the process moves to and ends it there, before it can open a
+// window or run a task. Electron is a stand-in whose every member does nothing.
+function firstMoveOf(t, entry, args = []) {
+  const home = folder(t);
+  const preload = `import { registerHooks } from "node:module";
+    const move = process.chdir.bind(process);
+    process.chdir = (path) => { move(path); console.log("moved " + process.cwd()); process.exit(0); };
+    const names = "app BrowserWindow WebContentsView ipcMain dialog Menu MenuItem shell clipboard crashReporter powerMonitor powerSaveBlocker net utilityProcess Notification screen session Tray nativeImage nativeTheme protocol webContents safeStorage systemPreferences desktopCapturer globalShortcut MessageChannelMain".split(" ");
+    const stub = "const nothing = new Proxy(function () {}, { get: (_, key) => key === Symbol.toPrimitive ? () => '' : key === 'then' ? undefined : nothing, apply: () => nothing, construct: () => nothing });"
+      + names.map((name) => "export const " + name + " = nothing;").join("") + "export default nothing;";
+    registerHooks({
+      resolve: (specifier, context, next) => specifier === "electron" ? { url: "stub:electron", format: "module", shortCircuit: true } : next(specifier, context),
+      load: (url, context, next) => url === "stub:electron" ? { format: "module", source: stub, shortCircuit: true } : next(url, context),
+    });`;
+  const run = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, join(PACKAGE_ROOT, entry), ...args],
+    { cwd: SYSTEM_START, encoding: "utf8", windowsHide: true, timeout: 60_000, env: { ...process.env, HOME: home, USERPROFILE: home } });
+  assert.match(run.stdout, /^moved /m, run.stderr);
+  assert.equal(run.stdout.trim().split("\n").at(-1).trim(), `moved ${home}`);
+}
+
+test("the desktop app itself leaves a system folder", (t) => firstMoveOf(t, "src/desktop/main.js"));
+test("the background scheduler itself leaves a system folder", (t) => firstMoveOf(t, "src/main.js", ["scheduler", "--sign-in"]));
 
 // A chat saved while Gizmo worked in System32: its first message asks.
 async function askedFor(saved) {

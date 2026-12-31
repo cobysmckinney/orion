@@ -12,7 +12,7 @@ import { recordDiagnostic } from '../diagnostics.js';
 import { LAUNCHED_AT_ENV } from './launch-timings.js';
 import { isEntryPoint } from '../entry-point.js';
 import { downloadRelease, extractZip, extractZipAsync, hashFile } from '../update/updater.js';
-import { isPlainDirectory } from '../update/versions.js';
+import { isInstalledCopy, isPlainDirectory } from '../update/versions.js';
 import { POWERSHELL_UTF8_OUTPUT, powerShellChildEnv, powerShellHost, standardMachineFolders, windowsSystemTool } from '../windows-system.js';
 import { asNodeEnvironment, isElectronExecutable } from '../launcher-executable.js';
 import { deleteEnv, envSource, readEnv, setEnv } from '../env-names.js';
@@ -699,11 +699,12 @@ async function launchAttached(electronArgs, { launchedAt } = {}) {
 }
 
 // The folder read() names, when it exists and is one to work in: never the
-// Windows folder, the install folder or a drive root (#1600).
+// Windows folder, an installed copy's folder or a drive root (#1600). A git
+// checkout at root is a project like any other and is kept.
 function workFolder(read, root) {
   try {
     const path = read();
-    return statSync(path).isDirectory() && !systemFolderKind(path, { installs: [root] }) ? path : null;
+    return statSync(path).isDirectory() && !systemFolderKind(path, { installs: isInstalledCopy(root) ? [root] : [] }) ? path : null;
   } catch { return null; }
 }
 

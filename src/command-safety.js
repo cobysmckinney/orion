@@ -1113,6 +1113,11 @@ const SEGMENT_RULES = [
     test: (a) => a.some((arg) => /keystroke|key code|\bclick\b|activate|system events/.test(arg)) && "AppleScript sends input or activates apps" },
   { category: "desktop_takeover", commands: ["screencapture", "scrot", "gnome-screenshot", "spectacle", "grim", "maim", "flameshot", "import", "screenshot"],
     label: SCREEN_LABEL, test: (a, ctx) => (ctx.name !== "import" || a.includes("-window")) && `${ctx.name} captures the screen` },
+  // Steps Recorder takes a screenshot at every click.
+  { category: "desktop_takeover", commands: ["psr"], label: SCREEN_LABEL, test: (a) => a.includes("/start") && "psr records screenshots of what you do" },
+  // ddagrab is a filter: the start of a filter graph or a part of one, not a file name or a help topic.
+  { category: "desktop_takeover", commands: ["ffmpeg", "ffplay"], label: SCREEN_LABEL,
+    test: (a, ctx) => a.some((arg) => /(?:^|[;,\]])\s*ddagrab(?=$|[\s=,;[@])/.test(arg)) && `${ctx.name} records the screen` },
 ];
 
 // Searches for the download rules. Each is global (g) so a search can start
@@ -1187,6 +1192,16 @@ const ruleMatches = (rule, text) => (rule.test ? rule.test(text) : rule.pattern.
 const HIDDEN_MEMBER_CALL = /(?:\.|::)\s*(?:\$[\w:{}]+|\([^()]*(?:\([^()]*\)[^()]*)*\))\s*(?:\(|\.\s*invoke\s*\()|\.\s*invokemember\s*\(/;
 const ocrWithHiddenCall = (flat) => flat.includes("windows.media.ocr") && HIDDEN_MEMBER_CALL.test(flat);
 
+// Screen captures of Python libraries and ffmpeg, as they are plainly
+// written. mss is also a word (and a unit), so only a Python import
+// statement, python -m mss or mss.mss() counts, never the name alone.
+const MSS_IMPORT = /(?:^|[\n;]|<<<|\s-\w*c\s)[ \t]*(?:import\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*mss(?:\.\w+)?\s*(?:$|[\n;,)#&|]|as\s)|from\s+mss(?:\.\w+)?\s+import\s)/;
+const MSS_CALL = /\bmss\.mss\s*\(|\bpy(?:thon[\d.]*)?(?:\.exe)?\s(?:[^\n;|&]{0,200}\s)?-m\s+mss(?![\w.-])/;
+const FFMPEG_SCREEN_INPUT = /(?:^|[\s,[(])-f[\s,]+(?:gdigrab|x11grab|kmsgrab)(?![\w.-])/;
+const libraryCapturesScreen = (flat) => inOrder(flat, /\bimagegrab\b/g, /\bgrab\s*\(/g) || /\bimagegrab\.grab\b/.test(flat)
+  || inOrder(flat, /\bpyautogui\b/g, /\bscreenshot\s*\(/g) || MSS_IMPORT.test(flat) || MSS_CALL.test(flat)
+  || (/\bff(?:mpeg|play)\b/.test(flat) && FFMPEG_SCREEN_INPUT.test(flat));
+
 // Patterns over the flattened, lowercased whole command (quotes removed and
 // string concatenation joined), for things that span commands or live in
 // .NET/COM calls.
@@ -1237,6 +1252,8 @@ const TEXT_RULES = [
     reason: "takes a screenshot or reads the screen, which Gizmo does not do" },
   { category: "desktop_takeover", label: SCREEN_LABEL,
     test: ocrWithHiddenCall, reason: "runs OCR beside a call whose name is not written in the command, which could capture the screen" },
+  { category: "desktop_takeover", label: SCREEN_LABEL,
+    test: libraryCapturesScreen, reason: "takes a screenshot or records the screen, which Gizmo does not do" },
   { category: "destructive", label: "Deletes files recursively",
     pattern: /io\.directory\]::delete\s*\([^)]*,\s*\$?true|filesystem\]::deletedirectory\s*\(|deletedirectory\s*\(/, reason: "deletes a folder tree through .NET" },
   { category: "destructive", label: "Clears event logs",
