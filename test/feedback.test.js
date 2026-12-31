@@ -11,10 +11,12 @@ const { APPROVALS_PATH, CONFIG_PATH, CONFIG_DIR, PACKAGE_ROOT } = await import("
 const { createAgent } = await import("../src/agent.js");
 const { final, callsWith, recordingProvider } = await import("./helpers/model-replies.js");
 const { currentRelease } = await import("../src/update/release.js");
-const { FEEDBACK_URL, ISSUES_URL, prepareReport, publicVersion } = await import("../src/feedback/report.js");
+const { FEEDBACK_URL, ISSUES_URL, TECHNICAL_SCHEMA, prepareReport, publicVersion } = await import("../src/feedback/report.js");
 const { default: feature } = await import("../src/features/feedback.js");
 const { technicalFacts } = await import("../src/feedback/technical.js");
 const { createTelemetry } = await import("../src/telemetry.js");
+const { ALL_TOOL_DEFINITIONS } = await import("../src/tool-definitions.js");
+const { featureList } = await import("../src/features/index.js");
 const { availableToSubagents } = await import("../src/agent/subagents.js");
 const { approvalView } = await import("../src/desktop/renderer/chat-store.js");
 const { approvalText } = await import("../src/terminal-ui-shared.js");
@@ -268,6 +270,25 @@ test("Gizmo adds the step that failed in this chat, and nothing about what it wo
   assert.doesNotMatch(without.prompts[0].request.approval_text, /technical facts/i);
 });
 
+test("a new conversation's report leaves out what failed in the one before", async t => {
+  const calls = t.mock.method(globalThis, "fetch", async (_url, init) =>
+    Response.json({ number: 7, digest: JSON.parse(init.body).digest }, { status: 201 }));
+  process.env.TOOL_MODE = "native";
+  writeFileSync(CONFIG_PATH, baseConfig);
+  const flow = recordingProvider(callsWith("read_file", { path: "missing.txt" }), final("Not there."),
+    callsWith("load_tools", { groups: ["feedback"] }), callsWith(tool, bug), final("Done."));
+  const agent = fixture.quitAfter(createAgent(recordingUi({ confirmTool: () => true }), {
+    executeLlmCall: flow.api, loadCustomTools: async () => [], processHooks: false }));
+  await agent.start();
+  await agent.submit("Read missing.txt.");
+  await agent.submit("/new");
+  await agent.submit("Report this to Gizmo.");
+  await agent.quit();
+  const { technical } = JSON.parse(calls.mock.calls[0].arguments[1].body);
+  assert.equal(technical.tool_calls, "native tool calls");
+  assert.equal(technical.failed_steps, undefined);
+});
+
 test("the facts shown are the facts sent, even when more fails before the answer", async t => {
   const calls = t.mock.method(globalThis, "fetch", async (_url, init) =>
     Response.json({ number: 7, digest: JSON.parse(init.body).digest }, { status: 201 }));
@@ -315,6 +336,11 @@ test("a chat remembers what failed and who asked, not what the user refused or s
   telemetry.toolFinished({ name: "run_shell" }, { exit_code: 3, stderr: privateText }, 1);
   telemetry.toolFinished({ name: "run_shell" }, { error: `Timed out for ${privateText}` }, 1);
   telemetry.toolFinished({ name: "edit_file" }, { error: "User denied this operation", denied: true, not_executed: true }, 1);
+  // Held back by a follow-up message, a rule or a guard, or stopped by the user.
+  for (const held of [{ blocked_by_update: true }, { approval_status: "blocked" }, { blocked_by_running: true }]) {
+    telemetry.toolFinished({ name: "edit_file" }, { error: "Not executed", not_executed: true, ...held }, 1);
+  }
+  telemetry.toolFinished({ name: "run_shell" }, { error: "Cancelled", cancelled: true }, 1);
   telemetry.toolFinished({ name: "read_file" }, { content: privateText }, 1);
   telemetry.approvalAsked({ name: "run_shell", args: { command: privateText } });
   telemetry.requestFinished("Needs attention", Object.assign(new Error(privateText), { failureKind: "rate_limit" }));
@@ -327,4 +353,15 @@ test("a chat remembers what failed and who asked, not what the user refused or s
   assert.ok(!JSON.stringify(trouble).includes(privateText));
   for (let n = 0; n < 100; n++) telemetry.approvalAsked({ name: "run_shell" });
   assert.equal(telemetry.recentTrouble().approvals.length, 40);
+  telemetry.compacted({});
+  assert.equal(telemetry.recentTrouble().compactions, 1);
+  telemetry.forgetTrouble();
+  assert.deepEqual(telemetry.recentTrouble(), { steps: [], requests: [], approvals: [], compactions: 0 });
+});
+
+test("a report can name every built-in tool", () => {
+  const named = new Set(TECHNICAL_SCHEMA.properties.failed_steps.items.properties.tool.enum);
+  const builtIn = [...ALL_TOOL_DEFINITIONS, ...featureList().flatMap(({ definitions }) => definitions ?? [])].map(item => item.function.name);
+  assert.deepEqual([...new Set(builtIn)].filter(name => name !== tool && !named.has(name)), [],
+    "add a new built-in tool to TOOLS in src/feedback/report.js");
 });

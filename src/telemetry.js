@@ -25,6 +25,12 @@ function toolAction(tool) {
 // included): counts only. A reply without usage adds nothing.
 const NO_TOKENS = Object.freeze({ prompt: 0, cached: 0, cacheWrite: 0, completion: 0 });
 
+// Gizmo held the call back: the user, a rule, a follow-up message or another
+// guard decided so. That is a decision, not a fault.
+const HELD_BACK = new Set(["denied", "blocked", "skipped"]);
+const heldBack = result => Boolean(result?.denied) || HELD_BACK.has(result?.approval_status)
+  || Object.keys(result ?? {}).some(key => key.startsWith("blocked_by_"));
+
 function addTokens(totals, usage) {
   const counts = normalizeUsage(usage);
   if (!counts) return;
@@ -38,7 +44,8 @@ export function createTelemetry() {
   const timeline = [];
   let request = null;
   let compactions = 0;
-  const trouble = { steps: [], requests: [], approvals: [] };
+  const noTrouble = () => ({ steps: [], requests: [], approvals: [], compactions: 0 });
+  let trouble = noTrouble();
   const remember = (list, item) => { if (list.push(item) > TROUBLE_LIMIT) list.shift(); };
 
   return {
@@ -84,9 +91,8 @@ export function createTelemetry() {
       }
       timeline.push({ at: entry.at, request: request?.id, tool: entry.tool, action: entry.action, ok, duration_ms: durationMs, failure: entry.failure });
       if (timeline.length > TIMELINE_LIMIT) timeline.shift();
-      // A refusal by the user or a rule is a decision, not a fault. An exit
-      // code or an unknown outcome says more than "other".
-      if (!ok && !result?.denied) {
+      // An exit code or an unknown outcome says more than "other".
+      if (!ok && !heldBack(result) && entry.failure !== "cancelled") {
         const unnamed = entry.failure === "other";
         remember(trouble.steps, { tool: entry.tool, code: entry.error_code,
           failure: unnamed && state === "outcome_unknown" ? state : unnamed && result?.exit_code ? "command_failed" : entry.failure });
@@ -97,6 +103,7 @@ export function createTelemetry() {
 
     compacted(details) {
       compactions++;
+      trouble.compactions++;
       recordDiagnostic("context_compacted", { request: request?.id, ...details });
     },
 
@@ -116,8 +123,12 @@ export function createTelemetry() {
     // Tool names, failure kinds and system error codes, never their text.
     recentTrouble() {
       return { steps: trouble.steps.map(item => ({ ...item })), requests: trouble.requests.map(item => ({ ...item })),
-        approvals: [...trouble.approvals], compactions };
+        approvals: [...trouble.approvals], compactions: trouble.compactions };
     },
+
+    // Another conversation starts or is resumed here: a report from it must
+    // not carry what failed in the one before.
+    forgetTrouble() { trouble = noTrouble(); },
 
     snapshot(extra = {}) {
       return {
