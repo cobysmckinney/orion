@@ -12,7 +12,7 @@ const COMMAND = MAC ? 'meta' : 'control';
 const PAUSE_MS = 1_900;
 const HELD = /Click, or pause and press Tab\.$/;
 
-export async function checkPromptKeyboard({ app, BrowserWindow, window, webContents, osFocus, session, profile, js, until, click, shot, browserState, selectedChat }) {
+export async function checkPromptKeyboard({ app, BrowserWindow, ipcMain, window, webContents, osFocus, session, profile, js, until, click, shot, browserState, selectedChat }) {
   const server = await signInServer();
   const { at, state } = server, site = session.fromPath(profile);
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -344,10 +344,26 @@ export async function checkPromptKeyboard({ app, BrowserWindow, window, webConte
       await ask(page, at('basic.sign-in.test'), true);
       await fill('ha', 'half');
       const again = new Promise(resolve => window.webContents.once('did-finish-load', resolve));
-      window.webContents.reload();
-      await again;
-      if (!osFocus) await js('document.hasFocus = () => true; 1');
-      await until(`!!document.getElementById('input') && !!${prompt}`);
+      // The window hears of the browser late: its message box is there first.
+      const channel = 'orion:browser:state', answer = ipcMain._invokeHandlers.get(channel);
+      let tell;
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(channel, (...asked) => new Promise(resolve => { tell = () => resolve(answer(...asked)); }));
+      try {
+        window.webContents.reload();
+        await again;
+        if (!osFocus) await js('document.hasFocus = () => true; 1');
+        await until("!!document.getElementById('input')");
+        await pause(300);
+        assert.notEqual(await js('document.activeElement?.id'), 'input', `${what}: the message box waits to know`);
+        await write('way');
+        assert.equal(await value('#input'), '', `${what}: nothing is typed before it knows`);
+        tell();
+      } finally {
+        ipcMain.removeHandler(channel);
+        ipcMain._invokeHandlers.set(channel, answer);
+      }
+      await until(`!!${prompt}`);
       await pause(300);
       assert.notEqual(await js('document.activeElement?.id'), 'input', `${what}: the message box does not take the keyboard`);
       await write('way');

@@ -487,6 +487,43 @@ test("nobody is there to sign in: an unattended run, or a closed window, reports
   assert.match((await browser.run("press", { tab: tab.id, key: "Tab" }, {})).note, /later\.example asks the user to sign in, and Gizmo's window is closed/);
 }));
 
+// The browser's quit waits for the profiles that clear their sign-ins (#1607).
+// The window may still be open then: Windows is signing out.
+test("a waiting prompt does not hold up a quit, and nothing gets the keyboard then", { skip }, async () => {
+  const { setClearsOnQuit } = await import("../src/browser/clear-on-quit.js");
+  const sent = [];
+  await setClearsOnQuit(null, true);
+  try {
+    await withBrowser("quitting", async (browser) => {
+      browser.attachWindow(new StandInWindow());
+      browser.user.setBounds({ x: 0, y: 0, width: 600, height: 400 });
+      const waiting = await openTab(browser, "https://waits.example/");
+      const asked = challenge(waiting.contents, { url: "https://waits.example/" });
+      const answered = await openTab(browser, "https://answered.example/");
+      const replied = challenge(answered.contents, { url: "https://answered.example/" });
+      browser.user.signIn(answered.id, answered.shown().id, NAME, PASSWORD);
+      const tab = await openTab(browser, "https://quiet.example/");
+      assert.equal(browser.user.focusPage(tab.id), true, "before the quit it can be given");
+      await settle(2);
+      [focused.length, sent.length] = [0, 0];
+      const pages = created.filter((contents) => !contents.isDestroyed());
+      const began = performance.now(), quit = browser.quit();
+      assert.deepEqual(asked.answers, [[]], "cancelled at once, without a name or password");
+      assert.deepEqual(replied.answers, [[NAME, PASSWORD]]);
+      const late = challenge(answered.contents, { url: "https://answered.example/", details: { firstAuthAttempt: false } });
+      ended("onErrorOccurred", waiting.contents, "https://waits.example/");
+      for (const contents of pages) { contents.emit("render-process-gone", {}, { reason: "killed" }); contents.emit("focus"); }
+      for (const { id } of [waiting, answered, tab]) assert.throws(() => browser.user.focusPage(id), /tab/i);
+      assert.throws(() => browser.user.signIn(waiting.id, "s1", NAME, PASSWORD), /tab/i);
+      await quit;
+      assert.ok(performance.now() - began < 1_000, "nothing waits for the user");
+      assert.deepEqual([late.prevented, late.answers], [false, []], "Electron cancels a later one");
+      assert.deepEqual(focused, []);
+      assert.deepEqual(sent.filter(({ type }) => type === "browser-page-focus"), []);
+    }, { send: (event) => sent.push(event) });
+  } finally { await setClearsOnQuit(null, false); }
+});
+
 test("a chat out of view is marked, and only its own panel can answer", { skip }, async () => {
   const requests = [];
   await withBrowser("chats", async (browser) => {

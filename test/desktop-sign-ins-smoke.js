@@ -11,7 +11,8 @@
 //                          a chat finishes without a window  signed out
 //                          quit again before that chat ends  signed out
 //                          a page and a worker that go on    signed out
-//                          storing cookies as Gizmo quits
+//                          storing cookies as Gizmo quits, and
+//                          a site's sign-in prompt still open (#1606)
 //   setting off again      quit                              still signed in
 // It also reads the profile's files: after a kill the session is still
 // there, after every other end it is gone before the next start.
@@ -40,8 +41,9 @@ self.addEventListener('message', event => event.waitUntil((async () => {
 })()));`;
 
 // The website and, under /v1, the model. visits: what "/" was asked with.
+// asks: the credentials "/ask" got, null for none.
 function startSite() {
-  const visits = [];
+  const visits = [], asks = [];
   let release = () => {};
   const page = (response, body, headers = {}) => { response.writeHead(200, { 'Content-Type': 'text/html', ...headers }); response.end(`<!doctype html>${body}`); };
   const server = createServer((request, response) => {
@@ -63,6 +65,12 @@ function startSite() {
       </script>`);
       return;
     }
+    if (pathname === '/ask') {
+      asks.push(request.headers.authorization ?? null);
+      response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="left open"', 'Content-Type': 'text/html' });
+      response.end('<!doctype html><title>Refused</title>');
+      return;
+    }
     if (pathname === '/login') {
       page(response, `<title>Signing in</title><script>
         localStorage.setItem('token', '${STORED}');
@@ -81,7 +89,7 @@ function startSite() {
     }
     response.writeHead(404); response.end();
   });
-  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve({ server, visits, address: `http://127.0.0.1:${server.address().port}`, answer: () => release() })));
+  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve({ server, visits, asks, address: `http://127.0.0.1:${server.address().port}`, answer: () => release() })));
 }
 
 // Ends a process and every process it started, at once, as a crash would.
@@ -193,14 +201,18 @@ async function runSignInsSmoke() {
     await impatient.finished();
     assert.equal(holdsSession(profile), false, 'after a quit while a chat was still at work without a window');
 
-    const stuck = await start('after a second quit', { signedIn: false, signIn: true, stuck: true, end: 'quit' });
+    const stuck = await start('after a second quit', { signedIn: false, signIn: true, stuck: true, ask: true, end: 'quit' });
+    const { at } = await stuck.wait('asking');
     await stuck.finished();
+    assert.ok(Date.now() - at < 15_000, 'an open sign-in prompt does not hold up the quit');
+    assert.deepEqual(site.asks, [null], 'the prompt was not answered');
+    assert.equal(stuck.messages.has('page-focused'), false, 'no page got the keyboard as Gizmo quit');
     assert.equal(holdsSession(profile), false, 'after a quit with a page and a worker that go on');
     assert.equal(clearings(dataDir).at(-1), 'quit cleared', 'recorded');
 
     await (await start('after a quit with a stuck page', { signedIn: false, set: false, signIn: true, end: 'quit' })).finished();
     await (await start('after a quit with the setting off again', { signedIn: true, end: 'quit' })).finished();
-    console.log('Desktop sign-ins smoke passed: kept with the setting off; gone after a quit, a kill, a restart for an update, a finish in the background, a quit before that and a quit with a stuck page, before any page loaded.');
+    console.log('Desktop sign-ins smoke passed: kept with the setting off; gone after a quit, a kill, a restart for an update, a finish in the background, a quit before that and a quit with a stuck page and an open sign-in prompt, before any page loaded.');
   } finally {
     site.server.closeAllConnections();
     site.server.close();

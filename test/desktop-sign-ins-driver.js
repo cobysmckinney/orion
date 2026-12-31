@@ -8,6 +8,7 @@
 //            starts nothing here); background (a chat finishes without the
 //            window); quit-again (asked to quit once more before it has)
 //   stuck    open a page and a worker that never stop storing cookies
+//   ask      open a page that asks for a name and password, and leave it asking
 import { app, BrowserWindow, session, webContents } from 'electron';
 import childProcess from 'node:child_process';
 import module, { syncBuiltinESMExports } from 'node:module';
@@ -91,7 +92,21 @@ async function drive() {
   if (phase.look) await look();
   if (phase.end === 'wait') { say('ready-to-kill'); return; }
   if (phase.end === 'update') { await js('window.orion.updates.retry().catch(error => { throw new Error(error.message); })'); return; }
+  const prompted = () => until(() => js("!!document.querySelector('.browser-sign-in')"), 'the sign-in prompt');
+  let asking;
+  if (phase.ask) {
+    // First, and by another name: the stuck page and worker hold up what is asked after them.
+    await js("document.getElementById('browser-toggle').click()");
+    asking = await js(`window.orion.browser.open(${JSON.stringify(site.replace('127.0.0.1', 'localhost') + '/ask')}, ${JSON.stringify(chat)})`);
+    await prompted();
+  }
   if (phase.stuck) { await visit('/stuck', /^Ready$/); await sleep(1_000); }
+  if (phase.ask) {
+    await js(`window.orion.browser.activate(${JSON.stringify(asking)})`);
+    await prompted();
+    for (const contents of webContents.getAllWebContents()) if (contents !== window.webContents) contents.on('focus', () => say('page-focused'));
+    say('asking', { at: Date.now() });
+  }
   if (phase.end === 'background' || phase.end === 'quit-again') {
     await js(`window.orion.chats.submit(${JSON.stringify(chat)}, 'Take your time')`);
     await until(() => js("!!document.querySelector('.turn-active')"), 'the chat at work');
