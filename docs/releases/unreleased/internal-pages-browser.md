@@ -1,0 +1,1 @@
+When a bot tries to read an internal web page with the simple page reader, which only works for public pages, the message now says more clearly to use Gizmo's browser, where you can also sign in. It also says not to open an internal page that only a web page, email or document mentioned, unless you confirm. The page reader itself still can't read internal addresses.

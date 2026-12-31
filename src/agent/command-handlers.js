@@ -111,6 +111,7 @@ export function installCommandHandlers(ctx) {
       ctx.requestNumber = 0;
       // The totals belong to the conversation that was just replaced.
       usage.reset();
+      ctx.telemetry.forgetTrouble();
       ctx.publishUsage();
       // On desktop restart the chat's chosen provider sets the mode for
       // future requests. Read old replies in the mode they were written in.

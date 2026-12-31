@@ -271,6 +271,7 @@ export function installToolDispatch(ctx) {
       // be waiting in it for exactly the decision the user just made.
       return await ctx.promptSerially(async () => {
         if (refused()) return false;
+        telemetry.approvalAsked(request);
         turn.current.approvalOpen = true;
         let answer;
         try { answer = await ctx.ui.confirmTool(request, options); } finally { turn.current.approvalOpen = false; }
@@ -316,7 +317,10 @@ export function installToolDispatch(ctx) {
       // A subagent's calls are its parent chat's.
       chatId: ctx.chatId,
       // A new task cannot grant itself more access than its creator.
-      approvalMode: () => ctx.currentMode() };
+      approvalMode: () => ctx.currentMode(),
+      // What failed lately in this conversation and how it reaches its model: names
+      // and kinds only (src/telemetry.js), never arguments, results or text.
+      workFacts: () => ({ ...telemetry.recentTrouble(), toolMode: ctx.toolMode, profile: ctx.requestProfile(ctx.toolMode, {}).id }) };
     // A frame's own policy (a subagent's access, budget, desktop claim) is
     // checked before anything else, so a refused call never asks the user.
     const refused = readOnlyRefusal(turn, tool) ?? turn.admit?.(tool);
