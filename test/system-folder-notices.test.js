@@ -183,6 +183,28 @@ test("a bot and its two tasks each keep their own history", async () => {
   }
 });
 
+test("switching a bot's separate folder on and off keeps the history of the bot and its tasks", async () => {
+  const bot = makeBot({ workspace, computer: shared });
+  const task = addJob({ botId: bot.id, name: "Its task", schedule: "every 2h", prompt: "Look." });
+  const ids = [bot.id, task.id];
+  for (const id of ids) await runNow(id, { item: `first-${id}` });
+  await changeBotComputer(bot.id, { ownFolder: false, ownBrowser: true });
+  for (const id of ids) assert.ok(taskHistory(id).verified, "a change of the browser profile alone moves nothing");
+  for (const [ownFolder, item] of [[true, "second"], [false, "third"]]) {
+    const from = findJob(bot.id).workspace;
+    await changeBotComputer(bot.id, { ownFolder, ownBrowser: true });
+    for (const id of ids) {
+      assert.notEqual(findJob(id).workspace, from);
+      const { processed, verified } = taskHistory(id);
+      assert.deepEqual([processed?.at(0), verified], [`first-${id}`, null]);
+      const { first, result } = await runNow(id, { item: `${item}-${id}` });
+      assert.match(first, new RegExp(`first-${id}`), "the next run knows what was processed");
+      assert.equal(result.outcome, "Finished");
+    }
+  }
+  for (const id of ids) assert.deepEqual(taskHistory(id).processed, ["first", "second", "third"].map(item => `${item}-${id}`));
+});
+
 test("history that did not belong to the task stays unused, also when it was made in the home folder", async () => {
   const task = makeTask();
   await runNow(task.id, { item: "order-17" });

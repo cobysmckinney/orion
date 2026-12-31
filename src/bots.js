@@ -21,6 +21,7 @@ import { pruneFileChanges } from "./file-undo-store.js";
 import { checkBotQueues } from "./task-queue.js";
 import { openWorkStore } from "./open-work.js";
 import { addsTaskProgress } from "./task-notes.js";
+import { withMovedHistory } from "./task-continuity.js";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { workspaceDirectory } from "./workspace.js";
@@ -343,8 +344,9 @@ export async function changeBotComputer(id, settings, checkIdle, waitForDownload
     const bot = check(jobs);
     checkIdle?.(wait);
     const chosen = chosenSystemFolder(bot, choice, settings.systemFolder);
-    profile = { ...applyComputerChoice(bot, choice), ...(chosen && { system_folder_ok: chosen }) };
-    return jobs.map(job => job === bot ? profile : job.ownerBotId === id ? { ...job, workspace: profile.workspace } : job);
+    const { computer, workspace } = applyComputerChoice(bot, choice);
+    profile = { ...withMovedHistory(bot, workspace), computer, ...(chosen && { system_folder_ok: chosen }) };
+    return jobs.map(job => job === bot ? profile : job.ownerBotId === id ? withMovedHistory(job, workspace) : job);
   });
   return profile;
 }
