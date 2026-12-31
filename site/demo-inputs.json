@@ -122,7 +122,7 @@
     "src/desktop/renderer/StartingTools.jsx": "c8eb4419bcc4a1f032c244abcc7e6d27bc49341b4d7c778beaf998c2f2b8796c",
     "src/desktop/renderer/SubagentsSettings.jsx": "3b870347f9dd6c4b4b3ebab738a361d864785947b7c8e6443959562d8a69c939",
     "src/desktop/renderer/SuggestionInput.jsx": "7f5fd0c1c6d61769da042dfe92ec092d383c63f2c9061ded34f8004b65c21439",
-    "src/desktop/renderer/SystemFolderNotice.jsx": "93494e5007a75a9ff80b2546c8891e6a8aa8eed2fdfb9b631133b8b3e296d3d1",
+    "src/desktop/renderer/SystemFolderNotice.jsx": "008f861355a861d77afaef7ea274839b09f66ac8e298b5f53951f69d4b9ecd4a",
     "src/desktop/renderer/TaskQueue.jsx": "e775c5338d6a5649278c4240c45a6baaf324b00ee1c812e3b8c6d3bd1bd39448",
     "src/desktop/renderer/TaskThread.jsx": "4d9e421f9b6a954f3e04b0817778fa3a4c8e56ec4460eb61ff4f5157a71bc58a",
     "src/desktop/renderer/Tour.jsx": "66ea85508fc038eca84898cf873423dbc64fd31af214d2dc11b706bc6fbad2b3",
@@ -267,9 +267,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
+    "assets/index-Cv44NizB.js": "31300b734831095be7d11abafdedfd78e292677595992b9370580bcf4b7d6079",
     "assets/index-M6w8kzk1.css": "3af1ce230eec185bc414413da70e1099194f29c98152d7e18190055c4975635a",
-    "assets/index-SxeVI22t.js": "17161d07d52c228692c8c67df54e947dca5f5c427f74c05c3e8ab15377602b18",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "0703265044c5a2c0d50a91a6da8c5ec2aad37849aca2a58ad601c29e00fc6c0d"
+    "index.html": "8bcf73fbf8312b02f772ee52aea75347e5275e600639610076c3bb0e241e4233"
   }
 }
