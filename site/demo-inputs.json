@@ -179,7 +179,7 @@
     "src/desktop/renderer/history.css": "8afc1db2c1d0ae48e78f0c4b26ed6ada5fdbffe1a2907a8a364da8a5f26c845e",
     "src/desktop/renderer/latest-only.js": "2caba71e80533f427d1f17728dd67fc91d63bcf2132ae232963c2583b35fe717",
     "src/desktop/renderer/learning-view.js": "d0dbafb6544acca8617fa34d76d78af669fec6d3ea117a931abe99dd245a8abf",
-    "src/desktop/renderer/load-page.js": "2ec21dc99350309456e3275145b78de2b9e08cac4015178972598653dfa65150",
+    "src/desktop/renderer/load-page.js": "53ca78aaafc5eadcf3b89b91b783cb77deaafa402fce6e4c8cd071c6d49c9880",
     "src/desktop/renderer/main.jsx": "e89f8737e556a64614cc65ff5033a3cd30c74d3dabfa57c9ad27c54e7648969f",
     "src/desktop/renderer/memory-view.js": "613fc06793082419d774d3c3ff1fa5ac9bd207a7f00e9401c1edfefb81c0a3ba",
     "src/desktop/renderer/message-input.js": "9f6a2a4247a2367c447fe2dc6e9aba9ec9be86faaf5336bf532822afc92c69f9",

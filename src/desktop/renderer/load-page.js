@@ -1,7 +1,6 @@
 // The browser's methods with which the user loads a page. The page then gets
 // the keyboard, by the one rule in prompt-keyboard.js, once it is there.
 import { keyboard } from './prompt-keyboard.js';
-
 import { api } from './chat-actions.js';
 
 // The only way a page gets the keyboard without a click in it.
