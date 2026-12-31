@@ -522,7 +522,7 @@ export function decideApproval(tool, { readOnly, confirmTools, approval, rules =
     if (rule?.decision !== "ask" && tool.name === "run_shell" && exactAllowRule(rules, tool, scope)) return { decision: "allow", source: "rule", risk };
     return asks(rule?.decision === "ask" ? "rule" : "risk", { risk });
   }
-  if (approval === "never") return { decision: "allow", source: "builtin" };
+  if (approval === "never" || (approval === "granted" && rule?.decision !== "ask")) return { decision: "allow", source: "builtin" };
   if (rule) return rule.decision === "ask" ? asks("rule") : { decision: rule.decision, source: "rule" };
   if (readOnly || !confirmTools) return { decision: "allow", source: "default" };
   return asks("default");

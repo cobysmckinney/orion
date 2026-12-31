@@ -10,6 +10,7 @@ import { FolderSettings } from './FolderSettings.jsx';
 import { StartingTools } from './StartingTools.jsx';
 import { SystemFolderNotice } from './SystemFolderNotice.jsx';
 import { MemoryPage } from './MemoryPage.jsx';
+import { SharedResults, useSharedResultsLab } from './SharedResults.jsx';
 import { Trackers } from './Trackers.jsx';
 import { SkillsPage } from './SkillsPage.jsx';
 import { EditorDialog } from './EditorForm.jsx';
@@ -24,11 +25,14 @@ import { orion, botChatAfterSave, FOLDER_SETTINGS, libraryOwnerProps } from './b
 const api = window.orion;
 
 function BotDetails({ bot, section, profile, skills, memory, trackers, refresh, onComputer, onFolder, onEditTask, children }) {
-  const [tab, setTab] = useState(section);
+  const [chosen, setTab] = useState(section);
+  const sharing = useSharedResultsLab(api, refresh);
   const [visited, setVisited] = useState([section]);
   const primary = bot.id === orion.id;
   const sections = { profile: 'Profile', tasks: 'Tasks', memory: 'Memory', skills: 'Skills', trackers: 'Trackers',
-    ...(!primary && { tools: 'Starting tools' }), computer: FOLDER_SETTINGS };
+    ...(sharing && { shared: 'Shared results' }), ...(!primary && { tools: 'Starting tools' }), computer: FOLDER_SETTINGS };
+  // A Lab turned off meanwhile takes its tab with it.
+  const tab = sections[chosen] ? chosen : 'profile';
   function select(next) {
     setTab(next);
     if (!visited.includes(next)) setVisited([...visited, next]);
@@ -53,6 +57,7 @@ function BotDetails({ bot, section, profile, skills, memory, trackers, refresh, 
     {visited.includes('skills') && <div hidden={tab !== 'skills'}>{skills}</div>}
     {visited.includes('memory') && <div hidden={tab !== 'memory'}>{memory}</div>}
     {visited.includes('trackers') && <div hidden={tab !== 'trackers'}>{trackers}</div>}
+    {sharing && visited.includes('shared') && <div hidden={tab !== 'shared'}><SharedResults api={api} bot={bot} botId={primary ? null : bot.id} refresh={refresh} /></div>}
     {visited.includes('tools') && <div hidden={tab !== 'tools'}><StartingTools api={api} bot={bot} refresh={refresh} /></div>}
     <div hidden={tab !== 'computer'}><FolderSettings api={api} bot={bot} active={tab === 'computer'} onSave={onComputer} onFolder={onFolder} /></div>
     {tab === 'tasks' && <>

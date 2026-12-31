@@ -2141,6 +2141,9 @@ try {
     await checkBotStart({ js, until, click: clickBot, open: label => botOptions(id, label), shot, bot, dialog,
       back: async () => { await clickBot('#place-back'); await until("!document.querySelector('.bots-page')"); },
       chatId: await js('window.orion.chats.list().then(view => view.activeChatId)') });
+    const { checkSharedResults } = await import('./helpers/shared-results-smoke.js');
+    await checkSharedResults({ js, until, click: clickBot, open: label => botOptions(id, label), shot, bot,
+      back: async () => { await clickBot('#place-back'); await until("!document.querySelector('.bots-page')"); } });
     await botOptions(id, 'Scheduled tasks');
     const mission = '.row[data-task-id="' + id + '"]';
     await clickBot(mission + ' [title="Pause schedule"]');

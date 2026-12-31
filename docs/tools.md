@@ -218,6 +218,15 @@ These checks belong to the checklist tools. `edit_file`, `run_shell` and other f
 
 A checklist with a document type declaration, custom entities or an encoding other than UTF-8 or UTF-16 is refused. Reading one never opens another file or a web address.
 
+## Shared results
+
+These belong to [Shared results](desktop.md#shared-results), a Lab that ships switched off. A bot has them only when you gave it a part in a result.
+
+- `shared_result_read(result_id?, version?)` without arguments lists what this bot may read or publish. With an id it returns one version whole: summary, data, sources, who published it, when, its age and whether it is out of date. The content is marked as untrusted data from another bot.
+- `shared_result_publish(result_id, summary, data?, sources?)` adds a version to a result that this bot or task publishes. It is refused above 8,000 characters and says when it replaced a password or key. It runs unattended without asking, because you chose the publisher, unless one of your rules asks or blocks.
+
+No tool creates or deletes a result or changes its readers. Subagents never get these tools.
+
 ## Optional skill tools
 
 These helpers do calculations or interpret supplied evidence on this computer. They appear for the selected bot when you turn on the corresponding [optional skill](skills-and-subagents.md#optional-skills). The conversation, including inputs and results, can still go to the model provider.

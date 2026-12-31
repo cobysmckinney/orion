@@ -9,6 +9,7 @@ import { resetTaskHistory, taskHistory } from '../task-continuity.js';
 import { decideWaiting, endChangedWaits } from './waiting-runs.js';
 import { recordDiagnostic } from '../diagnostics.js';
 import { createBriefDecisions } from '../brief-decisions.js';
+import { createSharedResultFromDesktop, removeSharedResultFromDesktop, setSharedExpiryFromDesktop, setSharedReaderFromDesktop, sharedResultsView, sharedResultVersions } from './shared-results.js';
 import { setStartingTool, startingToolsView } from './starting-tools.js';
 
 // One pending switch per bot. The editor can abandon its own wait without
@@ -109,6 +110,12 @@ export function installAutomationHandlers({ handle, chats, specialties, onBotDel
   handle('bot-folder', (id, taskId) => openWorkingFolder(bots.botFolder(id, taskId)));
   handle('bot-starting-tools', id => startingToolsView(id));
   handle('bot-starting-tool-set', (id, group, on) => setStartingTool(id, group, on));
+  handle('shared-results', botId => sharedResultsView(botId));
+  handle('shared-result-versions', id => sharedResultVersions(id));
+  handle('shared-result-create', createSharedResultFromDesktop);
+  handle('shared-result-reader', setSharedReaderFromDesktop);
+  handle('shared-result-expiry', setSharedExpiryFromDesktop);
+  handle('shared-result-remove', removeSharedResultFromDesktop);
   handle('bot-instruction-history', id => bots.instructionHistoryView(id));
   handle('bot-restore-instructions', (id, version, revision, undo) => bots.restoreInstructionsFromDesktop(id, version, revision, undo));
   handle('bot-action', async (id, action, payload) => {
