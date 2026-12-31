@@ -21,13 +21,18 @@ const NEAR_DUPLICATE = 0.75;
 
 const words = text => new Set(text.split(" "));
 // Words that name a value's slot rather than another subject.
-const SLOTS = words("host server machine computer name address location site current currently now new");
+const SLOTS = words("host server machine computer name address location site current currently now new environment env");
 // "The backup host" and "the host" are two things; so are these in what is said.
 const LIMITS = words("backup secondary second spare test staging temporary old former except unless until during when if only planned next last some");
 // The same service in two environments is two things. A fact that names none
-// is about production.
-const ENVIRONMENTS = new Map(["|prod|production|live", "dev|development", "test|testing|qa", "staging|preprod", "uat|acceptance", "reporting",
-  "training", "demo", "sandbox", "recovery"].flatMap(line => line.split("|").map((word, _, group) => [word, group[0]])));
+// is about production. Words of the second list are often said in passing.
+const environments = list => list.flatMap(line => line.split("|").map((word, _, group) => [word, group[0]]));
+const CLEAR = new Map(environments(["|prod|production", "development|dev", "test|qa", "staging|preprod", "acceptance|uat", "sandbox"]));
+const LOOSE = new Map(environments(["test|testing", "reporting", "training", "demo", "recovery"]));
+const ENVIRONMENTS = new Map([...LOOSE, ...CLEAR]);
+// What may stand between an environment and its thing ("the test environment
+// database") or follow it ("for testing purposes").
+const FILLERS = words("environment env system systems instance cluster area purposes server host machine");
 const LINK = /(?<![\p{L}\p{N}_-])(?:(is|are|=|equals?|remains?|stays?|moved to)|(was|were|had|used to)|(runs?|lives?|sits?|resides?)|(uses?|has|have|includes?|contains?|supports?|needs?|requires?|owns?|manages?|likes?|works?|knows?|covers?|serves?|handles?|drinks?|speaks?)|(starts?|begins?|ends?|opens?|closes?|expires?|renews?|costs?|takes?|keeps?|leaves?|arrives?|happens?|meets?|reports?|sends?|goes|go|prefers?|wants?|allows?|blocks?|listens?|points?|connects?|exports?|signs?))(?![\p{L}\p{N}_-])|:(?=\s)/iu;
 const PLACE = /(?<=\S\s)(?:on|at|in|to|by)(?=\s)/i;
 const DENIAL = /\b(?:not|never|no longer|cannot|\w+n['’]t)\b/i;
@@ -87,12 +92,43 @@ function reading(text) {
   return { values, others };
 }
 
-// Null when no word names one, so that the note's own heading decides.
-function environmentOf(terms) {
-  const found = terms.filter(word => word && ENVIRONMENTS.has(word)).map(word => ENVIRONMENTS.get(word));
-  return found.length ? [...new Set(found)].sort().join(" ") : null;
+// The environment a text gives to a subject, and the text without it:
+// "production web server", "web server for reporting", "database (test)". Not
+// "seen while testing the update". setting is null when it names none.
+// isSubject(word): one of the subject's own words.
+function environmentIn(text, isSubject) {
+  const parts = [...text.matchAll(/[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu)].map(({ 0: word, index }) => ({ word: word.toLowerCase(), index }));
+  const word = index => parts[index]?.word ?? "";
+  const isWord = index => /[\p{L}\p{N}_]/u.test(word(index));
+  const skip = (index, step) => { while (FILLERS.has(word(index))) index += step; return index; };
+  // Nothing more is said of it after this place.
+  const ends = index => !isWord(skip(index, 1));
+  const describes = index => {
+    const next = skip(index + 1, 1), clear = CLEAR.has(word(index));
+    if (isSubject(word(next))) {
+      if (clear) return true;
+      // "Testing scanner updates" is about the testing.
+      let end = next;
+      while (isWord(end) && (isSubject(word(end)) || FILLERS.has(word(end)) || SLOTS.has(word(end)))) end++;
+      if (!isWord(end)) return true;
+    } else if (!isWord(next) && parts.slice(index + 1, next).some(part => isSubject(part.word))) return true;
+    if (!ends(index + 1)) return false;
+    let last = index - 1;
+    if (["the", "our"].includes(word(last))) last--;
+    const joined = ["for", "in", "on", "(", "-", "–"].includes(word(last));
+    if (!joined && !clear) return false;
+    last = skip(joined ? last - 1 : last, -1);
+    return isSubject(word(last)) || SLOTS.has(word(last));
+  };
+  const found = parts.filter(({ word }, index) => ENVIRONMENTS.has(word) && describes(index));
+  let rest = text;
+  for (const { word, index } of found.toReversed()) rest = rest.slice(0, index) + " " + rest.slice(index + word.length);
+  return { rest, setting: found.length ? [...new Set(found.map(({ word }) => ENVIRONMENTS.get(word)))].sort().join(" ") : null };
 }
+// "... runs on SQL03 for reporting", at the end of what is said.
+const SAID_FOR = new RegExp(`\\s(?:for|in)\\s+(?:the\\s+)?(${[...ENVIRONMENTS.keys()].filter(Boolean).join("|")})(?:\\s+(?:${[...FILLERS].join("|")}))?\\s*$`, "i");
 
+const isOwnWord = word => !ENVIRONMENTS.has(word) && tokenize(word).length > 0;
 const isValueOnly = ({ values, others }) => !others.size && (values.has("name") || values.has("id"));
 
 function parseStatement({ text, head }) {
@@ -105,10 +141,12 @@ function parseStatement({ text, head }) {
   const [, be, past, stay, many, other] = link;
   // What was true before does not contradict what is true now.
   if (past) return null;
-  let subject = plain.slice(0, link.index), said = plain.slice(link.index + link[0].length);
+  let subject = plain.slice(0, link.index), setting, said = plain.slice(link.index + link[0].length);
   // "Omar Diaz is the network lead" answers "who is the network lead?".
   if (be && /^\s+(?:the|our|my)\s/i.test(said) && isValueOnly(reading(subject))) [subject, said] = [said, " " + subject];
   const relation = many || other ? tokenize(link[0])[0] ?? link[0].toLowerCase() : "is";
+  ({ rest: subject, setting } = environmentIn(subject, isOwnWord));
+  said = said.replace(SAID_FOR, (_, word) => { setting ??= ENVIRONMENTS.get(word.toLowerCase()); return ""; });
   const about = tokenize(subject);
   const { values, others } = reading(said);
   const core = about.filter(word => !SLOTS.has(word));
@@ -118,10 +156,7 @@ function parseStatement({ text, head }) {
     if (!others.size) return null;
     for (const word of others) named.add(word);
   }
-  const setting = environmentOf(tokenize(text));
-  // Two statements of one kind can only disagree when this differs.
-  const sense = JSON.stringify([denied, setting, [...values].map(([kind, list]) => [kind, [...list].sort()]).sort(), [...others].sort()]);
-  return { key: [relation, ...[...named].sort()].join(" "), many: Boolean(many), denied, values, others, head, named, setting, sense };
+  return { key: [relation, ...[...named].sort()].join(" "), many: Boolean(many), denied, values, others, head, named, setting };
 }
 
 const disjoint = (a, b) => ![...a].some(value => b.has(value));
@@ -140,12 +175,30 @@ function known(word, { terms, beginnings }) {
   return false;
 }
 
+// The environment a note's heading gives to a statement that names none.
+function headingEnvironment({ name = "", description = "" }, head, named) {
+  const subject = vocabulary(named);
+  const own = word => tokenize(word).some(term => known(term, subject));
+  const slug = name.replaceAll("-", " ");
+  const setting = environmentIn(description, own).setting ?? environmentIn(slug, own).setting;
+  if (setting !== null || [...named].some(word => known(word, head))) return setting ?? "";
+  // "Production backups": the statement is about whatever the heading names.
+  // Only a word that hardly ever means anything else counts here.
+  const clear = CLEAR.get(tokenize(description).find(word => CLEAR.has(word)));
+  return environmentIn(description, isOwnWord).setting === clear ? clear : "";
+}
+
 export function memoryFacts(memory) {
+  const head = vocabulary(new Set(tokenize([memory.name?.replaceAll("-", " "), memory.description].join(" "))));
   const statements = statementsOf(memory).map(parseStatement).filter(Boolean);
-  const heading = tokenize([memory.name?.replaceAll("-", " "), memory.description].join(" "));
-  const head = new Set(heading);
-  return { statements, head: vocabulary(head), terms: vocabulary(new Set([...head, ...tokenize((memory.content ?? "").slice(0, MAX_TEXT))])),
-    setting: environmentOf(heading) ?? "", wording: new Set(tokenize(memory.description)) };
+  for (const statement of statements) {
+    const { denied, values, others, named } = statement;
+    statement.setting ??= headingEnvironment(memory, head, named);
+    // Two statements of one kind can only disagree when this differs.
+    statement.sense = JSON.stringify([denied, statement.setting, [...values].map(([kind, list]) => [kind, [...list].sort()]).sort(), [...others].sort()]);
+  }
+  return { statements, head, terms: vocabulary(new Set([...head.terms, ...tokenize((memory.content ?? "").slice(0, MAX_TEXT))])),
+    wording: new Set(tokenize(memory.description)) };
 }
 
 // "Retention is 30 days" is about whatever its note is about. "Ledger runs
@@ -160,7 +213,7 @@ function disagree(a, b) {
   if (a.key !== b.key) return false;
   const [onlyA, onlyB] = [without(a.others, b.others), without(b.others, a.others)];
   // Each names a case of its own ("for staff", "for contractors").
-  if ((onlyA.length && onlyB.length) || [...onlyA, ...onlyB].some(word => LIMITS.has(word) || ENVIRONMENTS.get(word))) return false;
+  if ((onlyA.length && onlyB.length) || [...onlyA, ...onlyB].some(word => LIMITS.has(word))) return false;
   const shared = [...a.values.keys()].filter(kind => b.values.has(kind));
   const clash = shared.filter(kind => disjoint(a.values.get(kind), b.values.get(kind)));
   if (a.denied !== b.denied) return !onlyA.length && !onlyB.length && !clash.length && a.values.size === b.values.size;
@@ -169,7 +222,7 @@ function disagree(a, b) {
 }
 
 // What the notes around two disagreeing statements say about them.
-const sameMatter = (a, x, b, y) => (x.setting ?? a.setting) === (y.setting ?? b.setting) && ((x.head && y.head) || sameTopic(a, b, x));
+const sameMatter = (a, x, b, y) => x.setting === y.setting && ((x.head && y.head) || sameTopic(a, b, x));
 
 function factsConflict(a, b) {
   for (const x of a.statements) for (const y of b.statements) {

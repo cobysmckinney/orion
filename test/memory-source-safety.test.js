@@ -44,8 +44,8 @@ async function refused(source, name = "refused") {
 }
 
 test("a share named by the model is not recorded, and one from an import is not checked", async () => {
-  // On POSIX these lead to the local file, so a check would report "same".
-  const shares = ["/" + inventory, "//files.example/share/servers.csv", "\\\\files.example\\share\\servers.csv",
+  // The first leads to the local file, so a check would report "same".
+  const shares = [(process.platform === "win32" ? "\\\\?\\" : "/") + inventory, "//files.example/share/servers.csv", "\\\\files.example\\share\\servers.csv",
     "\\\\?\\UNC\\files.example\\share\\servers.csv", "\\\\.\\UNC\\files.example\\share\\servers.csv", "\\\\.\\PhysicalDrive0", "\\\\.\\pipe\\gizmo"];
   for (const path of shares) await refused(path);
   deleteMemory("refused");
@@ -128,6 +128,31 @@ test("a whole chat with a blocked folder never asks about a share named as a sou
   const decide = source => decideApproval({ name: "memory_save", args: { ...fact, source } }, { rules, workspace: folder }).decision;
   assert.equal(decide(join(folder, "secret", "a.csv")), "deny");
   assert.equal(decide(inventory), "allow");
+});
+
+test("a Block or Ask rule on a folder also covers a source that reaches it through a link", async t => {
+  const secret = join(folder, "secret"), link = join(folder, "shortcut");
+  mkdirSync(secret, { recursive: true });
+  writeFileSync(join(secret, "a.csv"), "scanner,SCAN01\n");
+  fs.rmSync(link, { recursive: true, force: true });
+  symlinkSync(secret, link, "junction");
+  t.after(() => { fs.unlinkSync(link); fs.rmSync(APPROVALS_PATH, { force: true }); });
+  const rule = (decision, tool = "*") => writeFileSync(APPROVALS_PATH,
+    JSON.stringify({ rules: [{ tool, path: secret.replaceAll("\\", "/") + "/**", decision }], note: Math.random() }));
+  const paths = { direct: join(secret, "a.csv"), linked: join(link, "a.csv") };
+  for (const [name, path] of Object.entries(paths)) stored(name, path);
+  const all = state => ({ direct: state, linked: state });
+  for (const decision of ["deny", "ask"]) for (const tool of ["*", "memory_save"]) {
+    rule(decision, tool);
+    for (const path of Object.values(paths)) await refused(path);
+    deleteMemory("refused");
+    assert.deepEqual(await memorySourceStates(), all("unchecked"), decision + " " + tool);
+  }
+  // A rule for another tool, and an Allow rule, change nothing here.
+  for (const args of [["deny", "delete_path"], ["allow", "memory_save"]]) {
+    rule(...args);
+    assert.deepEqual(await memorySourceStates(), all("same"), args.join(" "));
+  }
 });
 
 test("Gizmo's own private files are never read for a digest, under any name", posix, async () => {

@@ -96,9 +96,15 @@ function posixPlaces({ platform = process.platform, run = spawnSync, read = read
 // what it learned, so make one for each piece of work, not for good.
 export const localPlaces = (options = {}) => (options.platform ?? process.platform) === "win32" ? windowsPlaces(options) : posixPlaces(options);
 
+// Windows gives a volume's number in full or only its lower half.
+const volumeOf = ({ dev }) => BigInt.asUintN(32, BigInt(dev));
+export const isSameEntry = (a, b) => volumeOf(a) === volumeOf(b) && BigInt(a.ino) === BigInt(b.ino);
+
+const exactStats = path => lstatSync(path, { bigint: true });
+
 // { path, stats } of the entry itself, with every link on the way resolved;
 // { missing: true }; or {} when it cannot be known without going elsewhere.
-export function findLocalFile(path, { platform = process.platform, place = localPlaces({ platform }), lstat = lstatSync, readlink = readlinkSync } = {}) {
+export function findLocalFile(path, { platform = process.platform, place = localPlaces({ platform }), lstat = exactStats, readlink = readlinkSync } = {}) {
   const paths = pathsFor(platform);
   let target = path;
   for (let links = 0; links <= MAX_LINKS; links++) {
@@ -107,7 +113,7 @@ export function findLocalFile(path, { platform = process.platform, place = local
     target = paths.resolve(target);
     const { root } = paths.parse(target);
     const parts = target.slice(root.length).split(paths.sep).filter(Boolean);
-    let current = root, stats = null, next = null;
+    let current = root, stats = null, next = null, volume = null;
     for (const [index, part] of parts.entries()) {
       const entry = paths.join(current, part);
       const where = place(entry);
@@ -120,6 +126,9 @@ export function findLocalFile(path, { platform = process.platform, place = local
           next = paths.resolve(current, link, ...parts.slice(index + 1));
           break;
         }
+        // Node does not call a disk mounted in a folder a link. That disk may
+        // be a removable one, whatever the drive letter it is seen under.
+        if (platform === "win32" && volumeOf(stats) !== (volume ??= volumeOf(lstat(root)))) return {};
       } catch (error) { return ["ENOENT", "ENOTDIR"].includes(error.code) ? { missing: true } : {}; }
       current = entry;
     }
@@ -129,7 +138,26 @@ export function findLocalFile(path, { platform = process.platform, place = local
   return {};
 }
 
-// A cloud drive's file that was never downloaded holds no blocks. Reading it
-// would fetch it. A very small file can hold none either way.
-export const isOnlineOnly = ({ size, blocks }, platform = process.platform) =>
-  (platform === "win32" || platform === "darwin") && blocks === 0 && size > 4_096;
+// NTFS keeps a file of a few hundred bytes in the file's own record.
+const HOLDS_A_BLOCK = 512n;
+const isInside = (folder, path) => {
+  const [parent, child] = [folder, path].map(value => value.toLowerCase());
+  return child.startsWith(parent) && /^[\\/]/.test(child.slice(parent.replace(/[\\/]+$/, "").length));
+};
+
+// Whether attrib shows the file as offline (O) or fetched when read (M). It
+// asks for the attributes only, which does not fetch the file.
+function isMarkedOffline(path, run) {
+  try {
+    const { status, stdout } = run(windowsSystemTool("attrib.exe"), [path], { encoding: "utf8", timeout: 2_000, windowsHide: true });
+    return status === 0 && /[OM]/.test(String(stdout).split(/[a-z]:\\/i)[0]);
+  } catch { return false; }
+}
+
+// A cloud drive's file that was never downloaded holds no blocks, and reading
+// it would fetch it. A tiny file can hold none either way, so then its folder
+// (cloud: the cloud drives' own folders) or its attributes have to tell.
+export function isOnlineOnly(path, { size, blocks }, { platform = process.platform, cloud = [], run = spawnSync } = {}) {
+  if ((platform !== "win32" && platform !== "darwin") || blocks > 0n || size === 0n) return false;
+  return size >= HOLDS_A_BLOCK || cloud.some(folder => isInside(folder, path)) || (platform === "win32" && isMarkedOffline(path, run));
+}

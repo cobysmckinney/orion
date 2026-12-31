@@ -16,7 +16,7 @@ const {
 
 const {
   MEMORY_TYPES, MemoryPage, MemoryEditor, MemoryDetails, MemoryRow,
-  MemoryNotice, MemoryFilters, ConflictPair, SuggestedMemory, SuggestedInstructions,
+  MemoryNotice, MemoryFilters, ConflictList, ConflictPair, SuggestedMemory, SuggestedInstructions,
 } = await import("../src/desktop/renderer/MemoryPage.jsx");
 
 const NOOP = () => {};
@@ -384,6 +384,18 @@ test("a pair of possible conflicts is listed newest first, with both facts in fu
   }
 });
 
+test("a list of conflicts that could not be made says so and offers another try", () => {
+  const props = { conflicts: [], isBusy: () => false, onRetry: NOOP, onEdit: NOOP, onDelete: NOOP, onKeep: NOOP };
+  const failed = markup(ConflictList, { ...props, failed: true });
+  assert.match(failed, /role="alert">Couldn’t compare the memories[\s\S]*Try again/);
+  assert.doesNotMatch(failed, /Every pair has been reviewed/);
+  const loading = markup(ConflictList, { ...props, loading: true });
+  assert.match(loading, /Comparing the memories/);
+  assert.doesNotMatch(loading, /Every pair has been reviewed/);
+  assert.match(markup(ConflictList, props), /Every pair has been reviewed/);
+  assert.match(markup(ConflictList, { ...props, conflicts: [[OTHER, HOST]], more: true }), /Only the first 1 pairs[\s\S]*Keep both/);
+});
+
 test("the review buttons appear beside Review inferred only when there is something to review", () => {
   const props = { sources: ["inferred", "user-explicit"], source: "", onSource: NOOP, scopes: { choices: [], labels: {} }, scope: "", onScope: NOOP,
     sort: "newest", onSort: NOOP, totalActive: 2, shownActive: 2, shownReplaced: 0, expiredCount: 0, inferredCount: 1, hasFilters: false,
@@ -394,6 +406,7 @@ test("the review buttons appear beside Review inferred only when there is someth
   assert.match(some, /Review inferred \(1\)[\s\S]*Possible conflicts \(1\)[\s\S]*Facts to check \(3\)/);
   const open = markup(MemoryFilters, { ...props, conflictCount: 1, review: "conflicts" });
   assert.match(markup(MemoryFilters, { ...props, conflictCount: 100, moreConflicts: true }), /Possible conflicts \(100\+\)/);
+  assert.match(markup(MemoryFilters, { ...props, conflictsFailed: true }), /Possible conflicts</);
   assert.match(open, /Show all memories/);
   assert.doesNotMatch(open, /Possible conflicts/);
 });

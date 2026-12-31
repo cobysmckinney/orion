@@ -92,7 +92,7 @@
     "src/desktop/renderer/MailWatch.jsx": "9cf8a783d023d115a0ef19354a0f9e0cdb87adbc5e383127b43381cd02ab05d4",
     "src/desktop/renderer/ManagedNotice.jsx": "60751cca51dc15c9007dcd4dc3b02d9b30cc385c7cc1d629187d1a1d3d3801ee",
     "src/desktop/renderer/Markdown.jsx": "7d75b67526640439a76bf3d1ed04dc8f9c729be8257b1af8955bd3fc9f224943",
-    "src/desktop/renderer/MemoryPage.jsx": "6ef2a3757d54e58ae74094fb29f8289b0790b4de2e452e278089785f4290ddf1",
+    "src/desktop/renderer/MemoryPage.jsx": "087daf4f6cf46bac5b981ea707d93f91b8676a56b281e2d10262b0335f5b510d",
     "src/desktop/renderer/Message.jsx": "5cd9753163cf611657531148d06fb730c611588ef44a697bb175d65b118fd841",
     "src/desktop/renderer/ModelPicker.jsx": "ed7302952de0de7e8f34d65ec7370f2549f440c9173f279486d70b173f0e4669",
     "src/desktop/renderer/MorningBriefing.jsx": "acf7e0e703a2f695a322b76396ec7c173c39c434ccf89fe8c8ff2cdf2259d627",
@@ -266,8 +266,8 @@
   },
   "outputs": {
     "assets/index-C7IXoEQD.css": "e213afe1ecc8c7a48168ff79cc61a86a80aefc1dd33d453f251da7a42d3a5485",
-    "assets/index-Cbyhve3T.js": "d97552287d983256fc07175245382b2f212437a9859431b8411b56822948114a",
+    "assets/index-DIGMgP6U.js": "36029378eaf5fb2253925d81ddfb1722861dbcf600a377ebdead420f7c80c6ca",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "7dc7d266ed939649beb1cbb7e995acedaaaaec61af882572a3d2c5aa8ffce0dd"
+    "index.html": "ef8bc84dd55b4df557ba57861a25de1ce48221a3d5163376ba233b68f315ed1d"
   }
 }

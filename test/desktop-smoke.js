@@ -1594,8 +1594,26 @@ try {
     await press('.memory-inline-editor', 'Cancel');
     await press('.memory-status-actions', 'Possible conflicts (1)');
     await until(`document.querySelectorAll('${pair}').length === 1`);
+    // The pair goes at once, and comes back when it could not be saved. A
+    // comparison that fails is not a list without conflicts.
+    const { forBot, keepMemoriesFromDesktop, memoryConflictsView } = await import('../src/desktop/data.js');
+    const answerWith = (channel, action) => { ipcMain.removeHandler(channel); ipcMain.handle(channel, (_event, ...args) => action(...args)); };
+    const list = `document.querySelector('${page} [aria-label="Possible conflicts"]').textContent`;
+    const saving = Promise.withResolvers();
+    answerWith('orion:memory-keep-both', () => saving.promise);
     await press('[aria-label="Possible conflicts"]', 'Keep both');
-    await until(`document.querySelector('${page} [aria-label="Possible conflicts"]').textContent.includes('No possible conflicts')`);
+    await until(`!document.querySelector('${pair}')`);
+    saving.reject(new Error('The disk is full.'));
+    await until(`document.querySelectorAll('${pair}').length === 1`);
+    answerWith('orion:memory-keep-both', forBot(keepMemoriesFromDesktop));
+    await until(`![...document.querySelectorAll('${pair} button')].some(button => button.disabled)`);
+    answerWith('orion:memory-conflicts', () => { throw new Error('The comparison stopped.'); });
+    await press('[aria-label="Possible conflicts"]', 'Keep both');
+    await until(`${list}.includes('Couldn’t compare the memories')`);
+    assert.doesNotMatch(await js(list), /Every pair has been reviewed/);
+    answerWith('orion:memory-conflicts', forBot(memoryConflictsView));
+    await press('[aria-label="Possible conflicts"]', 'Try again');
+    await until(`${list}.includes('No possible conflicts')`);
     await press('.memory-status-actions', 'Facts to check (1)');
     const fact = page + ' [data-memory-name="scan-server"]';
     await until(`document.querySelector('${fact} .row-title')?.textContent.includes('Source changed')`);

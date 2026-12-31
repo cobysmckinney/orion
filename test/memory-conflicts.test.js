@@ -187,6 +187,35 @@ test("facts about different environments are not conflicts", () => {
   ]) assert.equal(conflictPairs([a, b]).pairs.length, 1, `${a.description} | ${b.description}`);
 });
 
+test("an environment counts only where it describes the subject", () => {
+  const note = (name, description, content) => ({ ...fact(name, content), description });
+  const scanner = host => `The compliance scanner runs on ${host}.`;
+  const plain = note("scan-server", "Compliance scanner host", scanner("SCAN01"));
+  // Said in passing, the word must not hide a real conflict.
+  for (const heading of ["Compliance scanner host, seen while testing the update", "Compliance scanner host, needed for reporting to audit", "Testing the compliance scanner",
+    "Compliance scanner host from the training session", "Compliance scanner host as shown in the demo last week", "Testing compliance scanner updates",
+    "Compliance scanner host (reporting line: Omar)", "Compliance scanner reporting problems"]) {
+    assert.equal(conflictPairs([plain, note("scanner-host", heading, scanner("SCAN02"))]).pairs.length, 1, heading);
+  }
+  const conflict = (a, b) => conflictPairs([a, b].map((text, index) => fact("note-" + index, text))).pairs.length === 1;
+  // No environment is production, wherever production is named.
+  assert.ok(conflict("The production ERP database runs on SQL03", "The ERP database runs on SQL04"));
+  assert.ok(conflict("The ERP database runs on SQL03 in production", "The ERP database runs on SQL04"));
+  assert.ok(conflict("The prod ERP database runs on SQL03", "The ERP database for production runs on SQL04"));
+  assert.equal(conflictPairs([note("erp", "Production ERP", "The database is on SQL03."), note("erp-2", "ERP", "The database is on SQL04.")]).pairs.length, 1);
+  // Short and long forms are one environment.
+  assert.ok(conflict("The dev ERP database runs on SQL03", "The development ERP database runs on SQL04"));
+  assert.ok(conflict("The ERP database runs on SQL03 for testing", "The test ERP database runs on SQL04"));
+  assert.equal(conflictPairs([note("web-dev", "Dev web server", "The web server is WEB01."), note("web-dev-2", "Development web server", "The web server is WEB02.")]).pairs.length, 1);
+  // Two environments, or one beside production, stay apart.
+  for (const [a, b] of [["The dev ERP database runs on SQL03", "The ERP database runs on SQL04"], ["The ERP database (test) runs on SQL03", "The production ERP database runs on SQL04"],
+    ["The ERP database runs on SQL03 for reporting", "The ERP database runs on SQL04"], ["The training ERP server is SQL03", "The demo ERP server is SQL04"],
+    ["The development environment database is SQL03", "The database is SQL04"], ["The ERP test database runs on SQL03", "The ERP database runs on SQL04"]]) assert.ok(!conflict(a, b), a + " | " + b);
+  // A note about an environment itself, or a meeting that has such a name.
+  assert.ok(conflict("The training budget is 1500 euros", "The training budget is 1800 euros"));
+  assert.ok(conflict("Testing starts on Monday", "Testing starts on Thursday"));
+});
+
 test("kept pairs do not use up the list, and a cut list says so", async t => {
   const hosts = Array.from({ length: 16 }, (_, n) => fact("host-" + n, `The compliance scanner runs on SCAN${n + 10}`));
   const all = conflictPairs(hosts);

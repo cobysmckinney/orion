@@ -2,10 +2,12 @@
 // tool that showed it (name and time). The conversation is learned_from in
 // src/memory.js. The host keeps these records. They never hold a file's text,
 // a command or its output, and the path stays out of diagnostics.
-import { resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { createWorkerQueue } from "./worker-queue.js";
 import { resolveAbsPath } from "./paths.js";
+import { guardedFolders } from "./approvals.js";
 import { pathKind } from "./local-file.js";
 import { holdsControlCharacters, oneLine } from "./plain-text.js";
 import { containsSecret, redactText } from "./learning/redact.js";
@@ -57,13 +59,20 @@ export const sourceOf = memory => Object.fromEntries(SOURCE_FIELDS.filter(key =>
 const readInWorker = createWorkerQueue(new URL("./memory-source-worker.js", import.meta.url),
   { label: "Memory source check", timeoutMs: 8_000, idleMs: 15_000 });
 
+// Where files may be placeholders for something online: OneDrive names its
+// folders in the environment, macOS keeps all cloud drives in two places.
+const cloudFolders = () => process.platform === "darwin"
+  ? ["Mobile Documents", "CloudStorage"].map(name => join(homedir(), "Library", name))
+  : ["OneDrive", "OneDriveCommercial", "OneDriveConsumer"].map(name => process.env[name]).filter(Boolean);
+
 // What the worker found for each path. One that is not a plain path of this
 // system's own disks is not even handed over.
 async function lookAt(paths, signal) {
   const found = new Map(paths.map(path => [path, pathKind(path) === "foreign" ? { missing: true } : {}]));
   const local = paths.filter(path => pathKind(path) === "local");
   if (!local.length) return found;
-  try { (await readInWorker({ paths: local, maxBytes: MAX_SOURCE_BYTES }, signal)).forEach((result, index) => found.set(local[index], result)); }
+  try { (await readInWorker({ paths: local, maxBytes: MAX_SOURCE_BYTES,
+    cloud: cloudFolders(), guards: guardedFolders("memory_save") }, signal)).forEach((result, index) => found.set(local[index], result)); }
   catch { signal?.throwIfAborted(); /* Reported as not checked. */ }
   return found;
 }

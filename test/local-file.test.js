@@ -3,7 +3,7 @@
 // every call, so a share that is touched at all fails the test.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { findLocalFile, isOnlineOnly, localPlaces, pathKind } from "../src/local-file.js";
+import { findLocalFile, isOnlineOnly, isSameEntry, localPlaces, pathKind } from "../src/local-file.js";
 
 const SHARES = ["\\\\host\\share\\a.csv", "//host/share/a.csv", "\\/host\\share\\a.csv", "/\\host/share/a.csv", "\\\\?\\UNC\\host\\share\\a.csv",
   "\\\\.\\UNC\\host\\share\\a.csv", "//?/UNC/host/share/a.csv", "\\\\?\\C:\\a.csv", "\\\\.\\PhysicalDrive0", "\\\\.\\pipe\\gizmo",
@@ -19,11 +19,17 @@ function windows({ files = {}, drives = " C:\\ D:\\ E:\\ Z:\\ ", types = { C: "L
   };
   const at = path => {
     touched.push(path);
+    if (/^[a-z]:\\$/i.test(path)) return {};
     if (!Object.hasOwn(files, path)) throw Object.assign(new Error("gone"), { code: "ENOENT" });
     return files[path];
   };
-  const options = { platform: "win32", place: localPlaces({ platform: "win32", run, systemDrive: "C" }),
-    lstat: path => { const link = at(path); return { isSymbolicLink: () => typeof link === "string", isFile: () => link === true }; }, readlink: at };
+  // A string is a link, true a file. A disk mounted in a folder (volume) is
+  // no link to Node, but has the identity of that disk.
+  const lstat = path => {
+    const entry = at(path);
+    return { isSymbolicLink: () => typeof entry === "string", isFile: () => entry === true, dev: entry.volume ?? 1n, ino: 5n };
+  };
+  const options = { platform: "win32", place: localPlaces({ platform: "win32", run, systemDrive: "C" }), lstat, readlink: at };
   return { touched, asked, find: path => findLocalFile(path, options) };
 }
 
@@ -73,9 +79,28 @@ test("a link is read, and its target passes the same checks before it is touched
   for (const folder of ["far", "kernel", "mapped", "twice", "loop"]) {
     const { find, touched } = windows({ files });
     assert.deepEqual(find(`C:\\${folder}\\a.csv`), {}, folder);
-    assert.ok(touched.every(path => /^C:\\(?:far|kernel|mapped|twice|loop)$/.test(path)), touched.join());
+    assert.ok(touched.every(path => /^C:\\(?:far|kernel|mapped|twice|loop|)$/.test(path)), touched.join());
   }
   assert.deepEqual(windows({ files }).find("C:\\data\\gone.csv"), { missing: true });
+});
+
+test("a disk mounted in a folder is not judged by the drive letter it sits on", () => {
+  const files = { "C:\\mount": { volume: 2n }, "C:\\mount\\a.csv": true, "C:\\volume": "\\\\?\\Volume{0a1b}\\", "C:\\kernel": "\\??\\Volume{0a1b}\\", "C:\\a.csv": true };
+  for (const folder of ["mount", "volume", "kernel"]) {
+    const { find, touched } = windows({ files });
+    assert.deepEqual(find(`C:\\${folder}\\a.csv`), {}, folder);
+    assert.ok(!touched.some(path => path.endsWith("a.csv")), touched.join());
+  }
+  assert.equal(windows({ files }).find("C:\\a.csv").path, "C:\\a.csv");
+});
+
+test("a file that was swapped between the check and the read is told apart", () => {
+  const seen = { dev: 0x1_0000_0001n, ino: 2n ** 60n + 1n };
+  assert.equal(isSameEntry(seen, { ...seen }), true);
+  // Windows may report a volume's number in full or only its lower half.
+  assert.equal(isSameEntry(seen, { ...seen, dev: 1n }), true);
+  assert.equal(isSameEntry(seen, { ...seen, dev: 2n }), false);
+  assert.equal(isSameEntry(seen, { ...seen, ino: 2n ** 60n }), false);
 });
 
 test("a network or unknown mount is never looked at on Linux and macOS", () => {
@@ -95,8 +120,27 @@ test("a network or unknown mount is never looked at on Linux and macOS", () => {
 });
 
 test("a file that is only in the cloud is not downloaded to check it", () => {
-  assert.equal(isOnlineOnly({ size: 90_000, blocks: 0 }, "win32"), true);
-  assert.equal(isOnlineOnly({ size: 90_000, blocks: 176 }, "win32"), false);
-  assert.equal(isOnlineOnly({ size: 300, blocks: 0 }, "win32"), false);
-  assert.equal(isOnlineOnly({ size: 90_000, blocks: 0 }, "linux"), false);
+  const cloud = ["C:\\Users\\maya\\OneDrive - Harbor"];
+  const inCloud = cloud[0].toLowerCase() + "\\a.csv";
+  const attrib = text => (program, args) => {
+    assert.match(program, /\\System32\\attrib\.exe$/i);
+    return { status: 0, stdout: `${text}${args[0]}\r\n` };
+  };
+  const never = () => assert.fail("no program is needed");
+  const online = (size, blocks, path = "C:\\data\\OI.csv", run = never, platform = "win32") =>
+    isOnlineOnly(path, { size: BigInt(size), blocks: BigInt(blocks) }, { platform, cloud, run });
+  assert.equal(online(90_000, 0), true);
+  assert.equal(online(512, 0), true);
+  assert.equal(online(90_000, 176), false);
+  assert.equal(online(0, 0), false);
+  // NTFS keeps a tiny file in its own record, so no blocks proves nothing.
+  assert.equal(online(300, 0, "C:\\data\\OI.csv", attrib("A            ")), false);
+  assert.equal(online(300, 0, "C:\\data\\OI.csv", attrib("A    O       ")), true);
+  assert.equal(online(300, 0, "C:\\data\\OI.csv", attrib("A        M   ")), true);
+  assert.equal(online(300, 0, inCloud), true);
+  assert.equal(online(300, 1, inCloud), false);
+  assert.equal(online(300, 0, cloud[0] + " old\\a.csv", attrib("A   ")), false);
+  // Where attrib may not run, a tiny file outside a cloud folder still works.
+  assert.equal(online(300, 0, "C:\\data\\a.csv", () => ({ status: 1, stdout: "" })), false);
+  assert.equal(online(90_000, 0, "/home/maya/a.csv", never, "linux"), false);
 });
