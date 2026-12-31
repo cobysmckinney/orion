@@ -448,6 +448,9 @@ test("task modules are checked: chat turns, settings, skills, a site and the des
   assert.throws(() => validateTask({ ...base, settings: { API_KEY: "x" } }, "t"), /settings takes/);
   assert.throws(() => validateTask({ ...base, skills: ["../x"] }, "t"), /skill names/);
   assert.throws(() => validateTask({ ...base, needs: "computer" }, "t"), /needs/);
+  const bots = [{ name: "Cedar", specialty: "Prices", mission: "Find prices." }];
+  assert.equal(validateTask({ ...base, prompt: "@Cedar check.", bots }, "t").bots, bots);
+  for (const wrong of [[], bots, [{ name: "Cedar" }]]) assert.throws(() => validateTask({ ...base, bots: wrong }, "t"), /bots is a list/);
 });
 
 // #964: replies shaped like the ones the Claude runtime wrote in

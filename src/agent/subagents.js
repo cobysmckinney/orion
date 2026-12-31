@@ -22,19 +22,26 @@ import { randomUUID } from "node:crypto";
 import { isReadOnlyTool, readOnlyCheck, TOOL_DEFINITIONS } from "../tool-definitions.js";
 import { createAgentToolHandlers } from "../agent-tools.js";
 import { buildRequestMessages, toolResultMessage } from "../protocol.js";
-import { CLIENT_NOTE_PREFIX, measureRequest, fitActiveTurn, leanResults } from "../context.js";
+import { CLIENT_NOTE_PREFIX, measureRequest, fitActiveTurn, isToolResultMessage, leanResults } from "../context.js";
+import { boundToolResult } from "../tool-results.js";
 import { memoryIndexText } from "../memory.js";
 import { MAX_BOT_POST } from "../bot-handoff.js";
+import { SENT_RESULT_CHARS } from "../constants.js";
 import { featureContextCategories } from "../features/index.js";
 import { readProviders, matchModel, providerToolMode, isProviderDisabled } from "../providers.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { LOAD_TOOLS_NAME, toolGroupOf } from "../toolsets.js";
 import { findProfile } from "../subagents/profiles.js";
-import { SUBMIT_REPORT_DEFINITION, SUBMIT_REPORT_NAME, buildReport, changesFrom, readSources } from "../subagents/report.js";
+import { SUBMIT_QUOTES_DEFINITION, SUBMIT_REPORT_DEFINITION, SUBMIT_REPORT_NAME, buildReport, changesFrom, readSources } from "../subagents/report.js";
 import { briefFields, briefSections } from "../subagents/brief.js";
 import { createToolset } from "./tool-groups.js";
 import { frameState } from "./turn-loop.js";
 import { unresolvedStepNotes } from "./unresolved-steps.js";
+
+// Room for a long address in a guest's lookup, sent in the call and again
+// with its result.
+const LOOKUP_ADDRESS_CHARS = 500;
+const RESULT_MARKER = "\nResult: ";
 
 // Subagents cannot start subagents of their own.
 export const MAX_SUBAGENT_DEPTH = 1;
@@ -76,7 +83,7 @@ export function subagentDefinitions(profile, rootDefinitions) {
   // "read-only" toolsets only (an explicit list is exactly what it says).
   const groups = profile.tools === "all" || profile.tools === "read-only" ? [] : [...new Set(chosen.map((definition) => toolGroupOf(nameOf(definition))).filter(Boolean))];
   if (Array.isArray(profile.tools)) chosen = chosen.filter((definition) => nameOf(definition) !== LOAD_TOOLS_NAME);
-  return { definitions: [...chosen, SUBMIT_REPORT_DEFINITION], groups, missing };
+  return { definitions: [...chosen, profile.quotes ? SUBMIT_QUOTES_DEFINITION : SUBMIT_REPORT_DEFINITION], groups, missing };
 }
 
 // A profile's own model, when a saved provider serves it. Returns
@@ -138,13 +145,35 @@ function missingReport(child, limit) {
   return Object.assign(new Error(message), { subagentStop: true });
 }
 
+// A guest on a bot board has one or two visits, and long questions may leave
+// too little room for a whole lookup. Send less of the result, which then
+// says that it was shortened, instead of losing the guest's reply.
+function fitLatestLookup(history, fits, readOnly) {
+  const last = history.findLastIndex(message => message.role === "assistant");
+  for (let limit = SENT_RESULT_CHARS / 2; limit > 500; limit /= 2) {
+    const fitted = fitActiveTurn(history.map((message, i) => i > last ? shorterResult(message, limit) : message), fits, readOnly);
+    if (fitted) return fitted;
+  }
+  return null;
+}
+
+function shorterResult(message, limit) {
+  if (!isToolResultMessage(message)) return message;
+  // A bridge message has the host's wording before the result.
+  const at = message.role === "tool" ? 0 : message.content.indexOf(RESULT_MARKER) + RESULT_MARKER.length;
+  try {
+    return { ...message, content: message.content.slice(0, at) + JSON.stringify(boundToolResult(JSON.parse(message.content.slice(at)), limit)) };
+  } catch { return message; }
+}
+
 // A subagent's whole history is one task, so instead of summarizing turns it
 // shortens its oldest tool results, and then folds its oldest rounds, until
 // the request fits, the same way the conversation's active turn does. Throws
 // when even that is not enough.
 function compactSubagentHistory(turn, build, measuredTools) {
   const fits = (items, share = 1) => measureRequest(build(items), measuredTools).chars <= turn.tunables.maxContextChars * share;
-  const shrunk = fitActiveTurn(turn.history, fits, readOnlyCheck(turn.toolset.definitions));
+  const readOnly = readOnlyCheck(turn.toolset.definitions);
+  const shrunk = fitActiveTurn(turn.history, fits, readOnly) ?? (turn.boardCurrent && fitLatestLookup(turn.history, fits, readOnly));
   if (!shrunk) throw Object.assign(new Error("The subagent's material exceeds its context budget (MAX_CONTEXT_CHARS)."), { subagentStop: true });
   turn.history.splice(0, turn.history.length, ...shrunk.items);
 }
@@ -412,30 +441,41 @@ export function installSubagents(ctx) {
     return runChild(profile, args, parent, parentTool);
   }
 
-  function boardProfile(parent, name) {
+  // quotes: the board compares prices, so a finding can carry a quote.
+  function boardProfile(parent, name, quotes) {
     const tools = ["web_search", "web_fetch", "graph_status", "graph_request"];
     const offered = parent.toolset.definitions.filter(availableToSubagents).map(nameOf);
-    return { name, readOnly: true, maxRounds: 4, maxToolCalls: 6,
+    return { name, readOnly: true, quotes, maxRounds: 4, maxToolCalls: 6,
       tools: tools.filter(name => offered.includes(name)) };
   }
 
   // All guests have the same read-only tools and empty starting history.
   // Measure that fixed cost once without starting a child or sharing data.
-  function boardBriefLimit(parent) {
+  // brief: the most a brief can take. lookup: how much of that one full
+  // tool result takes, with the call and the host's wording around it.
+  function boardBriefLimit(parent, quotes) {
     const { mode, modelProfile, tunables } = parent;
-    const agent = boardProfile(parent);
+    const agent = boardProfile(parent, undefined, quotes);
     const { definitions, groups } = subagentDefinitions(agent, parent.toolset.definitions);
     const toolset = createToolset({ getDefinitions: () => definitions, groups: new Set(groups) });
     const { build } = childRequestContext({ agent, mode, modelProfile, tunables, toolset, featureContext: {} });
-    const messages = build([{ role: "user", content: "", sent_at: new Date().toISOString() }]);
     const tools = mode === "native" ? toolset.requestTools().provider : null;
+    const size = items => measureRequest(build(items), tools).chars;
+    const empty = { role: "user", content: "", sent_at: new Date().toISOString() };
+    const call = { id: "x".repeat(40), name: "web_fetch", args: { url: "x".repeat(LOOKUP_ADDRESS_CHARS) } };
+    const asked = mode === "native" ? { role: "assistant", content: null, tool_calls: [{ id: call.id, type: "function",
+      function: { name: call.name, arguments: JSON.stringify(call.args) } }] }
+      : { role: "assistant", content: `gizmo: ${call.name}(${JSON.stringify(call.args)})` };
+    const base = size([empty]);
+    // A result can double in size when its JSON is escaped again.
+    const lookup = size([empty, asked, toolResultMessage(call, {}, mode)]) - base + 2 * SENT_RESULT_CHARS;
     // The self-contained bridge repeats the current request, here the whole brief.
     const copies = modelProfile.layout.at === "final" ? 2 : 1;
-    return Math.floor((tunables.maxContextChars - measureRequest(messages, tools).chars) / copies);
+    return { brief: Math.floor((tunables.maxContextChars - base) / copies), lookup: Math.ceil(lookup / copies) };
   }
 
-  function runBoardMember(parent, parentTool, member, boardMessage, signal) {
-    return runChild(boardProfile(parent, "@" + member.handle), {}, parent, parentTool, boardMessage, signal);
+  function runBoardMember(parent, parentTool, member, boardMessage, signal, quotes) {
+    return runChild(boardProfile(parent, "@" + member.handle, quotes), {}, parent, parentTool, boardMessage, signal);
   }
 
   // A profile, call id or request number can recur (even after /new).

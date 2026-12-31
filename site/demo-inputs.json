@@ -229,7 +229,7 @@
     "src/is-record.js": "f3e0f5d208909a27c07f55aa84aa1f2e6fd64f97a5ba7bbab734293a957a7b48",
     "src/labs/list.js": "693e6764a1d095a62c245646fcbd526934dada1bb3d119a1f10dadb7867aa8d5",
     "src/labs/rules.js": "1941996cc65f736f3a772fab5cdfdaef2de9cbb5e4c610a164585760dbdb2a77",
-    "src/learning/redact.js": "de47a6b813ce9e03b0a692dc7c41f932cc97c99eaf16068a8039ed835a69ad4f",
+    "src/learning/redact.js": "9cf1e333567a0fa52b0cfa9c10e9fb368447019349e55c9c9f9f218b37d6e445",
     "src/legacy-names.js": "814ba4c77d60d2f875e00c19a088404fb3eb7b0c00531dfb960e46faf609cf7d",
     "src/memory-validity.js": "5457bb33c5f4d4c9d3699f61071fca9ad556a134b62d46bd57091bc261f146bd",
     "src/message-input.js": "9b344dd95e1c9a8687fdda8953bbd4061dc822f3b1090027a80fb0b72321ec95",
@@ -263,9 +263,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-CTiPuc2A.js": "ec0c6544e09d4ffcdcde58af9e7f92253acf5299aeec546847280d1fb216865d",
+    "assets/index-ClMEzuLP.js": "c93ff59f7f164fae33e936268f01c1af4009e5bce1bc7a539c6d84a97eb086a5",
     "assets/index-mC3xx_Qa.css": "44cba763cdab1919ad250095f9fe0bf5a89873243233f02e34e07f4b0975627f",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "3af9e7b7fc810ce0731220e9704ac22ba8b0bee4d57a22389cee5f7c94b2eb06"
+    "index.html": "3e0ca2aa6a4f19ddbada9e503f7478d9efdff56fb0d734d3da71d6b715d1ef59"
   }
 }

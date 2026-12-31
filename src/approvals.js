@@ -359,6 +359,16 @@ export function promptRuleId(rules, tool, location) {
     ? ruleId([match.tool, match.commandText, match.cwd, match.path?.source, match.operation]) : null;
 }
 
+// Whether an Ask or Block rule was added since a choice to remember was
+// offered. An "Always allow" rule goes above it, and can cover more than the
+// call on the card, so the new rule need not match that call to matter.
+export function addsRestriction(before, after) {
+  const id = rule => ruleId([rule.decision, rule.tool, rule.commandText, rule.cwd, rule.path?.source, rule.operation]);
+  const restrictions = rules => rules.filter(rule => rule.decision !== "allow").map(id);
+  const known = new Set(restrictions(before));
+  return restrictions(after).some(rule => !known.has(rule));
+}
+
 // Recheck the reviewed scope at the last dispatch boundary. In particular
 // the script or working directory may have changed with the card open.
 export function offerStillMatches(tool, rule, location) {

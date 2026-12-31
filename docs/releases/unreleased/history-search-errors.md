@@ -1,0 +1,1 @@
+Searching past conversations from a chat no longer fails with "Conversation search time limit exceeded" because of one message, such as code with a long name after "apiKey:". With a very large history, a search now answers from the conversations read so far and says that more are being checked. It also works while another program holds the search index open.
