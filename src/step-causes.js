@@ -19,11 +19,14 @@ const APP_REASONS = { unconfigured: "sign_in_needed", expired: "sign_in_expired"
   missing: "not_found", timeout: "timed_out" };
 const STATUSES = { 401: "sign_in_needed", 403: "access_denied", 404: "not_found", 408: "timed_out", 410: "not_found", 504: "timed_out" };
 
+// The browser holds the page until the user signs in or chooses a certificate.
+const asksUserInBrowser = (result) => Boolean(result.certificate_request || result.sign_in_request);
+
 function failureCause(name, result) {
   if (result.approval_status || result.denied) return "blocked";
   if (isKnownCause(result.failure)) return result.failure;
   if (result.sign_in_expired) return "sign_in_expired";
-  if (result.sign_in_required || result.certificate_request) return "sign_in_needed";
+  if (result.sign_in_required || asksUserInBrowser(result)) return "sign_in_needed";
   if (result.missing_permission) return "access_denied";
   if (name === "app_read" && Object.hasOwn(APP_REASONS, result.reason)) return APP_REASONS[result.reason];
   const status = result.http_status ?? result.status;
@@ -60,7 +63,7 @@ function causeOf(tool, result) {
     return cause === OTHER_CAUSE && showsSignIn(tool, result) ? "sign_in_needed" : cause;
   }
   if (isKnownCause(result.failure)) return result.failure;
-  return result.certificate_request || showsSignIn(tool, result) ? "sign_in_needed" : null;
+  return asksUserInBrowser(result) || showsSignIn(tool, result) ? "sign_in_needed" : null;
 }
 
 // Someone or a rule said no to this very action.

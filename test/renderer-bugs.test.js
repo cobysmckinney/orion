@@ -464,6 +464,7 @@ test("Gizmo does not take keyboard focus from someone who is typing", async () =
   assert.equal(policy.promptFocus({ active: field("INPUT", { type: "url" }), lastKeyAt: NOW - 50, now: NOW }), "stay");
   assert.equal(policy.promptFocus({ active: field("TEXTAREA"), lastKeyAt: 0, now: NOW }), "stay");
   assert.equal(policy.promptFocus({ active: field("OPTION"), lastKeyAt: 0, now: NOW }), "stay", "browsing a dropdown");
+  assert.equal(policy.promptFocus({ active: field("BODY"), lastKeyAt: 0, now: NOW, elsewhere: true }), "stay", "the page has the keyboard");
   // The message box was just disabled under the user's hands: the card gets
   // focus, where Space and Enter answer nothing.
   assert.equal(policy.promptFocus({ active: field("TEXTAREA", { disabled: true }), lastKeyAt: NOW - 200, now: NOW }), "card");
@@ -612,13 +613,17 @@ test("the browser panel does not take the keyboard from someone typing, nor answ
   for (const [name, key] of [["PageDialog", "dialog.id"], ["CertificatePrompt", "certificate.id"]]) {
     const body = componentBody(panel, name);
     assert.doesNotMatch(body, /primary\.current\?\.focus\(\)|field\)\.current\?\.focus\(\)/, `${name} does not focus its button by itself`);
-    assert.match(body, new RegExp(`const armed = usePromptFocus\\(\`\\$\\{tab\\.id\\}:\\$\\{${key.replace(".", "\\.")}\\}\`, card, `), name);
+    assert.match(body, new RegExp(`const armed = usePromptFocus\\(\`\\$\\{tab\\.id\\}:\\$\\{${key.replace(".", "\\.")}\\}\`, card, [^;]*\\{ fromPage: true \\}\\);`), name);
     assert.match(body, /<BrowserPrompt card=\{card\}[^>]*armed=\{armed\} onAccept=\{\(\) => answer\(/, `${name}: use the guarded form`);
     assert.match(body, /<Button ref=\{primary\} type="submit" variant="primary" small aria-disabled=\{!armed\}/, name);
   }
   // A password is typed there: the same rule, and never kept in state.
   const signIn = componentBody(panel, "SignInPrompt");
-  assert.match(signIn, /const armed = usePromptFocus\(`\$\{tab\.id\}:\$\{signIn\.id\}`, card, name\)/);
+  assert.match(signIn, /const armed = usePromptFocus\(`\$\{tab\.id\}:\$\{signIn\.id\}`, card, card, \{ fromPage: true \}\)/, "the fields never take the keyboard themselves");
+  assert.equal(signIn.match(/\.focus\(\)/g).length, 1, "only the user's own Sign in without a name goes to the field");
+  assert.match(signIn, /const about = \[where && [^\n]*signIn\.refused && [^\n]*warning && /);
+  assert.match(signIn, /ref=\{name\}[^>]*aria-describedby=\{about\}/, "who asks, a refusal and the warning are read with the name field");
+  assert.match(panel, /role="alert">\{tab \? promptAnnouncement\(tab\) : ''\}/, "a prompt that takes no focus is still announced");
   assert.match(signIn, /<BrowserPrompt card=\{card\}[^>]*armed=\{armed\} onAccept=\{\(\) => answer\(true\)\}/);
   assert.doesNotMatch(signIn, /useState|useFields/);
   // Escape and "Continue without one" are the safe answers and stay immediate.

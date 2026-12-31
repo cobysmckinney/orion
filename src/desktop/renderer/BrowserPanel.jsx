@@ -2,7 +2,7 @@ import React, { createContext, useContext, useEffect, useLayoutEffect, useMemo, 
 import { Icon, CloseButton, IconButton } from './Icons.jsx';
 import { Button, ConfirmButton, SearchField, useChange, useClock, useLoader, Select } from './ui.jsx';
 import { useStage } from './use-stage.js';
-import { tabLabel, addressOf, securityOf, downloadLabel, hostOf, certificateDetail, defaultCertificate, signInText, bookmarkDetail, filterBookmarks, canBookmark,
+import { tabLabel, addressOf, securityOf, downloadLabel, hostOf, certificateDetail, defaultCertificate, signInText, promptAnnouncement, bookmarkDetail, filterBookmarks, canBookmark,
   loadFailure, findStatus, neighborTab, groupedTabs, MIN_TAB_WIDTH, TAB_STRIP_BUTTONS_WIDTH, TAB_GROUP_LABELS_WIDTH, statusOf, LOAD_STAGE_WIDTH, bookmarkFolders, bookmarkFilters, bookmarksIn,
   importSummary, downloadDetail, downloadPercent, didYouMean, failureKind, activityText, tabTooltip, waitedFor, siteLetter, canTakeOver, MAX_HAND_BACK_NOTE_CHARS,
   LIBRARY_SECTIONS, visitsOf, timelineOf, timelineText, byDay, dayLabel, clockTime, suggestionRows, chosenRow, SUGGESTION_GROUPS, addressAtRest, addressParts } from './browser-panel-view.js';
@@ -247,8 +247,8 @@ function BrowserPrompt({ card, label, className = '', armed, onAccept, onKeyDown
 
 // A page's alert, confirm or prompt, answered here instead of in a native
 // window. The page waits until it is answered (by the user, or by Gizmo).
-// Focus follows the prompt rule (focus-policy.js): someone typing elsewhere
-// keeps the keyboard, or it goes to the card where keys answer nothing, and
+// Focus follows the prompt rule (focus-policy.js): someone typing elsewhere,
+// also in the page itself, keeps the keyboard, or it goes to the card where keys answer nothing, and
 // OK accepts nothing for a moment after the question appears.
 function PageDialog({ tab, onError }) {
   const { dialog } = tab;
@@ -257,7 +257,7 @@ function PageDialog({ tab, onError }) {
   const primary = useRef(null);
   const field = useRef(null);
   // Keyed on the dialog's id: the same question asked again is a new card, unarmed (#997).
-  const armed = usePromptFocus(`${tab.id}:${dialog.id}`, card, dialog.type === 'prompt' ? field : primary);
+  const armed = usePromptFocus(`${tab.id}:${dialog.id}`, card, dialog.type === 'prompt' ? field : primary, { fromPage: true });
   const answer = accept => {
     if (dialog.id) api.browser.answerDialog(tab.id, dialog.id, accept, dialog.type === 'prompt' && accept ? text : null).catch(onError);
   };
@@ -284,7 +284,7 @@ function CertificatePrompt({ tab, onError }) {
   const [selected, setSelected] = useState(() => defaultCertificate(certificate.choices));
   const card = useRef(null);
   const primary = useRef(null);
-  const armed = usePromptFocus(`${tab.id}:${certificate.id}`, card, primary);
+  const armed = usePromptFocus(`${tab.id}:${certificate.id}`, card, primary, { fromPage: true });
   const answer = index => api.browser.chooseCertificate(tab.id, certificate.id, index).catch(onError);
   return <BrowserPrompt card={card} className="browser-certificate" label="Choose a certificate" armed={armed} onAccept={() => answer(selected)}>
     <p className="browser-dialog-origin caption">{certificate.site || 'This site'} asks for a certificate to identify you</p>
@@ -307,16 +307,18 @@ function CertificatePrompt({ tab, onError }) {
 
 // A site or proxy asks for a name and password through the browser. They go
 // to that sign-in only: the fields are read once, never kept in React's
-// state, and gone with the prompt. Nothing is sent by a stray key
-// (focus-policy.js).
+// state, and gone with the prompt. The fields never take the keyboard by
+// themselves: any frame can ask, and would get what the user was typing in
+// the page. At most the card has it, where keys send nothing.
 function SignInPrompt({ tab, onError }) {
   const { signIn } = tab;
   const card = useRef(null);
   const name = useRef(null);
   const password = useRef(null);
   const id = `browser-sign-in-${signIn.id}`;
-  const armed = usePromptFocus(`${tab.id}:${signIn.id}`, card, name);
+  const armed = usePromptFocus(`${tab.id}:${signIn.id}`, card, card, { fromPage: true });
   const { asks, where, warning } = signInText(signIn);
+  const about = [where && `${id}-where`, signIn.refused && `${id}-refused`, warning && `${id}-warning`].filter(Boolean).join(' ') || undefined;
   const answer = accept => {
     if (accept && !name.current.value.trim()) { name.current.focus(); return; }
     const typed = accept ? [name.current.value, password.current.value] : [null, ''];
@@ -326,12 +328,11 @@ function SignInPrompt({ tab, onError }) {
   return <BrowserPrompt card={card} className="browser-sign-in" label={asks} armed={armed} onAccept={() => answer(true)}
     onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); answer(false); } }}>
     <p className="browser-sign-in-asks">{asks}</p>
-    {where && <p className="browser-certificate-note">{where}</p>}
-    {signIn.refused && <p className="browser-sign-in-refused">The last name or password was not accepted.</p>}
+    {where && <p id={`${id}-where`} className="browser-certificate-note">{where}</p>}
+    {signIn.refused && <p id={`${id}-refused`} className="browser-sign-in-refused">The last name or password was not accepted.</p>}
     {warning && <p id={`${id}-warning`} className="browser-sign-in-warning">{warning}</p>}
     <label className="vstack" htmlFor={`${id}-name`}>User name
-      <input ref={name} id={`${id}-name`} type="text" maxLength={256} autoComplete="off" autoCapitalize="none" spellCheck={false} required
-        aria-describedby={warning ? `${id}-warning` : undefined} /></label>
+      <input ref={name} id={`${id}-name`} type="text" maxLength={256} autoComplete="off" autoCapitalize="none" spellCheck={false} required aria-describedby={about} /></label>
     <label className="vstack" htmlFor={`${id}-password`}>Password
       <input ref={password} id={`${id}-password`} type="password" maxLength={1024} autoComplete="off"
         aria-describedby={warning ? `${id}-warning` : undefined} /></label>
@@ -959,6 +960,7 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
         <Icon name="arrow" size={16} />
       </button>
     </div>}
+    <p className="sr-only" role="alert">{tab ? promptAnnouncement(tab) : ''}</p>
     {tab?.dialog && <PageDialog key={`${tab.id}:${tab.dialog.id}`} tab={tab} onError={onError} />}
     {tab?.certificate && <CertificatePrompt key={`${tab.id}:${tab.certificate.id}`} tab={tab} onError={onError} />}
     {tab?.signIn && <SignInPrompt key={`${tab.id}:${tab.signIn.id}`} tab={tab} onError={onError} />}

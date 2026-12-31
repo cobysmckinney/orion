@@ -3953,7 +3953,7 @@ try {
   if (signInMode) {
     const { BROWSER_PROFILE_DIR } = await import('../src/constants.js');
     const { browserHost } = await import('../src/browser/host.js');
-    await checkSignIn({ app, session, profile: BROWSER_PROFILE_DIR, js, until, click: clickBot, shot, browserState, browserHost, selectedChat });
+    await checkSignIn({ app, window, webContents, osFocus, session, profile: BROWSER_PROFILE_DIR, js, until, click: clickBot, shot, browserState, browserHost, selectedChat });
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Windows sign-in for exact hosts only, and Basic, Digest, NTLM, frame and proxy sign-in in the Browser panel passed.');

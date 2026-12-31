@@ -386,20 +386,30 @@ function certificateOf(certificate) {
 
 // A site or proxy waiting for the user's name and password, or null.
 function signInOf(request) {
-  if (!request || typeof request.id !== 'string' || !/^s[1-9][0-9]{0,8}$/.test(request.id)) return null;
-  return { id: request.id, site: text(request.site, 300), page: text(request.page, 300), proxy: request.proxy === true,
+  const site = text(request?.site, 300);
+  if (!site || typeof request.id !== 'string' || !/^s[1-9][0-9]{0,8}$/.test(request.id)) return null;
+  return { id: request.id, site, page: text(request.page, 300), proxy: request.proxy === true,
     embedded: request.embedded === true, encrypted: request.encrypted === true, refused: request.refused === true };
 }
 
 // What the sign-in prompt says: who asks, where from, and what to know
 // before typing a password. Anything unclear is said as the less safe case.
 export function signInText({ site, page, proxy, embedded, encrypted }) {
-  const asks = proxy ? `The proxy ${site || 'of this network'} asks you to sign in` : `${site || 'This site'} asks you to sign in`;
+  const asks = proxy ? `The proxy ${site} asks you to sign in` : `${site} asks you to sign in`;
   const where = proxy ? 'Your network sends web pages through it. This is not the site you are opening.'
     : page ? `Part of the page on ${page} asks, not ${page} itself.` : embedded ? 'Something inside this page asks.' : '';
   const warning = encrypted ? '' : proxy ? 'The connection to the proxy may not be encrypted. Others on the network could read your password.'
     : 'This connection is not encrypted. Others on the network could read your password.';
   return { asks, where, warning };
+}
+
+// What a screen reader says when a tab's prompt appears: the keyboard stays
+// where it is, so nothing else would tell. '' when nothing waits.
+export function promptAnnouncement({ url, dialog, certificate, signIn }) {
+  const asks = dialog ? `${hostOf(url) || 'This page'} says: ${dialog.message.slice(0, 300) || '(no message)'}`
+    : certificate ? `${certificate.site || 'This site'} asks for a certificate to identify you.`
+      : signIn ? `${signInText(signIn).asks}.` : '';
+  return asks && `${asks} Answer below the address bar in the Browser panel.`;
 }
 
 // The line under a certificate's name: who issued it, what it is for and

@@ -14,6 +14,8 @@ import { setImmediate as nextTurn, setTimeout as wait } from "node:timers/promis
 
 const stalled = new Map();
 const removed = [];
+// Who was given the keyboard: "page" or "window" (Gizmo's own).
+const focused = [];
 
 class StandInContents extends EventEmitter {
   static next = 1;
@@ -71,7 +73,7 @@ class StandInContents extends EventEmitter {
   reload() { this.reloads.push("reload"); }
   reloadIgnoringCache() { this.reloads.push("fresh"); }
   stop() {}
-  focus() {}
+  focus() { focused.push("page"); }
 }
 
 class StandInWindow extends EventEmitter {
@@ -79,7 +81,7 @@ class StandInWindow extends EventEmitter {
     super();
     this.webContents = StandInWindow.createContents(options);
   }
-  static createContents() { return { focus() {} }; }
+  static createContents() { return { focus() { focused.push("window"); } }; }
   contentView = { addChildView() {}, removeChildView(view) { removed.push(view); } };
   isDestroyed() { return false; }
   isVisible() { return true; }
@@ -95,11 +97,13 @@ export async function standInBrowser() {
   const sessionEvents = new EventEmitter();
   const cleared = [];
   const signInLists = [];
+  // The listeners for a load's end, by webRequest event.
+  const requestEvents = {};
   const standInSession = {
     getUserAgent: () => "Mozilla/5.0 Electron/1.0", setUserAgent() {},
     setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {},
     on: (name, handler) => sessionEvents.on(name, handler), off: (name, handler) => sessionEvents.off(name, handler),
-    webRequest: { onBeforeRequest() {} },
+    webRequest: { onBeforeRequest() {}, ...Object.fromEntries(["onErrorOccurred", "onBeforeRedirect", "onResponseStarted"].map((name) => [name, (listener) => { requestEvents[name] = listener; }])) },
     clearStorageData: async () => { cleared.push("storage"); }, clearCache: async () => { cleared.push("cache"); },
     clearAuthCache: async () => { cleared.push("sign-ins"); }, closeAllConnections: async () => { cleared.push("connections"); },
     // What Chromium was told: the hosts that get the Windows account.
@@ -144,7 +148,7 @@ export async function standInBrowser() {
   }
   const { createBrowserManager } = canStandIn ? await import("../../src/desktop/browser-view.js") : {};
   installed = {
-    createBrowserManager, StandInWindow, app, created, removed, menus, dialog, sessionEvents, cleared, signInLists,
+    createBrowserManager, StandInWindow, app, created, removed, menus, dialog, sessionEvents, cleared, signInLists, requestEvents, focused,
     // Resolve when the next load starts. Leave it pending unless the test finishes it.
     holdNextLoad: url => new Promise(resolve => stalled.set(url, resolve)),
     skip: !canStandIn && "needs module.registerHooks",

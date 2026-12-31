@@ -39,7 +39,7 @@ import { holdProfile, PROFILE_HELD_BY_BACKGROUND, PROFILE_HELD_BY_WINDOW } from 
 import { browserUserAgent, addressToUrl, safeFileName, uniquePath, downloadPathTaken, trimDownloads, nextPageZoom, linkAddress } from "../browser/addresses.js";
 import { parseBookmarksHtml, looksLikeBookmarksFile, MAX_IMPORT_BYTES } from "../browser/bookmark-import.js";
 import { certificateChoices, certificateSite, certificateWaitNote, checkCertificateAnswer, MAX_CERTIFICATE_CHOICES } from "../browser/client-certificates.js";
-import { SIGN_IN_NEED, signInWaitNote } from "../browser/http-sign-in.js";
+import { SIGN_IN_NEED, signInAskerName, signInWaitNote } from "../browser/http-sign-in.js";
 import { addSignInHost, applySignInHosts, removeSignInHost, signInHostsView } from "../browser/windows-sign-in.js";
 import { createSignInRequests } from "./browser-sign-in.js";
 import { recordDiagnostic } from "../diagnostics.js";
@@ -175,6 +175,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     browserSession.setPermissionCheckHandler((_contents, permission) => ALLOWED_PERMISSIONS.has(permission));
     refuseDevicePermissions(browserSession);
     applySignInHosts(browserSession);
+    signIns.watch(browserSession);
     browserSession.on("will-download", trackDownload);
     browserSession.webRequest.onBeforeRequest({ urls: ["<all_urls>"], types: ["mainFrame"] }, holdFirstLoad);
     return browserSession;
@@ -410,7 +411,10 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   }
 
   // A site asks one of the browser's tabs for a client certificate: the
-  // request waits for the user's choice in the Browser panel.
+  // request waits for the user's choice in the Browser panel. Nothing a page
+  // causes (this, a sign-in, a dialog) moves the keyboard to Gizmo's window:
+  // whoever is typing in the page would go on typing into the answer or the
+  // message box. The user clicks the prompt, or goes there with Ctrl+L and Tab.
   function onCertificateRequest(event, contents, url, list, callback) {
     // Never Electron's own handling: it sends the first certificate unasked.
     event.preventDefault();
@@ -422,8 +426,6 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     const offered = list.slice(0, MAX_CERTIFICATE_CHOICES);
     tab.certificateRequests.push({ id: `c${nextCertificateRequest++}`, site: certificateSite(url), list: offered, choices: certificateChoices(offered), callback });
     if (tab.certificateRequests.length === 1) needsUser(tab, "certificate");
-    // The choice is made in the panel: it gets the keyboard when the tab is on display.
-    if (displayed(tab)) mainWindow.webContents.focus();
     publish();
   }
 
@@ -439,9 +441,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // --- HTTP and proxy sign-in (src/desktop/browser-sign-in.js) --------------
 
   const signIns = createSignInRequests({ app, record: recordDiagnostic, changed: () => { if (!disposed) publish(); },
-    tabOf: (contents) => (disposed || !contents ? null : [...tabs.values()].find((tab) => !tab.unloaded && tab.view.webContents === contents) ?? null),
-    // The answer is typed in the panel: it gets the keyboard when the tab is on display.
-    asked: (tab) => { needsUser(tab, "sign-in"); if (displayed(tab)) mainWindow.webContents.focus(); } });
+    tabOf: (id) => (id === undefined ? null : [...tabs.values()].find((tab) => livePage(tab) && tab.view.webContents.id === id) ?? null),
+    asked: (tab) => needsUser(tab, "sign-in") });
 
   // What a load was waiting for the user to answer goes with that load.
   function dropRequests(tab) {
@@ -458,9 +459,14 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   function onProcessGone(_event, details) {
     if (details?.serviceName === "network.mojom.NetworkService") setImmediate(applyHosts);
   }
-  // The user changed the list. A site that was removed is signed out at once.
-  async function changeHosts(saving) {
-    const list = await saving;
+  async function addHost(host) {
+    const list = await addSignInHost(host);
+    applyHosts();
+    return list;
+  }
+  // A site that was removed is signed out at once.
+  async function removeHost(host) {
+    const list = await removeSignInHost(host);
     applyHosts();
     await Promise.all(profiles.openSessions().map(forgetHttpSignIns));
     return list;
@@ -494,24 +500,27 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     const request = tab.certificateRequests[0];
     if (!request) {
       const signIn = tab.signInRequests[0];
-      return signIn ? { sign_in_request: { site: signIn.site, answered_by: "the user" },
-        note: unattended || windowless ? nobodyThereNote(signIn.site, SIGN_IN_NEED, unattended) : signInWaitNote(signIn) } : {};
+      if (!signIn) return {};
+      const kind = signIn.proxy ? "proxy" : "site";
+      return { sign_in_request: { [kind]: signIn.site, answered_by: "the user" },
+        note: unattended || windowless ? nobodyThereNote(signInAskerName(signIn), SIGN_IN_NEED, unattended, kind) : signInWaitNote(signIn) };
     }
-    const note = unattended || windowless ? nobodyThereNote(request.site, "asks for the user's client certificate (a smart card or a certificate on this computer)", unattended)
+    const note = unattended || windowless ? nobodyThereNote(request.site || "This site", "asks for the user's client certificate (a smart card or a certificate on this computer)", unattended)
       : certificateWaitNote(request.site);
     return { certificate_request: { site: request.site, answered_by: "the user" }, note };
   }
 
   // A step only the user can take, met where nobody can take it: an
   // unattended run (a scheduled or bot run), or a chat still working after
-  // the window closed. It reports the site instead of waiting for nobody.
-  function nobodyThereNote(site, need, unattended) {
+  // the window closed. It reports who asks instead of waiting for nobody.
+  // kind: "site" or "proxy".
+  function nobodyThereNote(asker, need, unattended, kind = "site") {
     if (!unattended) {
-      return `${site || "This site"} ${need}, and Gizmo's window is closed, so nobody can do it now. Do not wait or try to get around it: ` +
-        "finish what you can without it and say in your reply which site needs the user, so they can do it in the Browser panel when they open Gizmo again.";
+      return `${asker} ${need}, and Gizmo's window is closed, so nobody can do it now. Do not wait or try to get around it: ` +
+        `finish what you can without it and say in your reply which ${kind} needs the user, so they can do it in the Browser panel when they open Gizmo again.`;
     }
-    return `${site || "This site"} ${need}, and nobody is watching this unattended run to do it. Do not wait or try to get around it: ` +
-      "end the run and report which site needs the user, so they can do it once in the Browser panel of Gizmo's desktop app before the next run.";
+    return `${asker} ${need}, and nobody is watching this unattended run to do it. Do not wait or try to get around it: ` +
+      `end the run and report which ${kind} needs the user, so they can do it once in the Browser panel of Gizmo's desktop app before the next run.`;
   }
 
   // A tab that is still there: loaded, or unloaded with its address kept.
@@ -726,8 +735,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       refSequence: { next: 1 },
       // Page loads so far: what was asked of one page is not given to the next.
       loads: 0, certificateRequests: [],
-      // Sites waiting for a name and password, and how often each was answered in vain.
-      signInRequests: [], signInTries: new Map(),
+      // Sites waiting for a name and password, how often each was answered in
+      // vain, and the loads an answer was sent for.
+      signInRequests: [], signInTries: new Map(), signInSent: new Map(),
       // When the user or Gizmo last used it, for unloading (#810); and
       // { url, title } while it is unloaded, and { url, title, loaded, show } from
       // when it loads again until that reload lands.
@@ -759,7 +769,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     const restoration = createPageRestoration(contents, url => visited(tab, url));
     tab.restorePage = restoration.restorePage;
     tab.driver = createPageDriver(contents, { refSequence: tab.refSequence, isDisplayed: () => displayed(tab), saveImage: screenshots.save, saveTable,
-      onDialogChange: () => { if (current()) dialogChanged(tab); }, waitingForUser: () => tab.certificateRequests.length > 0 || tab.signInRequests.length > 0,
+      onDialogChange: () => { if (current()) dialogChanged(); }, waitingForUser: () => tab.certificateRequests.length > 0 || tab.signInRequests.length > 0,
       onPageRequest: (request) => { if (current()) pageRequested(tab, request); } });
     // The page connection needs a document to attach to. A new tab waits for
     // its blank page. A window a page opened has one from the start and is
@@ -1007,12 +1017,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     return false;
   }
 
-  // A dialog on the tab the user is looking at takes the keyboard to the
-  // panel, where its answer buttons are.
-  function dialogChanged(tab) {
-    if (disposed) return;
-    if (tab.driver.pendingDialog() && displayed(tab)) mainWindow.webContents.focus();
-    publish();
+  // A page's dialog opened or closed: the panel shows it.
+  function dialogChanged() {
+    if (!disposed) publish();
   }
 
   // The page asked for what would open a window of the system's: a file
@@ -1277,8 +1284,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     },
     // The sites that may use the Windows account: { available, managed, hosts }.
     signInHosts: () => signInHostsView(),
-    addSignInHost: (host) => changeHosts(addSignInHost(host)),
-    removeSignInHost: (host) => changeHosts(removeSignInHost(host)),
+    addSignInHost: addHost,
+    removeSignInHost: removeHost,
     // The user hands back a tab Gizmo handed them: done (true) or "I can't do
     // this" (false). False when no hand-off is waiting there.
     handoff(id, done) {

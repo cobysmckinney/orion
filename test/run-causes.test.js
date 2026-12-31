@@ -195,6 +195,7 @@ test("a page that asks for a sign-in names the site that was asked for, never th
   assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url: signIn, tab: "t1" }),
     browse({ operation: "show", tab: "t1" }, { error: "nobody", not_executed: true, tab: "t1" })]), cause);
   assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url, tab: "t1", certificate_request: { site: "portal.example.invalid" } })]), cause);
+  assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url, tab: "t1", sign_in_request: { site: "portal.example.invalid" } })]), cause);
   // The single sign-on finished by itself.
   assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url: signIn, tab: "t1" }), browse({ operation: "read", tab: "t1" }, { ok: true, url, tab: "t1", text: "x" })]), []);
 });

@@ -63,6 +63,8 @@ async function signInServer() {
     const kind = header.split(' ')[0];
     if (header) seen.push({ host, kind });
     if (host === 'news.sign-in.test') return answer(200, `<title>News</title><iframe src="http://frame.sign-in.test:${server.address().port}/"></iframe>`);
+    if (host === 'bank.sign-in.test') return answer(200, '<title>Bank</title><input id="secret" type="password">');
+    if (host === 'random.sign-in.test' || host.startsWith('evil!')) return answer(401, '<title>Random out</title>', { 'WWW-Authenticate': `Basic realm="${Math.random()}"` });
     if (['basic.sign-in.test', 'frame.sign-in.test'].includes(host)) {
       return header === basic ? answer(200, '<title>Basic in</title>') : answer(401, '<title>Basic out</title>', { 'WWW-Authenticate': 'Basic realm="basic"' });
     }
@@ -84,7 +86,7 @@ async function signInServer() {
   return { seen, state, port, at: (host, path = '/') => `http://${host}:${port}${path}`, close: () => { server.closeAllConnections(); server.close(); } };
 }
 
-export async function checkSignIn({ app, session, profile, js, until, click, shot, browserState, browserHost, selectedChat }) {
+export async function checkSignIn({ app, window, webContents, osFocus, session, profile, js, until, click, shot, browserState, browserHost, selectedChat }) {
   const { diagnosticEvents } = await import('../../src/diagnostics.js');
   const server = await signInServer();
   const { seen, state, at } = server;
@@ -118,19 +120,22 @@ export async function checkSignIn({ app, session, profile, js, until, click, sho
     }
     throw new Error(`Neither signed in nor asked: ${url}`);
   };
+  // Kerberos and its zones are Windows'. Elsewhere Negotiate needs a system
+  // library and may never ask, so only NTLM is checked there.
+  const schemes = process.platform === 'win32' ? ['/', '/negotiate'] : ['/'];
   const site1 = host => `${host}:${server.port}`;
 
   try {
     // Nobody is on the list. A single-word name is in Windows' intranet
     // zone, where Chromium would sign in by itself.
-    for (const path of ['/', '/negotiate']) for (const host of [SINGLE, 'localhost', LISTED]) {
+    for (const path of schemes) for (const host of [SINGLE, 'localhost', LISTED]) {
       assert.deepEqual(await visit(at(host, path)), { prompt: site1(host) }, `${host}${path} is not offered the Windows account`);
     }
     if (process.platform === 'win32') {
       assert.match(await refusal('addSignInHost', '*.sign-in.test'), /one exact host name/);
       assert.deepEqual(await call('addSignInHost', LISTED), { available: true, managed: false, hosts: [LISTED] });
       const checkList = async () => {
-        for (const path of ['/', '/negotiate']) assert.equal((await visit(at(LISTED, path))).offered, LISTED, 'the listed host signs in by itself');
+        for (const path of schemes) assert.equal((await visit(at(LISTED, path))).offered, LISTED, 'the listed host signs in by itself');
         for (const host of UNLISTED) assert.deepEqual(await visit(at(host)), { prompt: site1(host) }, `${host} is not on the list`);
         // Redirects: only the listed host is offered the account, either way.
         assert.deepEqual(await visit(at(LISTED, `/?to=${encodeURIComponent(at('other.sign-in.test'))}`)), { prompt: site1('other.sign-in.test') });
@@ -186,6 +191,59 @@ export async function checkSignIn({ app, session, profile, js, until, click, sho
     await until(`${prompt}?.textContent.includes('Part of the page on news.sign-in.test asks')`);
     assert.equal(await text('.browser-sign-in-asks'), `${site1('frame.sign-in.test')} asks you to sign in`);
     await cancel();
+
+    // Another site's frame asks while the user types a password in the page:
+    // the keyboard stays there, and nothing in Gizmo's window has it.
+    await call('navigate', tab, at('bank.sign-in.test'));
+    await titled('Bank');
+    const page = webContents.getAllWebContents().find(each => each.getURL() === at('bank.sign-in.test'));
+    const addFrame = host => page.executeJavaScript(`{ window.added = document.createElement('iframe'); added.src = ${JSON.stringify(at(host))}; document.body.append(added); 1 }`);
+    await page.executeJavaScript("document.getElementById('secret').focus()");
+    await js("document.getElementById('input').focus()");
+    if (osFocus) { window.focus(); page.focus(); }
+    let moved = 0;
+    const focusWindow = window.webContents.focus;
+    window.webContents.focus = function () { moved++; return focusWindow.call(this); };
+    try {
+      await addFrame('evil!.sign-in.test');
+      await until(`!!${prompt}`);
+      assert.equal(await text('.browser-sign-in-asks'), `${site1('evil%21.sign-in.test')} asks you to sign in`, 'who asks is always named');
+      assert.match(await js("[...document.querySelectorAll('[role=alert]')].map(node => node.textContent).join()"), /evil%21\.sign-in\.test:\d+ asks you to sign in\. Answer below/, 'screen readers are told');
+      await armed();
+      assert.equal(moved, 0, 'a frame that asks does not move the keyboard');
+      if (osFocus) assert.deepEqual([page.isFocused(), window.webContents.isFocused()], [true, false], 'the page still has the keyboard');
+      assert.equal(await js(`${prompt}.contains(document.activeElement)`), false, 'nor does the prompt take it');
+      await shot('browser-sign-in-frame');
+      // The keyboard reaches the prompt without a mouse.
+      page.sendInputEvent({ type: 'keyDown', keyCode: 'L', modifiers: [process.platform === 'darwin' ? 'meta' : 'control'] });
+      await until("document.activeElement?.id === 'browser-address'");
+      // The prompt goes with the frame.
+      await page.executeJavaScript('added.remove()');
+      await until(`!${prompt}`);
+      // Three tries, whatever area the server names each time.
+      await call('reload', tab);
+      let asked = 0;
+      await addFrame('random.sign-in.test');
+      for (; asked < 10; asked++) {
+        for (let i = 0; i < 40 && !await js(`!!${prompt}`); i++) await pause(25);
+        if (!await js(`!!${prompt}`)) break;
+        const before = await js(`${prompt}.querySelector('input').id`);
+        await answer(NAME, 'wrong');
+        await until(`${prompt}?.querySelector('input').id !== ${JSON.stringify(before)}`);
+      }
+      assert.equal(asked, 3, 'the tab stops asking');
+      // A page dialog leaves the keyboard alone too, and Ctrl+L still works.
+      moved = 0;
+      const answered = page.executeJavaScript("confirm('Leave?')");
+      await until("!!document.querySelector('.browser-dialog')");
+      assert.equal(moved, 0, 'a dialog does not move the keyboard');
+      await js("document.getElementById('input').focus()");
+      page.sendInputEvent({ type: 'keyDown', keyCode: 'L', modifiers: [process.platform === 'darwin' ? 'meta' : 'control'] });
+      await until("document.activeElement?.id === 'browser-address'");
+      await until("document.querySelector('.browser-dialog button[type=submit]')?.getAttribute('aria-disabled') === 'false'");
+      await js("document.querySelector('.browser-dialog button[type=submit]').click()");
+      assert.equal(await answered, true);
+    } finally { delete window.webContents.focus; }
 
     await site.setProxy({ mode: 'fixed_servers', proxyRules: `http://127.0.0.1:${server.port}` });
     assert.deepEqual(await visit('http://behind.sign-in.test/'), { prompt: `127.0.0.1:${server.port}` });
