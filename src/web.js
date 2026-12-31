@@ -12,7 +12,7 @@ import { searchKeyFor, missingSearchKeyMessage } from "./search-key.js";
 import { detectBom } from "./binary.js";
 import { requestSignal } from "./request-signal.js";
 import { failureField } from "./run-causes.js";
-import { looksLikeSignIn } from "./sign-in-page.js";
+import { asksForSignIn, SHORT_PAGE_TEXT } from "./sign-in-page.js";
 import { waitOrAbort } from "./abortable-sleep.js";
 import { readLimited } from "./http-body.js";
 import { assertPublicUrl } from "./web-guard.js";
@@ -597,7 +597,6 @@ function pageResult(base, page, start, maxChars, downloadTruncated, hint = "", q
 // thresholds are estimates; a wrong hint costs one sentence in the result.
 const SCRIPT_PAGE_MIN_HTML = 20_000;
 const SCRIPT_PAGE_MAX_TEXT = 400;
-const SHORT_PAGE_TEXT = 2_000;
 const NOSCRIPT_SCAN_LIMIT = 20;
 const SIGN_IN_PAGE = "This looks like a sign-in page, not the content that was asked for.";
 const NEEDS_JAVASCRIPT = /\b(?:enable|enabling|turn on|activate|requires?|needs?|without)\b[^.]{0,80}\bjavascript\b|\bjavascript\b[^.]{0,80}\b(?:is|must be|to be) (?:required|disabled|enabled|turned on)\b/i;
@@ -620,7 +619,7 @@ function asksForJavaScript(html) {
 // Why a fetched page probably needs a real browser, or "" when it reads fine.
 export function unreadablePageReason({ html = "", text = "", requestedUrl = "", finalUrl = "" }) {
   const short = text.length < SHORT_PAGE_TEXT;
-  if (looksLikeSignIn(finalUrl) && (short || !looksLikeSignIn(requestedUrl))) return SIGN_IN_PAGE;
+  if (asksForSignIn({ requestedUrl, finalUrl, short })) return SIGN_IN_PAGE;
   if (html.length >= SCRIPT_PAGE_MIN_HTML && text.length < SCRIPT_PAGE_MAX_TEXT) {
     return "The page's HTML is large but almost no text came out of it, so its content is probably drawn by scripts.";
   }

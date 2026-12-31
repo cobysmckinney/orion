@@ -16,6 +16,8 @@ export class AppProblem extends Error {
   temporary = false;
   // The app could not be reached at all: no answer came back.
   unreachable = false;
+  // The account is connected, but not for the bot that asked.
+  notAllowed = false;
   constructor(message, reason = "unavailable") {
     super(message);
     this.reason = reason;

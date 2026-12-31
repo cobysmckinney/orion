@@ -18,7 +18,7 @@ import { readJobs, intactJobs, updateJobs, findJob, removeJob, removeJobAsync, i
 import { slotAfterStart, eligibleStart } from "./schedule-spec.js";
 import { writeRunRecord, recordedResultSince, removeRunRecords, runRecordStem } from "./run-records.js";
 import { reportExcerpt } from "./run-report-text.js";
-import { isSuccess, isCompleted } from "./outcomes.js";
+import { isSuccess, isCompleted, partialOutcome } from "./outcomes.js";
 import { executionOutcome } from "./run-outcome.js";
 import { isBriefFollowUp, isDailyBrief, requiredBriefSources } from "./daily-brief.js";
 import { isReplyWatch } from "./outlook-watch.js";
@@ -42,6 +42,8 @@ import { LOCK_PATH, INTERRUPTED_STATUS, INTERRUPTED_NOTE, interruptedRuns, recov
 export { acquireSchedulerLock, beatSchedulerLock, schedulerStatus } from "./scheduler-lock.js";
 import { HOST_RESULT_PREFIX, startsWithMarker } from "./context.js";
 import { NETWORK_WAIT_MINUTES } from "./schedule-preview.js";
+import { causesText, causeText, expiredSignIns } from "./run-causes.js";
+import { reportSignIns, signInsReported, signInsWork } from "./sign-in-notices.js";
 
 const MAIN_PATH = fileURLToPath(new URL("./main.js", import.meta.url));
 // A run's time follows its request's time budget (REQUEST_DEADLINE_MS): the
@@ -483,6 +485,18 @@ export async function sendRunNotification(args) {
   return (await import("./notify.js")).notifyExecute(args);
 }
 
+// Announces a run that reported. Its own notification names a sign-in that
+// expired while it ran (signIns, runJobHere). A run without one, such as a
+// bot's automatic work, gets a notice for just that. Either way the user hears
+// of it once until it changes (src/sign-in-notices.js).
+async function announceRun(job, { message, signIns = [] }, notify, result) {
+  const send = text => notify({ title: noticeTitle(job), message: String(text).slice(0, 480), ...(result && { job: noticeJob(job), result }) });
+  if (!message) return void await reportSignIns(signIns, problems => send(`${causesText(problems)} Sign in under Settings, Accounts.`));
+  let shown = false;
+  try { shown = !(await send(message))?.error; } catch { /* the report has it all the same */ }
+  if (shown) await signInsReported(signIns);
+}
+
 // The in-process loop. onEvent receives { type: "started"|"finished", job, result };
 // a "finished" event has removed: true when the job was removed while it ran.
 // onRunStateChange mirrors runInFlight for wake locks. It also sees jobs
@@ -499,9 +513,9 @@ export async function sendRunNotification(args) {
 // is checked). A due run that needs the model waits while it
 // cannot, up to networkWaitMs of waking time, without using its slot: the
 // slot is taken only when the run starts (markStarted). now: the clock.
-// signInNotice(job): what to tell the user about the accounts a task uses as
-// its run starts, or null (the apps pass src/sign-in-check.js's). It never
-// holds up the run.
+// signInNotice(job, send): tells the user, with send(message), about a problem
+// with the accounts a task uses as its run starts (the apps pass
+// src/sign-in-check.js's). It never holds up the run.
 export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, intervalMs = 30_000, runJob = spawnJobProcess, keepAlive = false, notify = null, ownerNotifies = false, role = null,
   networkReady = null, signInNotice = null, networkWaitMs = NETWORK_WAIT_MS, now = Date.now, killRun = killProcessTree, policy = machinePolicy() } = {}) {
   // One queue for ordinary work and one for lightweight alerts. A tick
@@ -574,13 +588,14 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
   }
 
   function checkSignIns(job) {
+    // An event task starts at every check, whether or not anything matched.
     if (!signInNotice || !notify || isEventTask(job) || jobRunMode(job) === null) return;
-    try {
-      const message = signInNotice(job);
-      if (!message) return;
+    const send = message => {
       recordDiagnostic("scheduled_job_sign_in_needed", { job: job.id, phase: "scheduler" });
-      Promise.resolve(notify({ title: noticeTitle(job), message: message.slice(0, 480), job: noticeJob(job) })).catch(() => {});
-    } catch (error) { recordDiagnostic("scheduled_sign_in_check_failed", { job: job.id, phase: "scheduler", error }); }
+      return notify({ title: noticeTitle(job), message: message.slice(0, 480), job: noticeJob(job) });
+    };
+    Promise.resolve().then(() => signInNotice(job, send))
+      .catch(error => recordDiagnostic("scheduled_sign_in_check_failed", { job: job.id, phase: "scheduler", error }));
   }
 
   async function runDue(candidate, automatic, run) {
@@ -626,8 +641,9 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
       return;
     }
     finishJob(job, result, kept);
-    if (!automatic && ownerNotifies && notify && result.notice?.message) {
-      try { await notify({ title: noticeTitle(job), message: String(result.notice.message).slice(0, 480), job: noticeJob(job), result }); } catch {}
+    // Automatic work shows no notification of its own, whoever runs it.
+    if (notify && (automatic || ownerNotifies)) {
+      await announceRun(job, { message: automatic ? null : result.notice?.message, signIns: expiredSignIns(result.sign_ins) }, notify, result);
     }
     if (!result.runRecord && !result.quiet) {
       const runRecord = await reportSilentRun(job, { started: began, outcome: result.outcome, error: result.error,
@@ -1185,11 +1201,17 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
       answer = "The assignment, notebook, files or permissions changed during automatic work. Check any files already saved before using them.";
     }
   }
-  const report = [work?.report(), sources?.text, answer, event?.report].filter(Boolean).join("\n\n");
+  const causes = [...(stoppedAtLimit ? [{ cause: "timed_out" }] : []), ...steps.causes()];
+  const signIns = expiredSignIns(causes);
+  // A task with a history says what its steps missed as it is saved
+  // (src/task-continuity.js). Any other run counts as complete, unless an
+  // expired sign-in kept it from an account.
+  const missed = !observations && signIns.length ? causesText(causes) : "";
+  if (missed) reported = partialOutcome(reported);
+  const report = [missed, work?.report(), sources?.text, answer, event?.report].filter(Boolean).join("\n\n");
   const reportErrors = [...errors, ...ui.errors].map(reportText);
   // The mode the run worked in and how many steps it refused (counts only).
   const approval = submitted ? { mode: agent.approvalMode, refused: ui.refusedSteps } : null;
-  const causes = [...(stoppedAtLimit ? [{ cause: "timed_out" }] : []), ...steps.causes()];
   const facts = { causes, accounts: steps.accounts(), errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, review: ui.review,
     ...(sources && { requiredSources, sourceChecks: sources.checks }) };
   const saved = await saveTaskRun(job, { started, finished: new Date().toISOString(), outcome: executionOutcome({ ...facts, outcome: reported }),
@@ -1200,11 +1222,14 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   if (sessionId && !stoppedAtLimit && !reportErrors.length) await ui.saveReview(sessionId);
   // Keep a complete brief's most important item in the notification.
   const opening = runNoticeMessage(outcome, (isSuccess(outcome) && reply === report && answer) || reply || (reportErrors[0] ?? ""), coverage);
-  const message = !work && saved.notify && (event ? event.notice(outcome) : [saved.summary, opening].filter(Boolean).join(" ").slice(0, 480));
-  if (notify && message) {
-    try { await notify({ title: noticeTitle(job), message }); } catch {}
-  }
-  return { outcome, sessionId, runRecord, reply: reply.slice(0, 2_000), error: reportErrors[0], ...(message && { notice: { message } }) };
+  let message = !work && saved.notify && (event ? event.notice(outcome, signIns.length ? causesText(causes) : "") : [saved.summary, opening].filter(Boolean).join(" "));
+  // A digest or a long opening may not get to it.
+  if (message && signIns.some(problem => !message.slice(0, 480).includes(causeText(problem)))) message = `${causesText(signIns)} ${message}`;
+  message &&= message.slice(0, 480);
+  const working = steps.working();
+  if (working.length) await signInsWork(new Map(working.map(account => [account, Date.now()])));
+  if (notify) await announceRun(job, { message, signIns }, notify);
+  return { outcome, sessionId, runRecord, reply: reply.slice(0, 2_000), error: reportErrors[0], ...(message && { notice: { message } }), ...(signIns.length && { sign_ins: signIns }) };
 }
 
 async function useOwnersBrowser() {

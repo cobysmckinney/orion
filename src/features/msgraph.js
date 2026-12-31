@@ -223,10 +223,8 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
       return { error: "The Microsoft 365 item changed or could not be checked. Review the current item and ask for approval again.", not_executed: true };
     }
     signal?.throwIfAborted();
-    const result = await sendGraphRequest(args, { session, signal, onRequest: recordRequest, expectedAccount: review?.account, approvedFile: review?.file });
-    // A scheduled run says that the sign-in expired in its own record and
-    // notification (src/run-causes.js). A notice here came again at every run.
-    return result;
+    // An unattended run that finds the sign-in expired reports it as it ends (announceRun, src/scheduler.js).
+    return sendGraphRequest(args, { session, signal, onRequest: recordRequest, expectedAccount: review?.account, approvedFile: review?.file });
   }
 
   const definitions = [

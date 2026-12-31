@@ -20,7 +20,10 @@ const { BRIEF_SCOPE } = await import("../src/daily-brief.js");
 const { observeCauses } = await import("../src/step-causes.js");
 const { causesText, causeStep, runCauses, causesKey, failureField, GENERAL_CAUSE_TEXT } = await import("../src/run-causes.js");
 const { sendGraphRequest } = await import("../src/graph/request.js");
-const { SignInRequired } = await import("../src/graph/session.js");
+const { SignInRequired, createGraphSession } = await import("../src/graph/session.js");
+const { createGraphConnection } = await import("../src/graph/connection.js");
+const { reportSignIns, signInsWork } = await import("../src/sign-in-notices.js");
+const { createBot } = await import("../src/bots.js");
 const { createAppService } = await import("../src/apps/service.js");
 const { signInNotice, taskAccounts, accountStates } = await import("../src/sign-in-check.js");
 const { diagnosticEvents } = await import("../src/diagnostics.js");
@@ -46,17 +49,19 @@ async function realRun(job, ...replies) {
   return { result, notices, run: listRuns(job.id, 1)[0] };
 }
 
-// The run with these tool results.
-async function simulate(job, steps, { outcome = "Finished", reply = "Checked." } = {}) {
-  await runJobHere(job.id, { createAgent: ui => ({
-    approvalMode: "auto", start: async () => {}, quit: async () => {}, setDirectory() {},
-    async submit() {
-      for (const [tool, result] of steps) ui.toolFinished(tool, result);
-      ui.message("GIZMO", reply);
-      ui.endRun(outcome);
-    },
-    sessionSnapshot: () => ({ messages: [{ role: "user", content: "Fixture check" }], taskNotes: [] }),
-  }) });
+// An agent whose run has these tool results.
+const finishing = (steps, { outcome = "Finished", reply = "Checked." } = {}) => ui => ({
+  approvalMode: "auto", start: async () => {}, quit: async () => {}, setDirectory() {},
+  async submit() {
+    for (const [tool, result] of steps) ui.toolFinished(tool, result);
+    ui.message("GIZMO", reply);
+    ui.endRun(outcome);
+  },
+  sessionSnapshot: () => ({ messages: [{ role: "user", content: "Fixture check" }], taskNotes: [] }),
+});
+
+async function simulate(job, steps, options) {
+  await runJobHere(job.id, { createAgent: finishing(steps, options) });
   return listRuns(job.id, 1)[0];
 }
 
@@ -123,16 +128,64 @@ test("an expired sign-in, a refused approval, a changed page and a run with two 
 test("a step that failed and then worked in another way is not the cause", () => {
   const gone = { error: "no such file", failure: "not_found" };
   const page = "https://news.example.invalid/today?p=1";
-  assert.deepEqual(seen([read("/a/report.csv", gone), read("/b/report.csv")]), []);
-  assert.deepEqual(seen([read("/a/report.csv", gone), [{ name: "extract_document", args: { path: "/b/Report.csv" } }, { complete: true, items: [] }]]), []);
+  assert.deepEqual(seen([read("a/report.csv", gone), read(join(workspace, "a", "report.csv"))]), []);
+  assert.deepEqual(seen([read("/a/report.csv", gone), [{ name: "extract_document", args: { path: "/a/report.csv" } }, { complete: true, items: [] }]]), []);
   assert.deepEqual(seen([fetchPage(page, { status: 403, error: "HTTP 403" }), browse({ operation: "open", url: page }, { ok: true, url: page, tab: "t1" })]), []);
   assert.deepEqual(seen([graph("/me/messages", { error: "x", sign_in_required: true }), graph("/me/events", { status: 200, items: [] })]), []);
-  assert.deepEqual(seen([[{ name: "run_shell", args: { command: "sleep 99" } }, { timed_out: true, error: "x" }],
-    [{ name: "run_shell", args: { command: "true" } }, { exit_code: 0, stdout: "" }]]), []);
   // Another item working says nothing about the one that failed.
   assert.deepEqual(seen([read("/a/report.csv", gone), read("/a/other.csv")]), [{ cause: "not_found", tool: "read_file" }]);
+  assert.deepEqual(seen([read("projA/README.md", gone), read("projB/README.md")]), [{ cause: "not_found", tool: "read_file" }]);
   assert.deepEqual(seen([fetchPage(page, { status: 403, error: "HTTP 403" }), fetchPage("https://news.example.invalid/", { status: 200 })]),
     [{ cause: "access_denied", site: "news.example.invalid" }]);
+});
+
+test("a failed command is settled only by the same command or program", () => {
+  const run = (command, result = { exit_code: 0, stdout: "" }) => [{ name: "run_shell", args: { command } }, result];
+  const failed = { timed_out: true, error: "x" }, cause = [{ cause: "timed_out", tool: "run_shell" }];
+  for (const [first, then] of [["backup.cmd", "backup.cmd"], ["backup.cmd --all", "BACKUP.cmd --quick"], ['& "C:\\Tools dir\\backup.cmd" x', "C:\\other\\backup.cmd"],
+    ["python3 /opt/sync.py --all", "python3 -u /opt/sync.py"], ["cd /srv && make all", "cd /srv && make all"]]) {
+    assert.deepEqual(seen([run(first, failed), run(then)]), [], `${first} -> ${then}`);
+  }
+  for (const [first, then] of [["backup.cmd", "echo hi"], ["python3 sync.py", "python3 --version"], ["cd /srv && make all", "cd /srv && ls"], ["bash -c 'make all'", "bash -c 'true'"]]) {
+    assert.deepEqual(seen([run(first, failed), run(then)]), cause, `${first} -> ${then}`);
+  }
+});
+
+test("a refused step is settled only when the same action succeeds later", () => {
+  const refused = { error: "no", denied: true, not_executed: true, approval_status: "skipped" };
+  const path = "/me/messages", body = { subject: "Hello" };
+  const post = [{ name: "graph_request", args: { method: "POST", path, body } }, refused];
+  const cause = [{ cause: "blocked", account: "microsoft" }];
+  assert.deepEqual(seen([post, graph(path, { status: 200, items: [] })]), cause, "a read of the same place");
+  assert.deepEqual(seen([post, [{ name: "graph_request", args: { method: "POST", path, body: { subject: "Other" } } }, { status: 201 }]]), cause);
+  assert.deepEqual(seen([post, [post[0], { status: 201 }]]), []);
+  // A change that failed is not made by reading the item either.
+  assert.deepEqual(seen([[{ name: "graph_request", args: { method: "PATCH", path: path + "/A", body } }, { status: 404, error: "x" }], graph(path + "/A", { status: 200 })]),
+    [{ cause: "not_found", account: "microsoft" }]);
+  const url = "https://shop.example.invalid/cart", tab = "t1";
+  const click = (ref, result = { ok: true, url, tab }) => browse({ operation: "click", tab, ref }, result);
+  const opened = browse({ operation: "open", url }, { ok: true, url, tab });
+  assert.deepEqual(seen([opened, click("e4", refused), click("e9")]), [{ cause: "blocked", tool: "browser" }]);
+  assert.deepEqual(seen([opened, click("e4", refused), click("e4")]), []);
+  // The same ref on another page is another control.
+  assert.deepEqual(seen([opened, click("e4", refused), browse({ operation: "navigate", tab, url: url + "/2" }, { ok: true, url: url + "/2", tab }), click("e4", { ok: true, url: url + "/2", tab })]),
+    [{ cause: "blocked", tool: "browser" }]);
+});
+
+test("an ordinary page whose address mentions a sign-in is not one that asks for it", async () => {
+  const url = "https://docs.example.invalid/sso/setup", tab = "t1", long = "How to set up single sign-on. ".repeat(100);
+  const opened = browse({ operation: "open", url }, { ok: true, url, tab });
+  const more = [{ name: "list_files", args: { path: "." } }, { items: [], has_more: true }];
+  assert.equal((await simulate(create(), [opened, more])).causes[0].cause, "other");
+  assert.deepEqual(seen([opened]), []);
+  assert.deepEqual(seen([browse({ operation: "open", url: "https://accounts.example.invalid/list" }, { ok: true, url: "https://accounts.example.invalid/list", tab })]), []);
+  assert.deepEqual(seen([opened, browse({ operation: "read", tab }, { ok: true, url, tab, total_chars: long.length, offset: 0, text: long })]), []);
+  assert.deepEqual(seen([browse({ operation: "open", url: "https://docs.example.invalid/" }, { ok: true, url: "https://docs.example.invalid/", tab }),
+    browse({ operation: "click", tab, ref: "e2" }, { ok: true, url, tab })]), [], "a link to it");
+  assert.deepEqual(seen([fetchPage(url, { status: 500, error: "HTTP 500" })]), [{ cause: "other" }]);
+  // The page asked for is a sign-in page with next to nothing on it.
+  assert.deepEqual(seen([opened, browse({ operation: "read", tab }, { ok: true, url, tab, total_chars: 40, offset: 0, text: "User name Password" })]),
+    [{ cause: "sign_in_needed", site: "docs.example.invalid" }]);
 });
 
 test("a page that asks for a sign-in names the site that was asked for, never the page", () => {
@@ -211,7 +264,26 @@ test("a record keeps only checked causes, older records open and unknown causes 
   assert.deepEqual([runCauses("x"), runCauses([null]), causesKey([{ cause: "other" }])], [[], [{ cause: "other" }], ""]);
 });
 
+test("two tools with one name in the report are one cause, and each next step can settle it", () => {
+  const twice = runCauses([{ cause: "not_found", tool: "extract_document" }, { cause: "not_found", tool: "read_document_excerpt" }, { cause: "not_found", tool: "read_file" }]);
+  assert.equal(causesText(twice), "Not found: Document. Not found: File.");
+  const kept = causeStep({ cause: "blocked", site: "127.0.0.1" });
+  assert.equal(kept.tab, undefined, "no setting allows a private address");
+  assert.match(kept.hint, /public/);
+});
+
+test("an app this bot may not use is not signed out", async () => {
+  const record = { app: "slack", ref: "r", keyRef: "k", account: "Work", scheduled: true, granted: [], botAccess: [{ owner: "someone", created: "2026-01-01T00:00:00.000Z" }] };
+  const catalog = [{ id: "slack", name: "Slack", auth: "bearer", hosts: [], actions: { list: { description: "x", run: async () => [] } } }];
+  const service = createAppService({ catalog, accounts: { current: () => record, load: async () => ({}), list: () => new Map([["slack", record]]) } });
+  const read = [{ name: "app_read", args: { app: "slack", action: "list" } }, await service.read({ app: "slack", action: "list" })];
+  assert.deepEqual(seen([read]), [{ cause: "access_denied", account: "slack" }]);
+  assert.deepEqual(causeStep(seen([read])[0]), { label: "Check access", tab: "connections" });
+});
+
 test("every incomplete agent run has a cause: other when no step says more", async () => {
+  // Nothing failed that the host saw, yet the run says it is incomplete.
+  assert.deepEqual((await simulate(create({ name: "Silent" }), [], { outcome: "Partial" })).causes, [{ cause: "other" }]);
   const run = await simulate(create(), [read("a.txt", { error: "binary data" })]);
   assert.equal(run.outcome, "Partial");
   assert.deepEqual(run.causes, [{ cause: "other" }]);
@@ -224,15 +296,28 @@ test("every incomplete agent run has a cause: other when no step says more", asy
 
 // --- Before a run ---------------------------------------------------------------
 
+const at = Date.now();
+const expired = { causes: [{ cause: "sign_in_expired", account: "microsoft" }] };
 const signedOut = { graph: () => ({ signedIn: false, account: null, problem: "" }) };
-const signedIn = { graph: () => ({ signedIn: true, account: {}, problem: "" }) };
 const lapsed = { graph: () => ({ signedIn: false, account: {}, problem: "Microsoft needs you" }) };
+// A sign-in made before any of this, that this process has not used yet, and one it just renewed.
+const unchecked = { graph: () => ({ signedIn: true, account: { signed_in_at: new Date(at - 60_000).toISOString() }, problem: "", renewedAt: 0 }) };
+const renewed = { graph: () => ({ signedIn: true, account: {}, problem: "", renewedAt: Date.now() }) };
+const mail = result => graph("/me/messages", result);
+const mailRead = mail({ status: 200, items: [] });
+const mailExpired = mail({ error: "x", sign_in_required: true, sign_in_expired: true, not_executed: true });
+// What the check before this run tells the user.
+async function told(job, sources) {
+  const messages = [];
+  await signInNotice(job, async message => { messages.push(message); return { ok: true }; }, sources);
+  return messages;
+}
 
 test("the check covers only accounts the task is known to use", async () => {
   const job = create({ prompt: "Read my Outlook mail and Slack." });
   assert.deepEqual(taskAccounts(job), []);
-  assert.equal(signInNotice(job, { graph: () => assert.fail("nothing is known to be used") }), null);
-  await simulate(job, [graph("/me/messages", { status: 200, items: [] }), [{ name: "app_read", args: { app: "slack", action: "messages" } }, { error: "x", reason: "expired" }]]);
+  assert.deepEqual(await told(job, { graph: () => assert.fail("nothing is known to be used") }), []);
+  await simulate(job, [mailRead, [{ name: "app_read", args: { app: "slack", action: "messages" } }, { error: "x", reason: "expired" }]]);
   assert.deepEqual(taskAccounts(job), ["microsoft", "slack"]);
   await new Promise(resolve => setTimeout(resolve, 5));
   await simulate(job, [read("a.txt")]);
@@ -241,10 +326,10 @@ test("the check covers only accounts the task is known to use", async () => {
 });
 
 test("saved sign-ins are judged from their local state alone", () => {
-  const apps = () => [{ id: "slack", connection: null }, { id: "linear", connection: { scheduled: true } }];
+  const apps = () => [{ id: "slack", connection: null }, { id: "linear", connection: { scheduled: true, checkedAt: "2026-03-01T00:00:00.000Z" } }];
   assert.deepEqual([...accountStates(["microsoft", "slack", "linear", "notion"], { ...signedOut, apps })],
-    [["microsoft", "sign_in_needed"], ["slack", "sign_in_needed"], ["linear", null]]);
-  assert.equal(accountStates(["microsoft"], lapsed).get("microsoft"), "sign_in_expired");
+    [["microsoft", { cause: "sign_in_needed" }], ["slack", { cause: "sign_in_needed" }], ["linear", { worked: Date.parse("2026-03-01") }]]);
+  assert.deepEqual(accountStates(["microsoft"], lapsed).get("microsoft"), { cause: "sign_in_expired" });
   // A keyring that cannot be read is no news about the sign-in.
   assert.equal(accountStates(["microsoft"], { graph: () => ({ signedIn: false, account: null, problem: "keyring" }) }).size, 0);
   assert.equal(accountStates(["microsoft"], { graph: () => { throw new Error("locked"); } }).size, 0);
@@ -252,21 +337,99 @@ test("saved sign-ins are judged from their local state alone", () => {
 
 test("a problem is reported once until it changes, across the tasks that share the account", async () => {
   const one = create(), two = create({ name: "Evening check" });
-  for (const job of [one, two]) await simulate(job, [graph("/me/messages", { status: 200, items: [] })]);
-  assert.match(signInNotice(one, signedOut), /^Sign-in needed: Microsoft 365\. This task uses this account and is starting now\. Sign in under Settings, Accounts\.$/);
-  assert.equal(signInNotice(one, signedOut), null);
-  assert.equal(signInNotice(two, signedOut), null);
-  assert.match(signInNotice(two, lapsed), /^Sign-in expired: Microsoft 365\./);
-  assert.equal(signInNotice(one, lapsed), null);
-  assert.equal(signInNotice(two, signedIn), null);
-  assert.equal(findJob(one.id).sign_in_reported, undefined);
-  assert.equal(findJob(two.id).sign_in_reported, undefined);
-  assert.match(signInNotice(one, lapsed), /expired/, "it broke again");
+  for (const job of [one, two]) await simulate(job, [mailRead]);
+  assert.deepEqual(await told(one, signedOut), ["Sign-in needed: Microsoft 365. This task uses this account and is starting now. Sign in under Settings, Accounts."]);
+  assert.deepEqual([await told(one, signedOut), await told(two, signedOut)], [[], []]);
+  assert.match((await told(two, lapsed))[0], /^Sign-in expired: Microsoft 365\./);
+  assert.deepEqual(await told(one, lapsed), []);
+  // One that has not been used since says nothing: the mark stays.
+  assert.deepEqual([await told(two, unchecked), await told(two, lapsed)], [[], []]);
+  assert.deepEqual(await told(two, renewed), []);
+  assert.match((await told(one, lapsed))[0], /expired/, "it worked, and broke again");
+  // Two checks at the same moment give one notice.
+  await told(one, renewed);
+  assert.equal((await Promise.all([told(one, lapsed), told(two, lapsed)])).flat().length, 1);
+});
+
+test("a restart does not repeat a problem, and the periodic renewal shares its mark", async () => {
+  const job = create();
+  await simulate(job, [mailRead]);
+  let record = { version: 1, cloud: "Global", tenant: "tenant-guid", client_id: "client", scope: "User.Read", permissions: ["User.Read"],
+    account: { username: "ada@example.invalid", name: "Ada", object_id: "1" }, refresh_token: "saved", signed_in_at: new Date(Date.now() - 60_000).toISOString() };
+  const store = { persistent: true, description: "", version: () => 1, load: async () => ({ ...record }), save: async next => { record = next; return 1; },
+    readAccount: () => ({ ...record.account, cloud: record.cloud, tenant: record.tenant, permissions: record.permissions, signed_in_at: record.signed_in_at }) };
+  let grant = { status: 400, body: { error: "invalid_grant", error_description: "AADSTS700082: expired" } };
+  const fetch = async () => new Response(JSON.stringify(grant.body), { status: grant.status, headers: { "content-type": "application/json" } });
+  const notices = [];
+  const notify = async notice => { notices.push(notice.message ?? notice); return { ok: true }; };
+  async function start() {
+    const connection = createGraphConnection({ session: createGraphSession({ store, fetch, openBrowser: async () => false }), notify });
+    const check = () => signInNotice(job, notify, { graph: () => connection.session.status() });
+    await check();
+    const { state } = await connection.refresh();
+    await check();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    return state;
+  }
+  for (let round = 0; round < 3; round++) assert.equal(await start(), "expired");
+  assert.equal(notices.length, 1, notices.join(" | "));
+  // Microsoft accepted it again, so the next expiry is news.
+  const expired = grant;
+  grant = { status: 200, body: { access_token: "token", expires_in: 3600, scope: "User.Read" } };
+  assert.equal(await start(), "ok");
+  grant = expired;
+  await start();
+  assert.equal(notices.length, 2, notices.join(" | "));
+});
+
+test("a notice that could not be shown is tried again", async () => {
+  const problem = [{ account: "microsoft", cause: "sign_in_expired" }];
+  let tries = 0;
+  assert.equal(await reportSignIns(problem, async () => { tries++; throw new Error("gone"); }), false);
+  assert.equal(await reportSignIns(problem, async () => { tries++; return { error: "Notifications are unavailable." }; }), false);
+  assert.equal(await reportSignIns(problem, async () => { tries++; }), true);
+  assert.equal(await reportSignIns(problem, async () => { tries++; }), false);
+  assert.equal(tries, 3);
+  // A process that ended while sending does not keep it to itself for good.
+  await signInsWork(new Map([["microsoft", Date.now() + 1]]));
+  void reportSignIns(problem, () => new Promise(() => {}), { now: 1_000 });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(await reportSignIns(problem, async () => {}, { now: 2_000 }), false);
+  assert.equal(await reportSignIns(problem, async () => {}, { now: 1_000 + 3 * 60_000 }), true);
+});
+
+test("every unattended run that finds a sign-in expired leads to one notice that says so", async () => {
+  const runs = [create({ name: "Recurring" }), create({ name: "Once", schedule: "at 2099-01-01 09:00" }), createBot({ name: "On demand", mission: "Check the mail.", workspace })];
+  for (const job of runs) {
+    for (const ownerNotifies of [false, true]) {
+      const notices = [];
+      const notify = async notice => { notices.push(notice.message); };
+      queueJobRun(job.id);
+      const scheduler = startScheduler({ intervalMs: 60_000, notify, ownerNotifies, signInNotice: (task, send) => signInNotice(task, send, unchecked),
+        runJob: task => runJobHere(task.id, { createAgent: finishing([mailExpired]), notify: ownerNotifies ? null : notify }) });
+      await scheduler.tick();
+      scheduler.stop();
+      await scheduler.idle();
+      assert.equal(notices.length, 1, `${job.name}: ${notices.join(" | ")}`);
+      assert.match(notices[0], /^Partial: Sign-in expired: Microsoft 365\./);
+      const [run] = listRuns(job.id, 1);
+      assert.deepEqual([run.outcome, run.causes], ["Partial", expired.causes]);
+      assert.match(run.report, /^Sign-in expired: Microsoft 365\.\n\nChecked\.$/);
+      // The renewal that finds the same thing later has nothing to add.
+      let again = 0;
+      await reportSignIns(expired.causes, async () => { again++; });
+      assert.equal(again, 0, "already told");
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+  }
+  // A run that read the account after all shows that the sign-in works again.
+  await simulate(runs[0], [mailExpired, mailRead]);
+  assert.equal(await reportSignIns(expired.causes, async () => {}), true);
 });
 
 test("the scheduler tells the user as the run starts, and the run goes on whatever the check does", async () => {
   const job = create();
-  for (const check of [() => "Sign-in needed: Microsoft 365.", () => null, () => { throw new Error("broken"); }]) {
+  for (const check of [(_job, send) => send("Sign-in needed: Microsoft 365."), () => {}, () => { throw new Error("broken"); }, () => new Promise(() => {})]) {
     const notices = [], runs = [];
     queueJobRun(job.id);
     const scheduler = startScheduler({ intervalMs: 60_000, notify: async notice => { notices.push(notice.message); }, signInNotice: check,
@@ -287,7 +450,6 @@ test("the scheduler tells the user as the run starts, and the run goes on whatev
 
 const issue = (task, minute, extra) => ({ id: `main/${task}/2026-03-01T02-${minute}-00-000Z`, owner: "main", bot: "Gizmo", task,
   started: `2026-03-01T02:${minute}:00.000Z`, outcome: "Partial", refused: 0, gaps: 0, summary: "Report", ...extra });
-const expired = { causes: [{ cause: "sign_in_expired", account: "microsoft" }] };
 
 test("repeated failures with the same cause take one row in Needs review", () => {
   const items = [issue("mail", 50, expired), issue("other", 45, expired), issue("mail", 40, { causes: [{ cause: "timed_out" }] }), issue("mail", 30, expired), issue("mail", 20, expired),

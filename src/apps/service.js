@@ -63,7 +63,8 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
 
   function checkCurrent(id, ref, { unattended, botId = null, settings = false }) {
     const current = accounts.current(id);
-    if (!current || current.removing || (!settings && !canUseAccount(current, botId))) throw disconnected();
+    if (!current || current.removing) throw disconnected();
+    if (!settings && !canUseAccount(current, botId)) throw Object.assign(disconnected(), { notAllowed: true });
     if (ref && ref !== current.ref) throw new AppProblem("The app account changed. Try again.", "changed");
     if (unattended && !current.scheduled) throw new AppProblem("Allow scheduled reads for this app in Settings, Accounts.", "disabled");
     return current;
@@ -256,7 +257,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     } catch (error) {
       signal?.throwIfAborted();
       const problem = appProblem(error);
-      return { error: problem.message, reason: problem.reason, ...(problem.unreachable && { failure: "network" }) };
+      return { error: problem.message, reason: problem.reason, ...(problem.unreachable ? { failure: "network" } : problem.notAllowed && { failure: "access_denied" }) };
     }
   }
 

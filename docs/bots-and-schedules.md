@@ -277,11 +277,13 @@ Choose **Notifications** when creating or editing a recurring task. Every run st
 
 ### See why a run was incomplete
 
-When a step fails, the report names the cause: a sign-in is needed or has expired, access was denied, something was not found, a step timed out, the network was unavailable, an approval rule or a policy blocked the step, or a page changed. Gizmo takes the cause from what its tools returned. It names only the account, the site’s host or the kind of step, never an address, a file name or page content. If something failed and Gizmo then got it another way, the failure isn’t given as the cause. Any other gap keeps the general note “A step failed or returned incomplete information.”
+When a step fails, the report names the cause: a sign-in is needed or has expired, access was denied, something was not found, a step timed out, the network was unavailable, an approval rule or a policy blocked the step, or a page changed. Gizmo takes the cause from what its tools returned. It names only the account, the site’s host or the kind of step, never an address, a file name or page content. If something failed and Gizmo then got it another way, the failure isn’t given as the cause. A step that was refused stays the cause unless that same step succeeds later. Any other gap keeps the general note “A step failed or returned incomplete information.”
 
 Choose **Sign in** or **Check access** beside the cause to open **Settings → Accounts**, or **Check permissions** for a blocked step. For a website, sign in once in that bot’s Browser panel before the next run. Failures of one task with the same cause share a row in **Needs review** and in the task’s results. Open **earlier runs with the same cause** to read each report.
 
-As a run starts, Gizmo also checks that the accounts it knows the task uses are still signed in: a daily brief’s account, or the Microsoft 365 and connected app accounts its latest runs read from. It looks only at what is saved on this computer. You get one notification until the sign-in changes, and the run goes ahead either way. Website sign-ins aren’t checked.
+As a run starts, Gizmo also checks that the accounts it knows the task uses are still signed in: a daily brief’s account, or the Microsoft 365 and connected app accounts its latest runs read from. It looks only at what is saved on this computer. You get one notification until the sign-in works again, even if Gizmo restarts, and the run goes ahead either way. Tasks started by an event aren’t checked beforehand. Website sign-ins aren’t checked.
+
+Any run that finds an account’s sign-in expired ends as **Partial** and says so in its notification, including one-time tasks, on-demand bots and tasks started by an event.
 
 ### Set up a daily brief
 

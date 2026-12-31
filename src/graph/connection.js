@@ -1,6 +1,7 @@
 // The Microsoft 365 connection of this Gizmo process: the sign-in session
 // plus what surrounds it for every caller (the graph tools, Settings and the
-// keep-alive): diagnostics, the one notification when a sign-in expires, and
+// keep-alive): diagnostics, the one notification when a sign-in expires
+// (src/sign-in-notices.js: whoever finds it first, in any process), and
 // the periodic refresh.
 //
 // The refresh renews the access token every few hours while Gizmo runs. That
@@ -12,6 +13,7 @@ import { readSavedConfig } from "../config.js";
 import { readSetting } from "../settings-registry.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { notifyExecute } from "../notify.js";
+import { reportSignIns, signInsWork } from "../sign-in-notices.js";
 import { DEFAULT_CLOUD, cloudNamed } from "./clouds.js";
 import { createTokenStore } from "./token-store.js";
 import { createGraphSession } from "./session.js";
@@ -45,7 +47,6 @@ function defaultSession() {
 export function createGraphConnection({
   session = defaultSession(), notify = notifyExecute, intervalMs = REFRESH_INTERVAL_MS, firstDelayMs = FIRST_REFRESH_DELAY_MS, now = Date.now,
 } = {}) {
-  let expiryNotified = false;
   let lastCheck = null;   // { at, state, message } of the latest refresh
   let checking = null;
   let timers = null;
@@ -53,15 +54,10 @@ export function createGraphConnection({
   function resetChecks() {
     checking = null;
     lastCheck = null;
-    expiryNotified = false;
   }
 
-  // One notification per expiry, whoever notices it first.
-  function noteExpired() {
-    if (expiryNotified) return;
-    expiryNotified = true;
-    Promise.resolve().then(() => notify({ title: "Gizmo", message: EXPIRED_NOTICE })).catch(() => {});
-  }
+  const noteExpired = () => reportSignIns([{ account: "microsoft", cause: "sign_in_expired" }], () => notify({ title: "Gizmo", message: EXPIRED_NOTICE }));
+  const noteWorks = () => signInsWork(new Map([["microsoft", Date.now()]]));
 
   // `source` says who asked: "tool" (a chat) or "settings".
   async function signIn(options = {}, source = "tool") {
@@ -69,6 +65,7 @@ export function createGraphConnection({
     try {
       const outcome = await session.signIn(options);
       resetChecks();
+      await noteWorks();
       recordDiagnostic("graph_auth", { action: "sign_in", kind: method, source, outcome: "ok" });
       return outcome;
     } catch (error) {
@@ -93,8 +90,8 @@ export function createGraphConnection({
       // still gets the answer, but only the current check updates Settings.
       if (checking !== attempt) return outcome;
       lastCheck = { at: now(), state: outcome.state, message: outcome.message ?? "" };
-      if (outcome.state === "expired") noteExpired();
-      if (outcome.state === "ok") expiryNotified = false;
+      if (outcome.state === "expired") void noteExpired();
+      if (outcome.state === "ok") void noteWorks();
       // Nothing to say every few hours about a connection nobody set up.
       if (outcome.state !== "signed_out") recordDiagnostic("graph_auth", { action: "refresh", source, outcome: outcome.state });
       return outcome;

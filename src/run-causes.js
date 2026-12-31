@@ -41,13 +41,13 @@ function causeOf(value) {
   return { cause };
 }
 
-const keyOf = ({ cause, account, site, tool }) => [cause, account, site, tool].join("|");
-
-// The causes of a saved record or of a run's steps, checked and without
-// repeats. "other" says nothing beside a cause that is known.
+// The causes of a saved record or of a run's steps, checked. Two that read
+// alike, from tools the report calls the same, are one. "other" says nothing
+// beside a cause that is known.
 export function runCauses(value) {
   if (!Array.isArray(value)) return [];
-  const causes = new Map(value.map(causeOf).map(item => [keyOf(item), item]));
+  const causes = new Map();
+  for (const item of value.map(causeOf)) if (!causes.has(causeText(item))) causes.set(causeText(item), item);
   const known = [...causes.values()].filter(item => item.cause !== OTHER_CAUSE);
   return known.length ? known.slice(0, MAX_CAUSES) : [...causes.values()].slice(0, 1);
 }
@@ -59,7 +59,7 @@ export function runAccounts(value) {
 
 // Runs with an equal key stopped for the same reasons; "" when none is known.
 export function causesKey(value) {
-  return runCauses(value).filter(item => item.cause !== OTHER_CAUSE).map(keyOf).sort().join(" ");
+  return runCauses(value).filter(item => item.cause !== OTHER_CAUSE).map(causeText).sort().join("|");
 }
 
 export function causeText({ cause, account, site, tool }) {
@@ -67,6 +67,9 @@ export function causeText({ cause, account, site, tool }) {
   const target = accountName(account) ?? site ?? TOOLS[tool];
   return LABELS[cause] + (target ? `: ${target}` : "");
 }
+
+// The accounts whose sign-in stopped working during a run, which only the user can settle.
+export const expiredSignIns = value => runCauses(value).filter(({ cause, account }) => cause === "sign_in_expired" && account);
 
 export const causesText = value => runCauses(value).map(causeText).join(". ").replace(/([^.])$/, "$1.");
 
@@ -92,7 +95,8 @@ export function causeStep({ cause, account, site }) {
   if (isSignInCause(cause)) return account ? { label: "Sign in", tab: "connections" }
     : site ? { hint: "Sign in to it in this bot’s Browser panel before the next run." } : null;
   if (cause === "access_denied" && account) return { label: "Check access", tab: "connections" };
-  if (cause === "blocked") return { label: "Check permissions", tab: "permissions" };
+  // A site is named only for an address web_fetch never reads. A refused step names its tool.
+  if (cause === "blocked") return site ? { hint: "Web reads cover only public addresses. No setting changes this." } : { label: "Check permissions", tab: "permissions" };
   return null;
 }
 

@@ -3124,7 +3124,7 @@ test("sign-in is refused in unattended runs, and failures explain the next step"
   await assert.rejects(signIn({}, { headless: () => false, signal: controller.signal }), /stopped/);
 });
 
-test("an unattended run that finds the sign-in expired leaves the notice to its own report and never sends on its own", async () => {
+test("an unattended run that finds the sign-in expired leaves the notice to the run and never sends on its own", async () => {
   const notices = [];
   const session = fakeUiSession({ account: { username: "ada@contoso.example", name: "", cloud: "Global", tenant: "t", permissions: [], signed_in_at: "" }, problem: "Microsoft needs ada@contoso.example to sign in again (invalid_grant): expired" });
   const feature = featureWith(session, async (notice) => { notices.push(notice); return { ok: true }; });
@@ -3137,7 +3137,7 @@ test("an unattended run that finds the sign-in expired leaves the notice to its 
     assert.equal(result.sign_in_expired, true);
   }
   await new Promise((resolve) => setImmediate(resolve));
-  // Each run is a process of its own, so a notice here came at every run (#1608).
+  // The run names it in its own notification (test/run-causes.test.js, #1608).
   assert.deepEqual(notices, []);
   // Even called directly, the handler refuses an always-ask request unattended.
   const refused = await request({ method: "POST", path: "/me/sendMail", body: {} }, { headless: () => true });
@@ -3227,13 +3227,21 @@ test("the connection refreshes on a timer, shares one attempt, and notifies once
   assert.equal(connection.lastCheck, null);
   session.state.refreshOutcome = { state: "expired", message: "expired again" };
   await connection.refresh();
-  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setTimeout(resolve, 40));
   assert.equal(notices.length, 2);
+  // So does a renewal that worked in between.
+  session.state.refreshOutcome = null;
+  await connection.refresh();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  session.state.refreshOutcome = { state: "expired", message: "expired again" };
+  await connection.refresh();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(notices.length, 3);
   // A network failure is neither an expiry nor a reason to notify.
   session.state.refreshOutcome = { state: "unreachable", message: "Could not reach Microsoft sign-in (ENOTFOUND)." };
   await connection.refresh();
   assert.equal(connection.lastCheck.state, "unreachable");
-  assert.equal(notices.length, 2);
+  assert.equal(notices.length, 3);
 });
 
 test("features' background work starts and stops together, and one failure does not stop the rest", () => {
