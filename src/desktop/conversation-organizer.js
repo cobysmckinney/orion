@@ -193,7 +193,7 @@ export function createConversationOrganizer({ chats, saved = () => groupSessions
   }
 
   // Shows a conversation, unless that would take the user from something.
-  async function open(askingId, id) {
+  async function open(askingId, id, { signal } = {}) {
     const item = find(conversations(askingId), id);
     if (item.asking) throw failure('That is this conversation.');
     const reason = chats.interruption(askingId);
@@ -201,14 +201,26 @@ export function createConversationOrganizer({ chats, saved = () => groupSessions
     let { chatId } = item;
     if (!chatId) {
       if (chats.get(askingId).botId) throw failure(`This bot has one open conversation, and it is working here. The user can open ${quoted(item.title)} from History.`);
-      // Loading takes a while, and the user may have moved on or typed since.
+      // Loading takes a while, and the user may have moved on, typed or
+      // stopped this since. Opening it themselves makes it theirs.
       ({ id: chatId } = await chats.openSession(item.id, { show: false }));
-      const moved = chats.interruption(askingId);
-      if (moved) return { opened: false, reason: moved, title: item.title };
+      const theirs = chats.activeChatId === chatId;
+      const moved = !theirs && chats.interruption(askingId);
+      const left = !theirs && (moved || signal?.aborted) && !await backToHistory(chatId);
+      signal?.throwIfAborted();
+      if (moved) return { opened: false, reason: moved, title: item.title, ...(left && { left_open: 'It is now among the open conversations.' }) };
     }
     chats.activate(chatId);
     show(chatId);
     return { opened: true, title: item.title };
+  }
+  // Closes a conversation loaded for nothing. False when it stays open: the
+  // user has begun something in it.
+  async function backToHistory(chatId) {
+    try {
+      await chats.closeIdle(chatId, chats.list().chats.find(chat => chat.id === chatId)?.sessionId ?? '');
+      return true;
+    } catch { return false; }
   }
 
   return { list, review, apply, open };

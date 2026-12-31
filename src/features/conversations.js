@@ -83,7 +83,7 @@ export default {
   handlers: {
     [LIST]: ({ search, offset } = {}, context) => answer((host) => host.list(context.chatId, { search, offset }), context),
     [CHANGE]: change,
-    [OPEN]: ({ id } = {}, context) => answer((host) => host.open(context.chatId, id), context),
+    [OPEN]: ({ id } = {}, context) => answer((host) => host.open(context.chatId, id, { signal: context.signal }), context),
   },
   present: {
     [LIST]: { label: "Listing conversations", target: (args) => args.search ?? "", summary: (result) => (Number.isInteger(result.total) ? `${result.total} found` : "") },

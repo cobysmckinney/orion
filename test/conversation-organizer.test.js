@@ -43,6 +43,9 @@ async function conversation(manager, text) {
   return id;
 }
 const find = (organizer, asking, title) => organizer.list(asking).conversations.filter((item) => item.title === title);
+const openIds = (manager) => manager.list().chats.map((item) => item.id).sort();
+// Opening writes a recovery record of its own, so the row is found by any of its records.
+const inHistory = (id) => saved().filter((row) => row.ids.includes(id)).map(({ conversationId, messageCount, kept }) => ({ conversationId, messageCount, kept }));
 const refusedBy = (work, message) => assert.throws(work, (error) => error.refused === true && message.test(error.message));
 
 test("one review renames several conversations, and the names last through a restart", async () => {
@@ -207,18 +210,62 @@ test("a conversation opens for the user unless that would interrupt them", async
     const { id } = saveSession({ messages: MESSAGES, title: `From History, ${what}` });
     manager.activate(asking);
     shown.length = 0;
+    const before = [openIds(manager), inHistory(id)];
     const opening = organizer.open(asking, id);
     leave();
-    const { opened, reason } = await opening;
+    const { opened, reason, left_open: left } = await opening;
     assert.equal(opened, stays === null, what);
     if (stays) {
       assert.ok(reason, what);
+      assert.equal(left, undefined, what);
+      assert.deepEqual([openIds(manager), inHistory(id)], before, `${what}: it is only in History again`);
       assert.deepEqual([shown, manager.activeChatId], [[], stays], `${what}: the user stays where they are`);
     } else assert.deepEqual(shown, [manager.activeChatId]);
     manager.setInView(true);
     manager.setDraft(asking, false);
   }
   await manager.quitAll();
+});
+
+test("stopping while a conversation opens leaves the user and History as they were", async () => {
+  const manager = await start(freshStore("stopped"));
+  const asking = await conversation(manager, "open it, no, stop");
+  const shown = [];
+  const organizer = createConversationOrganizer({ chats: manager, show: (id) => shown.push(id) });
+  setGizmoHost({ conversations: organizer });
+  const open = (id, signal) => feature.handlers.conversation_open({ id }, { chatId: asking, headless: () => false, signal });
+  try {
+    const { id } = saveSession({ messages: MESSAGES, title: "Not wanted" });
+    const before = [openIds(manager), inHistory(id)];
+    const stop = new AbortController();
+    const opening = open(id, stop.signal);
+    stop.abort();
+    await assert.rejects(opening, { name: "AbortError" });
+    assert.deepEqual([shown, manager.activeChatId], [[], asking]);
+    assert.deepEqual([openIds(manager), inHistory(id)], before);
+
+    // The user begins a message in it while it loads: it stays, and the result says so.
+    const { id: begun } = saveSession({ messages: MESSAGES, title: "Begun" });
+    const started = open(begun, new AbortController().signal);
+    const loading = openIds(manager).find((chat) => !before[0].includes(chat));
+    manager.setDraft(loading, true);
+    manager.setInView(false);
+    const result = await started;
+    assert.equal(result.opened, false);
+    assert.match(result.left_open, /among the open conversations/);
+    assert.ok(openIds(manager).includes(loading));
+    manager.setInView(true);
+    manager.setDraft(loading, false);
+
+    // The user opens it from History themselves: it is theirs, stopped or not.
+    const { id: own } = saveSession({ messages: MESSAGES, title: "Their own" });
+    const late = new AbortController();
+    const both = open(own, late.signal);
+    const theirs = manager.openSession(own);
+    late.abort();
+    await assert.rejects(both, { name: "AbortError" });
+    assert.equal(manager.activeChatId, (await theirs).id);
+  } finally { setGizmoHost(null); await manager.quitAll(); }
 });
 
 // A conversation with two saved records. held: a running Gizmo process has the second open.
