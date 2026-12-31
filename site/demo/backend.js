@@ -593,7 +593,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     dataExport: refuse, dataImportPreview: refuse, dataImport: refuse,
     subagents: { view: value(() => data.subagents) },
     // Gizmo's browser is part of the desktop app: the demo's panel stays empty.
-    browser: { state: value(() => ({ tabs: [], activeTabId: null, downloads: [] })), bookmarks: value(() => []), setBounds: value(() => true),
+    browser: { state: value(() => ({ tabs: [], activeTabId: null, downloads: [] })), bookmarks: value(() => []), setBounds: value(() => true), focusPage: value(() => false),
       history: value(() => []), timeline: value(() => []), clearHistory: value(() => true),
       signInHosts: value(() => ({ available: false, managed: false, hosts: [] })) },
     // Artifacts are shown in a page of the desktop app: the demo has none.

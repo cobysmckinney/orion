@@ -2,18 +2,25 @@
 // the keyboard, by the one rule in prompt-keyboard.js, once it is there.
 import { keyboard } from './prompt-keyboard.js';
 
-const inTab = method => (tab, ...rest) => {
+const api = window.orion;
+const inTab = load => (tab, ...rest) => {
   keyboard.expectPage(tab);
-  return window.orion.browser[method](tab, ...rest);
+  return load(tab, ...rest);
 };
-const inNewTab = method => async (...args) => {
+const inNewTab = load => async (...args) => {
   const opened = keyboard.expectPage(null);
-  const tab = await window.orion.browser[method](...args);
+  const tab = await load(...args);
   opened(tab);
   return tab;
 };
 
 export const loadPage = {
-  ...Object.fromEntries(['navigate', 'back', 'forward', 'reload', 'reloadFresh'].map(method => [method, inTab(method)])),
-  ...Object.fromEntries(['open', 'reopen', 'openBookmark'].map(method => [method, inNewTab(method)])),
+  navigate: inTab((tab, address) => api.browser.navigate(tab, address)),
+  back: inTab(tab => api.browser.back(tab)),
+  forward: inTab(tab => api.browser.forward(tab)),
+  reload: inTab(tab => api.browser.reload(tab)),
+  reloadFresh: inTab(tab => api.browser.reloadFresh(tab)),
+  open: inNewTab((address, chatId) => api.browser.open(address, chatId)),
+  reopen: inNewTab(chatId => api.browser.reopen(chatId)),
+  openBookmark: inNewTab((id, chatId) => api.browser.openBookmark(id, chatId)),
 };
