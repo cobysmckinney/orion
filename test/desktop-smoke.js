@@ -5527,78 +5527,39 @@ try {
   await until("!!document.querySelector('#settings-connection-google .app-permissions')");
   assert.equal(await js("document.querySelector('#settings-connection-google button[type=submit]').disabled"), true);
   await js("document.querySelector('#settings-connection-slack .app-row').click()");
-  await until("!!document.querySelector('#settings-connection-slack input[type=password]')");
-  await js("document.querySelector('#settings-connection-tanium .app-row').click()");
-  const tanium = '#settings-connection-tanium';
-  await until(`!!document.querySelector('${tanium} input[type=password]')`);
-  assert.equal(await js(`document.querySelectorAll('${tanium} input[type=checkbox]:checked').length`), 0);
-  assert.equal(await js(`document.querySelector('${tanium} input[type=radio]:checked').parentElement.textContent.startsWith('All bots')`), true);
-  assert.equal(await js(`document.querySelector('${tanium} select').value`), 'gateway');
-  assert.equal(await js(`document.querySelector('${tanium} option[value=gateway-cac]').disabled`), process.platform !== 'win32');
-  // Exercise the session-only form even on Linux. Stand in for the native
-  // picker and card, keeping the actual renderer, IPC, validation and check.
-  const { TANIUM_APP } = await import('../src/apps/tanium.js');
-  const originalCredential = TANIUM_APP.credential;
-  const certificateCalls = [];
-  try {
-    TANIUM_APP.credential = (input, options) => originalCredential(input, options, async destination => async (address, init) => {
-      certificateCalls.push([address === destination, init.headers.get('session') === 'fixture-token', JSON.parse(init.body)]);
-      return Response.json({ data: { currentUser: { name: 'private-fixture-user' } } });
-    });
-    await fill(tanium + ' select', 'gateway-cac');
-    await until(`document.querySelector('${tanium} button[type=submit]')?.textContent === 'Choose certificate and connect'`);
-    assert.equal(await js(`document.querySelectorAll('${tanium} input[type=checkbox]').length`), 1);
-    assert.equal(await js(`document.querySelector('${tanium} input[type=checkbox]').checked`), false);
-    assert.doesNotMatch(await js(`document.querySelector('${tanium} form').textContent`), /Remember on this computer|Allow scheduled reads/);
-    await js(`document.querySelector('${tanium} input[type=checkbox]').click()`);
-    await fill(tanium + ' input[type=text]', 'tanium.example.invalid');
-    await fill(tanium + ' input[type=password]', 'fixture-token');
-    await js(`document.querySelector('${tanium} form').requestSubmit()`);
-    await until(`document.querySelector('${tanium} .app-connected')?.textContent === 'Connected'`);
-    assert.deepEqual(certificateCalls, [[true, true, { query: 'query { currentUser { name } }' }]]);
-    const connected = await js(`document.querySelector('${tanium}').textContent`);
-    assert.match(connected, /Tanium Gateway \(CAC\)/);
-    assert.match(connected, /cached C2C/i);
-    assert.doesNotMatch(connected, /fixture-token|private-fixture-user|tanium\.example\.invalid|Allow scheduled reads/);
-    await js(`document.querySelector('${tanium} .app-setup .text-button').click()`);
-    await until(`!!document.querySelector('${tanium} .account-review .danger-button')`);
-    await js(`document.querySelector('${tanium} .account-review .danger-button').click()`);
-    await until(`!!document.querySelector('${tanium} form')`);
-  } finally { TANIUM_APP.credential = originalCredential; }
-  await fill(tanium + ' select', 'server');
-  const botChoice = text => `[...document.querySelectorAll('${tanium} .account-bots label')].find(label => label.textContent.startsWith('${text}')).querySelector('input')`;
-  assert.equal(await js(botChoice('All bots') + '.checked'), true, 'the account that was disconnected leaves no choices behind');
+  const slack = '#settings-connection-slack';
+  await until(`!!document.querySelector('${slack} input[type=password]')`);
+  const botChoice = text => `[...document.querySelectorAll('${slack} .account-bots label')].find(label => label.textContent.startsWith('${text}')).querySelector('input')`;
+  assert.equal(await js(botChoice('All bots') + '.checked'), true);
   await js(botChoice('Selected bots') + '.click()');
-  await until(`!!document.querySelector('${tanium} .account-choices')`);
+  await until(`!!document.querySelector('${slack} .account-choices')`);
   await js(botChoice('Gizmo') + '.click()');
-  // Invalid before any network call. Neither value should remain after submission.
-  await fill(tanium + ' input[type=text]', 'http://tanium.example.invalid');
-  await fill(tanium + ' input[type=password]', 'fixture-token');
-  await js(`document.querySelector('${tanium} form').requestSubmit()`);
-  await until(`document.querySelector('${tanium}')?.textContent.includes('approved Tanium API hostname')`);
-  assert.equal(await js(`document.querySelector('${tanium} select').value`), 'server');
-  assert.deepEqual([await js(botChoice('All bots') + '.checked'), await js(botChoice('Gizmo') + '.checked')], [false, true], 'a refusal keeps the chosen bot (#1547)');
-  assert.deepEqual(await js(`[...document.querySelectorAll('${tanium} .app-secret input')].map(field => field.value)`), ['', '']);
-  assert.doesNotMatch(await js(`document.querySelector('${tanium}').textContent`), /fixture-token|tanium\.example\.invalid/);
-  // The chosen API passes through the real preload and main checks. Only
-  // the HTTPS reply is a stand-in and this account is never remembered.
-  const beforeTanium = globalThis.fetch;
+  // The token passes through the real preload and main checks. Only the
+  // HTTPS reply is a stand-in and this account is never remembered.
+  const beforeSlack = globalThis.fetch;
   const checks = [];
   try {
     globalThis.fetch = async (url, options) => {
-      if (!String(url).includes('tanium.example.invalid')) return beforeTanium(url, options);
-      checks.push([url, options.method, options.headers.get('session') === 'fixture-token']);
-      return Response.json({ data: { user: { id: 42 } } });
+      if (!String(url).startsWith('https://slack.com/')) return beforeSlack(url, options);
+      checks.push(options.headers.get('Authorization') === 'Bearer fixture-token');
+      return Response.json(checks.length === 1 ? { ok: false, error: 'invalid_auth' } : { ok: true, team_id: 'T1', team: 'Fixture office' });
     };
-    await fill(tanium + ' input[type=text]', 'tanium.example.invalid');
-    await fill(tanium + ' input[type=password]', 'fixture-token');
-    await js(`document.querySelector('${tanium} form').requestSubmit()`);
-    await until(`document.querySelector('${tanium} .app-connected')?.textContent === 'Connected'`);
-    assert.deepEqual(checks, [['https://tanium.example.invalid/api/v2/session/current', 'GET', true]]);
-    assert.deepEqual(await js("window.orion.connections.apps.status().then(view => view.apps.find(app => app.id === 'tanium').connection.botIds)"), ['main']);
-    assert.doesNotMatch(await js(`document.querySelector('${tanium}').textContent`), /fixture-token|tanium\.example\.invalid|Gateway/);
-    await js("window.orion.connections.apps.disconnect('tanium')");
-  } finally { globalThis.fetch = beforeTanium; }
+    const submit = async () => {
+      await fill(slack + ' input[type=password]', 'fixture-token');
+      await js(`(() => { const remember = [...document.querySelectorAll('${slack} .app-setup label')].find(label => label.textContent.includes('Remember on this computer'))?.querySelector('input'); if (remember?.checked) remember.click(); })()`);
+      await js(`document.querySelector('${slack} form').requestSubmit()`);
+    };
+    await submit();
+    await until(`!!document.querySelector('${slack} form') && !!document.querySelector('${slack} .app-issue')`);
+    assert.equal(await js(`document.querySelector('${slack} input[type=password]').value`), '');
+    assert.deepEqual([await js(botChoice('All bots') + '.checked'), await js(botChoice('Gizmo') + '.checked')], [false, true], 'a refusal keeps the chosen bot (#1547)');
+    await submit();
+    await until(`document.querySelector('${slack} .app-connected')?.textContent === 'Connected'`);
+    assert.deepEqual(checks, [true, true]);
+    assert.deepEqual(await js("window.orion.connections.apps.status().then(view => view.apps.find(app => app.id === 'slack').connection.botIds)"), ['main']);
+    assert.doesNotMatch(await js(`document.querySelector('${slack}').textContent`), /fixture-token/);
+    await js("window.orion.connections.apps.disconnect('slack')");
+  } finally { globalThis.fetch = beforeSlack; }
   await js("document.querySelector('#settings-connection-microsoft .app-row').click()");
   await until("!!document.querySelector('#settings-connection-microsoft .connection-sign-in')");
   assert.equal(await js("document.querySelectorAll('#settings-connection-microsoft select[aria-label=Cloud] option').length"), 3);

@@ -1,11 +1,10 @@
 // Settings, Accounts: a refused or cancelled setup keeps the user's choices
-// for the next try, but never the token or host (#1547). The real form runs
+// for the next try, but never the token (#1547). The real form runs
 // in the offline demo. Only the account service behind it is a stand-in.
 import assert from 'node:assert/strict';
 
 const SLACK = '#settings-connection-slack';
 const GOOGLE = '#settings-connection-google';
-const TANIUM = '#settings-connection-tanium';
 const RESEARCH = 'bbbbbbbb';
 
 // Each try waits for settle(id, { problem }) or settle(id, { account }), or
@@ -18,7 +17,7 @@ const STAND_IN = `(() => {
   let pending = null;
   apps.status = async () => {
     const data = await read();
-    return { ...data, storage: 'in the sample keyring', taniumCac: true, pending,
+    return { ...data, storage: 'in the sample keyring', pending,
       apps: data.apps.map(app => ({ ...app, problem: problems[app.id] ?? null, connection: connected[app.id] ?? null })) };
   };
   const start = (id, phase, choices) => {
@@ -29,7 +28,6 @@ const STAND_IN = `(() => {
   };
   apps.connect = (id, token, remember, scheduled, botIds) => start(id, 'checking', { token: token === 'fixture-token', remember, scheduled, botIds });
   apps.google = (scopes, remember, scheduled, botIds) => start('google', 'signing-in', { scopes, remember, scheduled, botIds });
-  apps.tanium = (host, token, remember, scheduled, api, c2c, botIds) => start('tanium', 'certificate', { host, remember, scheduled, api, c2c, botIds });
   apps.cancel = () => { pending = null; return apps.status(); };
   apps.disconnect = id => { delete connected[id]; return apps.status(); };
   window.a11yDemo.settle = (id, { problem, account }) => {
@@ -68,7 +66,7 @@ export async function checkAccountRetry({ js, until, click }) {
   };
   const submit = async row => {
     await js(`(() => {
-      for (const field of document.querySelectorAll('${row} .app-secret input')) field.value = field.type === 'password' ? 'fixture-token' : 'tanium.example.invalid';
+      for (const field of document.querySelectorAll('${row} .app-secret input')) field.value = 'fixture-token';
       document.querySelector('${row} form').requestSubmit();
     })()`);
     await until(`!document.querySelector('${row} form') && document.querySelector('${row} [role=status] button')?.textContent === 'Cancel'`, row + ' is being checked');
@@ -133,20 +131,6 @@ export async function checkAccountRetry({ js, until, click }) {
     assert.deepEqual(await read(GOOGLE), { allBots: false, bots: ['Inbox'], remember: true, scheduled: true, secrets: [] }, 'a cancelled Google sign-in');
     assert.equal(await js(`document.querySelector('${GOOGLE} .app-permissions input').checked`), true, 'the Google permission stays chosen');
 
-    await open(TANIUM);
-    await js(`(() => { const select = document.querySelector('${TANIUM} select');
-      select.value = 'gateway-cac'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-    await until(`document.querySelector('${TANIUM} form')?.textContent.includes('cached C2C')`, 'the CAC form');
-    await tick(TANIUM, 'cached C2C');
-    await tick(TANIUM, 'Selected bots');
-    await tick(TANIUM, 'Research');
-    await refuse(TANIUM, 'tanium');
-    assert.deepEqual(await read(TANIUM), { allBots: false, bots: ['Research'], remember: undefined, scheduled: undefined, secrets: ['', ''] });
-    assert.equal(await js(`document.querySelector('${TANIUM} select').value`), 'gateway-cac');
-    await submit(TANIUM);
-    const { api, c2c, botIds } = await lastTry();
-    assert.deepEqual({ api, c2c, botIds }, { api: 'gateway-cac', c2c: true, botIds: [RESEARCH] });
-    await js('window.orion.connections.apps.cancel()');
     await click('#settings-tab-general');
     await until(`!document.querySelector('${SLACK}')`, 'the accounts close');
   } finally {
