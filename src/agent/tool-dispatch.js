@@ -19,7 +19,7 @@ import { recordDiagnostic } from "../diagnostics.js";
 import { WAITING_FOR_ANSWER, MAX_APPROVAL_LABEL } from "../approval-wording.js";
 import { formatToolApproval } from "../ui-helpers.js";
 import { loadApprovalRules, decideApproval, addApprovalRuleAsync, alwaysAllowOffer, offerStillMatches, describeRule,
-  waitForApprovalRules, approvalRulesUnchanged, preflightShell, deniedEverywhere, approvalEffect, modelReason, promptRuleId } from "../approvals.js";
+  waitForApprovalRules, approvalRulesUnchanged, preflightShell, deniedEverywhere, approvalEffect, modelReason, promptRuleId, addsRestriction } from "../approvals.js";
 import { reportIncident } from "../incidents.js";
 import { toolStarted } from "../watchdog-state.js";
 import { captureUndo, observeCall } from "./reply-record.js";
@@ -560,10 +560,16 @@ export function installToolDispatch(ctx) {
       const next = decideApproval(tool, { ...approvalOptions, rules: fresh.rules });
       const allowed = decision === "ask" && next.decision === "allow";
       if (!allowed && (next.decision !== decision || next.source !== source)) return false;
+      // Another Ask rule for this call needs its own decision.
+      if (next.decision === "ask" &&
+          promptRuleId(fresh.rules, tool, location) !== promptRuleId(approvalRules.rules, tool, location)) return false;
+      // The saved rule would go above an Ask or Block rule the user has
+      // added since, and could switch it off for other calls.
+      if (saving === "always" && addsRestriction(approvalRules.rules, fresh.rules)) return false;
       // A choice for this task or bot stays pinned to the Ask rule it was
-      // offered for, also when a new rule allows the call meanwhile.
+      // offered for, so it answers no other rule, and stays so when a new
+      // rule allows the call meanwhile.
       if (usingGrant && !allowed) {
-        if (promptRuleId(fresh.rules, tool, location) !== promptRuleId(approvalRules.rules, tool, location)) return false;
         const again = scopedApproval(tool, { task: ctx.activeTaskEvidence, rules: fresh.rules, location, folder });
         if (!again?.offer || again.offer.scope !== scoped.offer.scope) return false;
         scoped = again;

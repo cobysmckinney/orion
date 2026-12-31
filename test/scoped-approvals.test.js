@@ -1031,6 +1031,45 @@ test('a card left open does not outlive a changed Ask rule or a new block', asyn
   }
 });
 
+// "Always allow" covers the whole working folder and goes above every other
+// rule, so a rule added meanwhile counts even if it is not about this card.
+const guarded = (path, decision) => [{ tool: 'make_directory', path: join(workspace, path), decision }, ...asks];
+for (const [name, path, decision] of [['secret', 'secret*', 'ask'], ['plain', 'secret*/**', 'ask'], ['plain', 'secret*/**', 'deny']]) {
+  test(`"Always allow" on an open card (${name}) does not switch off a new ${decision} rule for ${path}`, async () => {
+    const rules = guarded(path, decision);
+    const run = await runner({ replies: [folder(name), final(), folder('secret2/x')],
+      answer: () => { if (run.prompts.length > 1) return false; setRules(rules); return 'always'; } });
+    await run.agent.submit('Create a folder.');
+    assert.equal(run.results[0].approval_status, 'blocked');
+    assert.equal(existsSync(name), false);
+    assert.deepEqual(JSON.parse(globals()).rules, rules);
+    await run.agent.submit('Create the other folder.');
+    assert.equal(existsSync('secret2'), false);
+    assert.equal(run.prompts.length, decision === 'ask' ? 2 : 1);
+  });
+}
+
+for (const choice of ['bot', 'task']) {
+  test(`a permission for this ${choice} never answers an Ask rule added while its card was open`, async () => {
+    const run = await runner({ replies: [folder('plain'), folder('plain2'), folder('secret2/x')],
+      answer: () => { if (run.prompts.length > 1) return false; setRules(guarded('secret*/**', 'ask')); return choice; } });
+    await run.agent.submit('Create the folders.');
+    assert.equal(existsSync('plain'), true);
+    assert.equal(existsSync('plain2'), true, 'the permission holds for its own rule');
+    assert.equal(existsSync('secret2'), false);
+    assert.equal(run.prompts.length, 2);
+    removeTree('plain');
+    removeTree('plain2');
+  });
+}
+
+test('"Allow once" does not answer a different Ask rule added while the card was open', async () => {
+  const run = await runner({ replies: [folder('secret')], answer: () => { setRules(guarded('secret*', 'ask')); return true; } });
+  await run.agent.submit('Create a folder.');
+  assert.equal(run.results[0].approval_status, 'blocked');
+  assert.equal(existsSync('secret'), false);
+});
+
 test('a follow-up closes the approval it supersedes, so no answer is taken and then ignored', async () => {
   const events = [];
   const opened = [Promise.withResolvers(), Promise.withResolvers()];
