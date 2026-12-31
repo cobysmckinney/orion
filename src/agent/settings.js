@@ -32,9 +32,11 @@ export function installSettings(ctx) {
   // Discovery should describe the same accounts this run may use. The
   // dispatcher still enforces host policy for each actual tool call.
   function featureAccess() {
+    const offers = name => ctx.combinedToolDefinitions.some(tool => tool.function.name === name);
     return {
       headless: () => ctx.isHeadless(),
-      allows: (name, args = {}) => ctx.combinedToolDefinitions.some(tool => tool.function.name === name)
+      offers,
+      allows: (name, args = {}) => offers(name)
         && !dependencies.admitTool?.({ name, args }),
     };
   }

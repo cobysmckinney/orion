@@ -156,7 +156,8 @@ export function installRootFrame(ctx) {
   // Anchor newly loaded groups to the message that needs them so the text
   // bridge can deliver their tools without changing the cached history.
   function loadMessageTools(turn, message, userText) {
-    const added = turn.toolset.activateGroups(featureRequiredGroups(ctx.featureStates, { userText }));
+    const added = turn.toolset.activateGroups(featureRequiredGroups(ctx.featureStates, { userText,
+      request: ctx.dependencies.scheduledPrompt ?? userText, access: ctx.featureAccess(), usedGroups: ctx.dependencies.usedToolGroups }));
     if (added.length) message.tool_groups = added;
   }
 
