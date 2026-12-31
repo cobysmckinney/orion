@@ -173,6 +173,18 @@ export default [
     returns: '`true`',
     notes: 'Clears the selected browser profile\'s site data, cache, history and timelines, then reloads its tabs. Other profiles are unaffected.',
   }),
+  // Whether the profile in view clears its website sign-ins when Gizmo quits (#1607).
+  browser('clearOnQuit', 'browser:clear-on-quit', {
+    params: [inView],
+    returns: '`{ ownBrowser, on, pending }`',
+    notes: '`on`: the setting, one per profile and off by default. `pending`: data that should be cleared is still on the disk; it goes before that browser next opens.',
+  }),
+  browser('setClearOnQuit', 'browser:set-clear-on-quit', {
+    params: [arg('on', v.boolean()), inView, arg('ownBrowser', v.boolean())],
+    invalid: 'Invalid browser setting.',
+    returns: '`clearOnQuit()` result',
+    notes: 'Changes the setting for the profile in view, and so for every bot that shares it. Clears nothing by itself, except what a run that was killed left behind when it is turned off.',
+  }),
   // Gizmo's list of visited pages, newest first: [{ url, title, at, by, here }] (#848).
   browser('history', 'browser:history', {
     params: [arg('query', v.string({ max: 200 }), { default: '' }), arg('limit', v.integer({ min: 1, max: 200 }), { default: 50 }), inView],

@@ -207,7 +207,7 @@ test("ci.yml: each desktop check runs once and failures upload separate screensh
   for (const [lane, command] of [
     ["desktop", "test:desktop -- --os-focus"], ["setup", "test:desktop -- --setup --os-focus"],
     ["review", "test:desktop -- --review"], ["review", "test:desktop -- --events"], ["review", "test:a11y"],
-    ["review", "design:review -- --check"], ["review", "test:desktop:kill"],
+    ["review", "design:review -- --check"], ["review", "test:desktop:kill"], ["review", "test:desktop:sign-ins"],
   ]) {
     const matches = steps.filter((step) => step.split("\n").some((line) => line.trim() === "run: npm run " + command));
     assert.equal(matches.length, 1, command);
@@ -245,7 +245,7 @@ test("nightly.yml: three runs on each PowerShell edition, a verdict, and the fla
   assert.match(nightly, /schedule:\n\s+# .*\n\s+- cron: '17 8 \* \* \*'/);
   assert.match(nightly, /edition: \[powershell-7, powershell-5\.1\]\n\s+run: \[1, 2, 3\]/);
   assert.match(nightly, /scripts\/run-tests\.js @lane --report/);
-  for (const command of ["npm run test:desktop -- --review", "npm run test:desktop -- --events", "npm run test:a11y", "npm run test:desktop:kill"]) {
+  for (const command of ["npm run test:desktop -- --review", "npm run test:desktop -- --events", "npm run test:a11y", "npm run test:desktop:kill", "npm run test:desktop:sign-ins"]) {
     assert.ok(nightly.includes("run: " + command), command);
   }
   assert.match(nightly, /node scripts\/nightly-verdict\.js --reports reports --runs 3/);

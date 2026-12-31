@@ -5,13 +5,14 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentFixture, removeTree } from "./helpers/fixture-home.js";
 import { markup } from "./fixtures/renderer-components.js";
 
 const { workspace, home } = agentFixture("waiting-runs-desktop");
-const { CONFIG_DIR } = await import("../src/constants.js");
+const { BROWSER_PROFILE_DIR, CONFIG_DIR } = await import("../src/constants.js");
 const { addJob, findJob, readJobs, updateJobs, convertJobToBot } = await import("../src/schedule.js");
 const { writeRunRecord, runStem, readRun } = await import("../src/run-records.js");
 const { startScheduler } = await import("../src/scheduler.js");
@@ -28,6 +29,9 @@ const { reportSite } = await import("../src/sign-in-notices.js");
 const { TaskEditor } = await import("../src/desktop/renderer/BotEditor.jsx");
 const { ReviewPage } = await import("../src/desktop/renderer/ReviewPage.jsx");
 const { botStatus } = await import("../src/desktop/renderer/bots-view.js");
+const { setClearsOnQuit } = await import("../src/browser/clear-on-quit.js");
+const { createBrowserProfiles } = await import("../src/desktop/browser-profiles.js");
+const { borrowProfile } = await import("../src/browser/profile-owner.js");
 
 beforeEach(() => removeTree(CONFIG_DIR));
 
@@ -80,6 +84,22 @@ test("a run that needs something else than a sign-in says so, and nothing waitin
   assert.match(page, /Do what the site asks in Gizmo’s browser, then choose Continue/);
   assert.doesNotMatch(page, /Sign-in needed|sign-in/);
   assert.doesNotMatch(list([]), /Waiting now/);
+});
+
+test("sign-ins set to go when Gizmo quits go although a run waits for one; it keeps waiting and says so (#1607)", async () => {
+  const { job, entry } = await waitingTask();
+  const page = () => markup(ReviewPage, { review: { data: { items: [], unreadable: 0, waiting: waitingRows() }, openSite() {}, reload() {} }, handlers: {} });
+  assert.equal(waitingRows()[0].clearsOnQuit, false);
+  assert.doesNotMatch(page(), /clears its sign-ins/);
+  await setClearsOnQuit(null, true);
+  assert.equal(waitingRows()[0].clearsOnQuit, true);
+  assert.match(page(), /This browser clears its sign-ins when Gizmo quits\. If you quit before the run goes on, sign in again\./);
+  // The user signed in, then quit before the run went on.
+  mkdirSync(BROWSER_PROFILE_DIR, { recursive: true });
+  writeFileSync(join(BROWSER_PROFILE_DIR, "Cookies"), "session");
+  await createBrowserProfiles({ root: BROWSER_PROFILE_DIR, visits: {}, claim() {}, borrow: work => borrowProfile(BROWSER_PROFILE_DIR, work), open: assert.fail }).clearAtQuit();
+  assert.equal(existsSync(join(BROWSER_PROFILE_DIR, "Cookies")), false);
+  assert.deepEqual(waitingEntry(job.id), entry);
 });
 
 test("Use home folder ends the wait at once, and Keep this folder leaves it", async () => {

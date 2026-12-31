@@ -48,6 +48,11 @@ export default [
     invalid: 'Invalid period.',
   }),
   method('diagnostics', 'diagnostics'),
+  // Settings, Data: whether other accounts can open the browser's folder.
+  method('browserFolderAccess', 'browser-folder-access', {
+    returns: '`{ access }`',
+    notes: '`access`: `private` (you, administrators and the system), `others`, `link` (not followed), `none` (not made yet) or `unknown`.',
+  }),
   method('reportRendererError', 'renderer-error', {
     params: [arg('report', v.errorReport(), { shape: ['errorReport'] })],
     invalid: 'Invalid error report.',

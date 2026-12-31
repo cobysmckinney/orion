@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { BROWSER_PROFILE_DIR } from "../constants.js";
 import { childDirectory, checkProfileKey } from "../bot-computer.js";
 import { createVisitStore } from "../browser/visits.js";
+import { keepPrivate } from "../browser/folder-access.js";
+import { createProfileClearing } from "./browser-clearing.js";
 
 // A bot can switch to shared sign-ins and still have its old profile.
 // Only expose whether there is a dedicated folder, never the key or its contents.
@@ -16,17 +18,23 @@ export function hasBotProfile(key, root = BROWSER_PROFILE_DIR) {
   catch { return false; }
 }
 
-export function createBrowserProfiles({ root, visits, computerForChat, open, claim }) {
+// claim and borrow: see createProfileClearing (src/desktop/browser-clearing.js).
+export function createBrowserProfiles({ root, visits, computerForChat, open, claim, borrow = work => work() }) {
   const scopes = new Map();
-  const shared = { path: root, visits };
+  const shared = { key: null, path: root, visits };
   const profiles = new Map([[null, shared]]);
+  const clearing = createProfileClearing({ root, claim, borrow });
+  // What Chromium has open, by profile key: clearing at quit comes after dispose.
+  const sessions = new Map();
 
   function profileFor(key) {
     let profile = profiles.get(key);
     if (!profile) {
       claim();
+      const created = !hasBotProfile(key, root);
       const parent = childDirectory(root, "bots", key);
-      profile = { path: childDirectory(parent, "sites"), visits: createVisitStore({ path: join(parent, "visits.json") }) };
+      keepPrivate(parent, { created });
+      profile = { key, path: childDirectory(parent, "sites"), visits: createVisitStore({ path: join(parent, "visits.json") }) };
       profiles.set(key, profile);
     }
     if (profile.clearing) throw new Error("This bot’s browser data is being cleared.");
@@ -50,9 +58,18 @@ export function createBrowserProfiles({ root, visits, computerForChat, open, cla
   function sessionFor(profile) {
     if (!profile.session) {
       claim();
+      clearing.beforeOpen(profile.key);
       profile.session = open(profile.path);
+      sessions.set(profile.key, profile.session);
     }
     return profile.session;
+  }
+
+  // The profile a scope uses, without making or claiming it.
+  function keyOf(scope) {
+    if (scopes.has(scope)) return scopes.get(scope).profile.key;
+    const key = scope.startsWith("chat:") ? computerForChat(scope.slice(5))?.profile : null;
+    return key == null ? null : checkProfileKey(key);
   }
 
   async function clearSites(profile) {
@@ -100,6 +117,18 @@ export function createBrowserProfiles({ root, visits, computerForChat, open, cla
         await profile.visits.clear();
       } finally { profile.clearing = false; }
     },
+    // Whether the profile clears its sign-ins at quit: { ownBrowser, on, pending }.
+    clearOnQuit(scope) {
+      const key = keyOf(scope);
+      return { ownBrowser: key !== null, ...clearing.view(key) };
+    },
+    async setClearOnQuit(scope, on, expectedOwn) {
+      const key = keyOf(scope);
+      if (expectedOwn !== (key !== null)) throw new Error("The browser profile has changed. Check the bot’s sign-ins and try again.");
+      await clearing.set(key, on);
+    },
+    tidy: clearing.tidy,
+    clearAtQuit: options => clearing.atQuit(sessions, options),
     dispose(onDownload) {
       for (const profile of profiles.values()) {
         profile.session?.off?.("will-download", onDownload);

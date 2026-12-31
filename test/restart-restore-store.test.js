@@ -227,7 +227,8 @@ test("a background restart waits for chats, the scheduler and the tray claim bef
       inBackground: false, scheduler: { stop() {}, idle: () => idle.promise },
       chats: { drain: ({ onDone }) => { done.chats = onDone; return 1; } },
       app: { releaseSingleInstanceLock: () => assert.fail("released before startNewWindow"), quit: () => events.push("quit") },
-      browser: { continueWithoutWindow() {}, dispose: () => events.push("browser") },
+      // Its sign-ins may have to be cleared first (#1607), which takes a moment.
+      browser: { continueWithoutWindow() {}, quit: async () => { await null; events.push("browser"); } },
       artifacts: { dispose: () => events.push("artifacts") }, window: { destroy() {} }, recordDiagnostic() {},
       startNewWindow: () => events.push("restart"), handOverScheduler: () => assert.fail("two schedulers"),
     });

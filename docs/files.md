@@ -48,7 +48,8 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `bots/<id>/skills/`, `bots/<id>/memory/`, `bots/<id>/learning/` | The bot’s own skills, memories and learning records. Deleting the bot removes these folders. Saved conversations keep their original owner. |
 | `graph/token.bin`, `graph/account.json` | The Microsoft 365 sign-in, encrypted with DPAPI (Windows), and a summary without secrets; see [Microsoft 365](microsoft-365.md). |
 | `artifacts/` | Documents Gizmo created as artifacts when no other place was given. Gizmo never removes them; delete what you no longer need. |
-| `browser/` | Gizmo’s browser profile and separate bot profiles under `bots/`. Each keeps its own cookies, site data and cache. **Clear browsing data** in Browser clears the selected profile. The contents stay out of tool results and debug packs. |
+| `browser/` | Gizmo’s browser profile and separate bot profiles under `bots/`. Each keeps its own cookies, site data and cache. **Clear browsing data** in Browser clears the selected profile. The contents stay out of tool results and debug packs. Cookies are not encrypted; see [how website sign-ins are stored](tools.md#how-website-sign-ins-are-stored). |
+| `browser-clear-on-quit.json` | Which browser profiles [clear their sign-ins when Gizmo quits](tools.md#how-website-sign-ins-are-stored). Not in a data export. |
 | `bookmarks.json` | The pages saved for later in Gizmo's browser, by you or by Gizmo: addresses, titles and notes. "Clear browsing data" leaves it. |
 | `labs.json` | Which [Labs](desktop.md#labs) you turned on or off. |
 | `attachments/` | Copies of attached files, by day (removed after 90 days). |

@@ -138,7 +138,7 @@ function desktop(scheduler, tray) {
     scheduledWorkExists: () => hasScheduledWork(readJobs()), relaunchPending: () => host.relaunchRequested && !host.stopEverything,
     startNewWindow() { if (host.relaunchPending()) calls.push("launch"); },
     resident: { release: async () => calls.push("released tray") },
-    browser: { continueWithoutWindow: () => calls.push("windowless"), dispose() {} },
+    browser: { continueWithoutWindow: () => calls.push("windowless"), quit: async () => {} },
     artifacts: { dispose() {} }, dictation: { dispose() {} }, updates: { dispose() {} },
     transfers: { whenIdle: async () => {} }, flushLedger() {}, autoDoneTimer: null, clearInterval, recordDiagnostic() {},
     handOverScheduler: () => calls.push("handover"), readSavedConfig: () => ({ ON_CLOSE: "stop" }),

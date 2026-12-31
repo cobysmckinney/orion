@@ -27,7 +27,7 @@
 import { app, BrowserWindow, WebContentsView, dialog, session, shell } from "electron";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { canGoBack, createPageDriver, PageRefusal } from "./browser-driver.js";
 import { isWebUrl, isTabId, browserOperationEffect, MAX_WAIT_MS } from "../browser/operations.js";
@@ -35,7 +35,7 @@ import { pageRequestNotes } from "../browser/page-requests.js";
 import { refuseBluetoothChoice, refuseDevicePermissions } from "../browser/devices.js";
 import { hardenedPagePreferences } from "./page-hardening.js";
 import { createScreenshotStore } from "../browser/screenshots.js";
-import { holdProfile, PROFILE_HELD_BY_BACKGROUND, PROFILE_HELD_BY_WINDOW } from "../browser/profile-owner.js";
+import { borrowProfile, holdProfile, PROFILE_HELD_BY_BACKGROUND, PROFILE_HELD_BY_WINDOW } from "../browser/profile-owner.js";
 import { browserUserAgent, addressToUrl, safeFileName, uniquePath, downloadPathTaken, trimDownloads, nextPageZoom, linkAddress } from "../browser/addresses.js";
 import { parseBookmarksHtml, looksLikeBookmarksFile, MAX_IMPORT_BYTES } from "../browser/bookmark-import.js";
 import { certificateChoices, certificateSite, certificateWaitNote, checkCertificateAnswer, MAX_CERTIFICATE_CHOICES } from "../browser/client-certificates.js";
@@ -55,6 +55,7 @@ import { createVisitStore, visitUrl, MAX_LISTED_VISITS } from "../browser/visits
 import { writeOutputFile } from "../output-files.js";
 import { notExecuted, outcomeUnknown } from "../tool-results.js";
 import { abortableSleep, waitOrAbort } from "../abortable-sleep.js";
+import { keepPrivate } from "../browser/folder-access.js";
 
 const HOLDER_SIZE = Object.freeze({ width: 1280, height: 800 });
 // Tabs Gizmo may have open in one chat (or one run), loaded or not
@@ -80,6 +81,8 @@ const AGENT_POINTER_MS = 1_000;
 const AGENT_GESTURE_MS = 5_000;
 // The longest the first load of a window a page opened waits to be connected.
 const FIRST_LOAD_HOLD_MS = 3_000;
+// The longest quitting waits for pages to close before their sign-ins are cleared.
+const PAGES_CLOSE_MS = 1_000;
 const safeCall = (work) => { try { return work(); } catch { return ""; } };
 // The longest show with wait holds a tab for the user (#234).
 const HANDOFF_LIMIT_MS = 10 * 60 * 1000;
@@ -147,15 +150,19 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     return scopeKey({ chat: chatInView });
   }
   const activeIn = (scope) => activeTabs.get(scope) ?? null;
+  // The clearing quit() started.
+  let quitting = null;
   // The window closed while chats keep working: nobody can see or hear a page.
   let windowless = false;
 
-  const profiles = createBrowserProfiles({ root: profilePath, visits, computerForChat, open: openProfile, claim: claimRoot });
+  const profiles = createBrowserProfiles({ root: profilePath, visits, computerForChat, open: openProfile, claim: claimRoot,
+    borrow: (work) => (existsSync(profilePath) ? borrowProfile(profilePath, work) : undefined) });
   function claimRoot() {
     if (claimed) return;
     try {
-      mkdirSync(profilePath, { recursive: true, mode: 0o700 });
+      const created = Boolean(mkdirSync(profilePath, { recursive: true, mode: 0o700 }));
       claimed = holdProfile(profilePath);
+      if (claimed) keepPrivate(profilePath, { created });
     } catch (error) {
       if (["EPERM", "EACCES", "EROFS", "EBUSY"].includes(error.code)) {
         throw new PageRefusal("Gizmo could not access its browser profile. Try again in a moment. If this continues, check the folder permissions.");
@@ -1273,6 +1280,13 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       await profiles.clear(viewScope(chatId), forgetHistory, tabs, true, expectedOwn);
       return true;
     },
+    // Whether the profile in view clears its sign-ins when Gizmo quits (#1607).
+    clearOnQuit: (chatId) => profiles.clearOnQuit(viewScope(chatId)),
+    async setClearOnQuit(on, chatId, expectedOwn) {
+      const scope = viewScope(chatId);
+      await profiles.setClearOnQuit(scope, on, expectedOwn);
+      return profiles.clearOnQuit(scope);
+    },
     showDownload(id) {
       const entry = downloads.find((item) => item.id === id && item.scope === viewScope());
       if (!entry || entry.state !== "completed") throw new Error("That download is not available.");
@@ -1852,12 +1866,22 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     return { error: error.message, ...details };
   }
 
+  function pagesClosed() {
+    const gone = [...openPages].map((contents) => new Promise((resolve) => { contents.once("destroyed", resolve); }));
+    let timer;
+    const limit = new Promise((resolve) => { timer = setTimeout(resolve, PAGES_CLOSE_MS); });
+    return Promise.race([Promise.all(gone), limit]).then(() => clearTimeout(timer));
+  }
+
   app.on("select-client-certificate", onCertificateRequest);
   // Screenshots that processes which are gone left behind go soon after the
   // start, off its busiest moment. This process's own go when the browser
   // is disposed, and at the latest with the process, however it ends.
   const pruneTimer = setTimeout(() => { try { screenshots.prune(); } catch { /* the next start tries again */ } }, 5_000);
   pruneTimer.unref?.();
+  // Sign-ins a killed run left, where they are to go at quit (#1607).
+  const tidyTimer = setTimeout(() => { if (!disposed) profiles.tidy().catch(() => { /* cleared before the browser opens */ }); }, 3_000);
+  tidyTimer.unref?.();
   const disposeScreenshots = () => screenshots.dispose();
   process.once("exit", disposeScreenshots);
 
@@ -1906,12 +1930,21 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
         else if (!tab.unloaded) tab.view.webContents.setAudioMuted(true);
       }
     },
+    // Gizmo is quitting: the browser closes, and the profiles set to clear
+    // their sign-ins are cleared, within a few seconds. Never rejects; what is
+    // not done then, the next start does (src/desktop/browser-clearing.js).
+    quit() {
+      try { this.dispose(); } catch (error) { recordDiagnostic("browser_close_failed", { error }); }
+      quitting ??= profiles.clearAtQuit({ pagesClosed: pagesClosed() });
+      return quitting;
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
       downloadResults.clear();
       attachWindow(null);
       clearTimeout(pruneTimer);
+      clearTimeout(tidyTimer);
       for (const item of downloadItems.values()) {
         try { item.cancel(); } catch { /* the item ended meanwhile */ }
       }

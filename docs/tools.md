@@ -94,9 +94,34 @@ A bot and its scheduled tasks use the same browser profile. New bots get separat
 
 A scheduled or bot run started by the open desktop app uses the desktop's browser over the run's own channel: it sees and acts only on the tabs it opened, which close when the run ends, and they open without raising the panel. A run started without the desktop app gets `not_executed` saying so.
 
-What the browser keeps private: Gizmo never reads the browser's cookies or stored site data and never returns what a password field holds; the model sees a page's content when Gizmo reads that page. Sign-in cookies are stored in `~/.orion/browser` by Chromium without extra encryption: they are as private as the rest of your user profile. Camera, microphone, location and notification requests are refused. Dialogs raised inside another site's embedded frame are declined, as are dialogs on sites that forbid blocking requests. A page cannot open a window of the operating system.
+What the browser keeps private: Gizmo never reads the browser's cookies or stored site data and never returns what a password field holds; the model sees a page's content when Gizmo reads that page. Sign-in cookies are kept on your disk without encryption; see [how website sign-ins are stored](#how-website-sign-ins-are-stored). Camera, microphone, location and notification requests are refused. Dialogs raised inside another site's embedded frame are declined, as are dialogs on sites that forbid blocking requests. A page cannot open a window of the operating system.
 
 Printing from a page prints nothing, and a file field shows a file window only for your own click on it in the Browser panel; when Gizmo's action made the page ask, no window opens, the result says so, and Gizmo attaches files with `upload`. A client certificate is chosen only by you, in the panel. A tab belongs to whoever opened it, also when a page opened it: one that Gizmo's click opened is Gizmo's to close, one that your click opened is left to you. A new tab the page asked for and did not get (Gizmo has its 8 tabs open in the chat, or 24 pages are loaded in all) is reported with the action's result. The newest 12 screenshots are kept, in a temporary folder of that Gizmo process that is removed when Gizmo closes.
+
+### How website sign-ins are stored
+
+Chromium keeps the browser's cookies, site data and cache in `~/.orion/browser`, with a folder for each bot that has its own profile under `bots/`. Gizmo does not encrypt them. The folder is meant for your account, administrators and the system only.
+
+- **What this protects against.** With those folder permissions (see below), other accounts on the computer cannot read your sign-ins. One bot's profile does not hold another's.
+- **What it does not.** A program running as you can copy the cookies and use your signed-in sessions. So can an administrator, or anyone who can read the disk while it is not encrypted (BitLocker, FileVault or LUKS protect a lost computer).
+
+**One profile per bot, not per site.** Every site a bot signs in to shares that bot's profile. For a sensitive site, use a separate bot with a separate browser profile, and sign in there only.
+
+**Clear website sign-ins when Gizmo quits** is off at first. Choose the bot's name at the top of Browser to turn it on for that profile. In the shared profile it affects Gizmo and every bot that uses it.
+
+- **Cleared:** cookies, site storage, service workers and the cache. Names and passwords typed for an HTTP sign-in and certificate choices are only in memory, so they end with Gizmo whether the setting is on or not.
+- **Kept:** bookmarks, downloads and Gizmo's list of visited pages. **Clear browsing data** clears that list too.
+- **When:** as Gizmo quits, also after bots finish in the background or when it restarts for an update. Closing the window to the tray does not quit Gizmo. If Gizmo was ended too soon (a crash, or Windows signing out or shutting down), the sign-ins are cleared after the next start, before that browser opens. Until then they are still on the disk. If they cannot be cleared, that browser stays closed and says so.
+- **Scheduled tasks** that need a sign-in stop there until you sign in again. A run that [waits for a sign-in](bots-and-schedules.md#wait-for-a-sign-in) keeps waiting, but its sign-in is cleared too: if you quit before the run goes on, sign in again before you choose **Continue**.
+
+It shortens the time a copied disk or cookie is useful. It does not sign you out at the site itself: a session that was already copied works until the site ends it.
+
+**Who can open the folder.** Gizmo limits a new browser folder to you, administrators and the system. On macOS and Linux it also corrects an existing one (mode 700). On Windows it does not change an existing folder: **Settings, Data** says when other accounts can open it. To close it, quit Gizmo and run these two commands in PowerShell. They replace the folder's permissions:
+
+```powershell
+icacls "$HOME\.orion\browser" /reset
+icacls "$HOME\.orion\browser" /inheritance:r /grant:r "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F"
+```
 
 ## Documents and batches
 

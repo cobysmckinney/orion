@@ -100,6 +100,7 @@ export async function standInBrowser() {
     on: (name, handler) => sessionEvents.on(name, handler), off: (name, handler) => sessionEvents.off(name, handler),
     webRequest: { onBeforeRequest() {} },
     clearStorageData: async () => { cleared.push("storage"); }, clearCache: async () => { cleared.push("cache"); },
+    closeAllConnections: async () => {}, clearAuthCache: async () => { cleared.push("auth"); }, cookies: { flushStore: async () => { cleared.push("flush"); } },
   };
   const created = [];
   const menus = [];

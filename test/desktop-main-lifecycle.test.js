@@ -332,11 +332,23 @@ test("a different task's identical correction cannot acknowledge a refused follo
 
 test("Restart to update starts the new window after this one's chats, scheduler lock, tray place and browser are let go (#914)", () => {
   const finish = closeWindowSource.slice(closeWindowSource.indexOf("const finish = async chatsClosed => {"));
-  const order = ["await scheduler.idle({ timeoutMs: 10_000 })", "await trayClosed;", "browser.dispose();", "artifacts.dispose();", "await transfers.finish(", "startNewWindow();", "window.destroy();"]
+  const order = ["await scheduler.idle({ timeoutMs: 10_000 })", "await trayClosed;", "await browser.quit();", "artifacts.dispose();", "await transfers.finish(", "startNewWindow();", "window.destroy();"]
     .map((step) => finish.indexOf(step));
   assert.ok(order.every((at, index) => at >= 0 && (index === 0 || at > order[index - 1])), `in order: ${order}`);
   assert.match(closeWindowSource, /chats\.quitAll\(\{ timeoutMs: 15_000 \}\)\.then\(finish, finish\)/);
   assert.equal(closeWindowSource.split("startNewWindow();").length - 1, 1, "the new window starts only from finish, after quitAll");
+});
+
+test("every way the desktop ends clears the sign-ins set to go at quit, before it exits or restarts (#1607)", () => {
+  const clearing = "browser?.quit()).then(exit)";
+  const quit = mainSource.slice(mainSource.indexOf("const quitGracefully = ")), forced = mainSource.slice(mainSource.lastIndexOf("stopEverything = true;\n    const exit = () => exitApp(0);"));
+  for (const source of [quit, forced]) assert.ok(source.indexOf(clearing) > 0 && source.indexOf(clearing) < 600, "a quit while chats finish in the background, and a forced one");
+  assert.match(mainSource, /window\.on\('session-end', \(\) => \{[^}]*browser\?\.quit\(\);/);
+  const drained = continueSource.slice(continueSource.indexOf("Promise.all([drained.promise, scheduler.idle({ timeoutMs: null }), trayClosed])"));
+  const order = ["await browser.quit();", "startNewWindow();"].map(step => drained.indexOf(step));
+  assert.ok(order[0] > 0 && order[1] > order[0], `when the background work is done: ${order}`);
+  // Nothing ends the browser without it, except the last quit's own teardown.
+  assert.equal(mainSource.match(/browser\??\.dispose\(\)/g).length, 1);
 });
 
 test("Restart to update does not also start the background scheduler (#914)", () => {
