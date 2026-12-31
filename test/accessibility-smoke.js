@@ -4134,7 +4134,7 @@ async function run() {
       continue;
     }
     const tabs = await js("[...document.querySelectorAll('.settings-tabs [role=tab]')].map(tab => tab.value)");
-    if (tabs.join() !== 'general,models,behavior,connections,permissions,subagents,system,updates') {
+    if (tabs.join() !== 'general,models,behavior,connections,permissions,subagents,system,updates,labs') {
       failures.push(`Unexpected Settings sections: ${tabs.join()}`);
     }
     for (const tab of tabs) {

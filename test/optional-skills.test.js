@@ -55,7 +55,7 @@ test("all workflows start off, preview only known apps, and cannot be impersonat
   assert.equal(existsSync(settings()), false);
   assert.equal(new Set(OPTIONAL_SKILL_NAMES).size, OPTIONAL_SKILLS.length);
   assert.equal(definitionsForSkills([{ name: network }]), TOOL_DEFINITIONS);
-  assert.equal(ALL_TOOL_DEFINITIONS.length - TOOL_DEFINITIONS.length, 9);
+  assert.equal(ALL_TOOL_DEFINITIONS.filter(tool => !tool.lab).length - TOOL_DEFINITIONS.length, 9);
   for (const { name, title, summary, example, apps } of OPTIONAL_SKILLS) {
     for (const id of apps) assert.ok(APP_INFO[id] || ["microsoft", "github"].includes(id), id);
     assert.match(name, /^[a-z]+(?:-[a-z]+)*$/);

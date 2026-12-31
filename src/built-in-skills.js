@@ -24,6 +24,8 @@ const workflows = [
     "Remember that I want dates written as day, month and year for this project."],
   ["connect_apps", "Use to check Gizmo’s connected apps, resolve missing access or prepare a bot for scheduled reads.",
     "Can this bot read Google Calendar in a scheduled task? Show me what’s missing."],
+  ["adjust_gizmo", "Use for questions about Gizmo itself: why it did something, what is wrong, or where a setting is.",
+    "Why are my scheduled tasks paused, and where do I turn them back on?", "self-knowledge"],
 ];
 
 const skills = workflows.map(([name, description, example, lab]) => {

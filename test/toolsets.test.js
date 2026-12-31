@@ -12,7 +12,7 @@ const { CONFIG_PATH, CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
 const { final, recordingProvider } = await import("./helpers/model-replies.js");
-const { TOOL_DEFINITIONS, providerToolDefinitions } = await import("../src/tool-definitions.js");
+const { ALL_TOOL_DEFINITIONS, TOOL_DEFINITIONS, providerToolDefinitions } = await import("../src/tool-definitions.js");
 const { buildRequestMessages } = await import("../src/protocol.js");
 const { readBuiltInSkills } = await import("../src/extensions.js");
 const { BUILT_IN_SUBAGENTS } = await import("../src/subagents/profiles.js");
@@ -49,8 +49,12 @@ const healthTools = healthGroup?.tools ?? [];
 const needsHealthGroup = { skip: !healthGroup && "the health group is in the Windows admin pack" };
 
 test("every group names real tools, and core tools stay in the default set", needsHealthGroup, () => {
-  const names = new Set(TOOL_DEFINITIONS.map((tool) => tool.function.name));
+  const standard = new Set(TOOL_DEFINITIONS.map((tool) => tool.function.name));
+  // A Lab's tools (src/labs/list.js) stay out of the standard list and carry its id.
+  const toolsOf = (lab) => lab === undefined ? standard
+    : new Set(ALL_TOOL_DEFINITIONS.filter((tool) => tool.lab === lab).map((tool) => tool.function.name));
   for (const group of toolsets.TOOL_GROUPS) {
+    const names = toolsOf(group.lab);
     assert.match(group.id, /^[a-z][a-z0-9-]*$/);
     assert.ok(group.title && group.summary, group.id);
     for (const tool of group.tools) assert.ok(names.has(tool), `${group.id}: ${tool}`);

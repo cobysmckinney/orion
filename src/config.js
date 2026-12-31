@@ -259,7 +259,8 @@ export async function saveConfigAsync(config, options) {
 export const withSchedulingOff = (text) => configChange({ SCHEDULER_ENABLED: "0" })(text);
 
 // Snapshot the request before waiting for the file lock.
-function configChange(input, { forApiUrl, setupFrom } = {}) {
+// guard(current) may throw to refuse the write, seeing what is saved now.
+function configChange(input, { forApiUrl, setupFrom, guard } = {}) {
   const config = { ...input };
   const { API_URL: previousUrl, API_KEY: previousKey } = setupFrom ?? {};
   for (const [key, value] of Object.entries(config)) {
@@ -272,6 +273,7 @@ function configChange(input, { forApiUrl, setupFrom } = {}) {
     // Check both directions under the lock, before touching either copy of
     // the key. The file may have changed while a prompt or a lock was open.
     const current = parseConfig(text, CONFIG_PATH);
+    guard?.(current);
     if (setupFrom && (current.API_URL !== previousUrl || (current.API_KEY && current.API_KEY !== previousKey))) return undefined;
     if (forApiUrl !== undefined && !sameAddress(current.API_URL, forApiUrl)) return undefined;
     if (Object.hasOwn(config, "API_URL") && !Object.hasOwn(config, "API_KEY") &&

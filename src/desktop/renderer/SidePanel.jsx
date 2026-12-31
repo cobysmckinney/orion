@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CloseButton } from './Icons.jsx';
 import { Markdown } from './Markdown.jsx';
 import { Spinner } from './Turn.jsx';
@@ -48,9 +48,16 @@ function SideBody({ side, author }) {
 }
 
 // This form has no connection to the task composer, attachments or queue.
-function SideActions({ chatId, side, onClose, usage }) {
+// Its text goes with the panel; onDraft says whether there is any (#1540).
+function SideActions({ chatId, side, onClose, usage, onDraft }) {
   const { showUsage } = usePreferences();
   const [text, setText] = useState('');
+  const typed = Boolean(text.trim());
+  useEffect(() => {
+    if (!typed) return undefined;
+    onDraft(true);
+    return () => onDraft(false);
+  }, [typed]);
   const { saving, run, error } = useSubmission(async action => {
     if (action === 'keep') await api.chats.keepSide(chatId, side.id);
     if (action === 'continue') await api.chats.continueSide(chatId, side.id, text.trim());
@@ -81,7 +88,7 @@ function SideActions({ chatId, side, onClose, usage }) {
 
 // A temporary answer or an explicitly kept exchange. Closing it only stops
 // the side question in flight. The parent runs independently.
-export function SidePanel({ chatId, side, closing, onClose, author = BRAND, usage }) {
+export function SidePanel({ chatId, side, closing, onClose, author = BRAND, usage, onDraft }) {
   if (!side) return null;
   const answering = side.status === 'answering';
   const keyDown = event => {
@@ -96,6 +103,6 @@ export function SidePanel({ chatId, side, closing, onClose, author = BRAND, usag
       <CloseButton className="side-close" label="Close side answer" title="Close (Esc)" onClick={onClose} />
     </header>
     <SideBody side={side} author={author} />
-    <SideActions chatId={chatId} side={side} onClose={onClose} usage={usage} />
+    <SideActions chatId={chatId} side={side} onClose={onClose} usage={usage} onDraft={onDraft} />
   </section>;
 }
