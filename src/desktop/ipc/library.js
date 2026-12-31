@@ -29,6 +29,20 @@ export default [
     params: [bot, arg('name', v.string({ min: 1, max: 64 })), arg('revision', v.string({ min: 64, max: 64 })), arg('enabled', v.boolean())],
     invalid: 'Invalid memory preference.',
   }),
+  method('memoryConflicts', 'memory-conflicts', { params: [bot] }),
+  method('memorySourceStates', 'memory-sources', { params: [bot] }),
+  method('revealMemorySource', 'memory-source-reveal', {
+    params: [bot, arg('name', v.string({ min: 1, max: 64 }))], invalid: 'Invalid memory.',
+  }),
+  method('confirmMemory', 'memory-confirm', {
+    params: [bot, arg('name', v.string({ min: 1, max: 64 })), arg('revision', v.string({ min: 64, max: 64 }))],
+    invalid: 'Invalid memory.',
+  }),
+  method('keepMemories', 'memory-keep-both', {
+    params: [bot, arg('name', v.string({ min: 1, max: 64 })), arg('revision', v.string({ min: 64, max: 64 })),
+      arg('otherName', v.string({ min: 1, max: 64 })), arg('otherRevision', v.string({ min: 64, max: 64 }))],
+    invalid: 'Invalid memories.',
+  }),
   method('deleteMemory', 'memory-delete', {
     params: [bot, arg('name', v.string({ min: 1, max: 64 })), arg('revision', v.string({ min: 64, max: 64 }), { optional: true })],
     invalid: 'Invalid memory.',

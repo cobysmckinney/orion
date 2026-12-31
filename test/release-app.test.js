@@ -48,7 +48,7 @@ test("the source archive contains one application bundle, its launcher, worker e
     "src/desktop/dist/index.html", "src/desktop/dist/assets/index.js", "src/desktop/dist/assets/pcm-capture-worklet.js",
     "src/desktop/preload.cjs", "src/desktop/crashed.html", "src/desktop/icons/orion.ico", "src/desktop/electron-runtime.json",
     "src/apps/key-worker.js", "src/desktop/history-worker.js", "src/desktop/run-summary-worker.js", "src/desktop/attachment-worker.js",
-    "src/desktop/library-counts-worker.js", "src/list-files-worker.js", "src/document-worker.js",
+    "src/desktop/library-counts-worker.js", "src/list-files-worker.js", "src/document-worker.js", "src/memory-conflicts-worker.js", "src/memory-source-worker.js",
     "src/result-store-worker.js",
     "src/script-check-worker.ps1", "src/skills/ask_bot.md", "src/dictation/parakeet-model.json", "src/dictation/worker.js",
     "src/desktop/pdf-print-main.js", "src/pdf-worker.js", "src/ocr/worker.js", "src/ocr/engine.js",

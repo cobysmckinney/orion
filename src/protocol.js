@@ -718,7 +718,7 @@ export class BridgeProtocolError extends Error {}
 
 // Arguments that share a name with a path argument but hold free text: a
 // note's source is "URL, file path, message", and may be empty or several lines.
-const FREE_TEXT_ARGUMENTS = { task_notes: ["source"] };
+const FREE_TEXT_ARGUMENTS = { task_notes: ["source"], memory_save: ["source"] };
 
 // Parameter names a built-in tool used to have. They are no longer in the
 // definition the model is given, but saved sessions and learned skills still
