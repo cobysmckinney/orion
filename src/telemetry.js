@@ -5,8 +5,11 @@ import { recordDiagnostic } from "./diagnostics.js";
 import { failedToolState, toolResultState } from "./tool-results.js";
 import { cacheWriteTokens, normalizeUsage } from "./usage.js";
 import { BROWSER_OPERATIONS } from "./browser/operations.js";
+import { requestFailure, stepFailure } from "./feedback/failures.js";
 
 const TIMELINE_LIMIT = 40;
+// What went wrong lately, for a bug report (recentTrouble).
+const TROUBLE_LIMIT = 40;
 
 // A tool's operation is recorded before the tool validates its arguments, and
 // the model can put any text there (a URL, a path). Only an operation the tool
@@ -23,6 +26,12 @@ function toolAction(tool) {
 // included): counts only. A reply without usage adds nothing.
 const NO_TOKENS = Object.freeze({ prompt: 0, cached: 0, cacheWrite: 0, completion: 0 });
 
+// Gizmo held the call back: the user, a rule, a follow-up message or another
+// guard decided so. That is a decision, not a fault.
+const HELD_BACK = new Set(["denied", "blocked", "skipped"]);
+const heldBack = result => Boolean(result?.denied) || HELD_BACK.has(result?.approval_status)
+  || Object.keys(result ?? {}).some(key => key.startsWith("blocked_by_"));
+
 function addTokens(totals, usage) {
   const counts = normalizeUsage(usage);
   if (!counts) return;
@@ -36,6 +45,9 @@ export function createTelemetry() {
   const timeline = [];
   let request = null;
   let compactions = 0;
+  const noTrouble = () => ({ steps: [], requests: [], approvals: [], compactions: 0 });
+  let trouble = noTrouble();
+  const remember = (list, item) => { if (list.push(item) > TROUBLE_LIMIT) list.shift(); };
 
   return {
     requestStarted(id, mode, kind = "turn") {
@@ -80,24 +92,44 @@ export function createTelemetry() {
       }
       timeline.push({ at: entry.at, request: request?.id, tool: entry.tool, action: entry.action, ok, duration_ms: durationMs, failure: entry.failure });
       if (timeline.length > TIMELINE_LIMIT) timeline.shift();
+      // "cancelled" is read from loose text too: a command that prints
+      // "Aborting" has it. Only a call the user stopped is left out.
+      const stopped = result?.cancelled || result?.not_executed && entry.failure === "cancelled";
+      if (!ok && !heldBack(result) && !stopped) {
+        remember(trouble.steps, { tool: entry.tool, code: entry.error_code, failure: stepFailure(result, entry, state) });
+      }
     },
+
+    approvalAsked(tool) { remember(trouble.approvals, tool.name); },
 
     compacted(details) {
       compactions++;
+      trouble.compactions++;
       recordDiagnostic("context_compacted", { request: request?.id, ...details });
     },
 
     requestFinished(outcome, error) {
       if (!request) return;
-      recordDiagnostic("request_finished", {
+      const entry = recordDiagnostic("request_finished", {
         request: request.id, outcome: outcome.replace(/\s+/g, "_").toLowerCase(), duration_ms: Date.now() - request.startedAt,
         rounds: request.rounds, tool_calls: request.toolCalls, count: request.failures, error,
         prompt_tokens: request.tokens.prompt, cached_tokens: request.tokens.cached,
         cache_write_tokens: request.tokens.cacheWrite, completion_tokens: request.tokens.completion,
         max_result_chars: request.maxResultChars,
       });
+      if (error && outcome !== "Stopped") remember(trouble.requests, { failure: requestFailure(error, entry), code: entry.error_code });
       request = null;
     },
+
+    // Tool names, failure kinds and system error codes, never their text.
+    recentTrouble() {
+      return { steps: trouble.steps.map(item => ({ ...item })), requests: trouble.requests.map(item => ({ ...item })),
+        approvals: [...trouble.approvals], compactions: trouble.compactions };
+    },
+
+    // Another conversation starts or is resumed here: a report from it must
+    // not carry what failed in the one before.
+    forgetTrouble() { trouble = noTrouble(); },
 
     snapshot(extra = {}) {
       return {

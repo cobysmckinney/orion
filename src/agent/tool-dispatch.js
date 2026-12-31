@@ -227,6 +227,12 @@ export function installToolDispatch(ctx) {
     return { error: "Not executed. This run is read-only. Report the missing step without retrying it.",
       denied: true, not_executed: true, approval_status: "blocked" };
   }
+  // A run that went on after waiting for the user (src/waiting-runs.js):
+  // what it changed before is not done again, by any frame.
+  function repeatRefusal(turn, tool) {
+    const { doneSteps } = ctx.dependencies ?? {};
+    return doneSteps && !readOnly(turn, tool) ? doneSteps.refuse(tool) : null;
+  }
   function inspectionKey(turn, tool) {
     const definition = turn.toolset.definitions.find(item => item.function?.name === tool.name);
     try { return definition?.inspectionKey?.(ownToolArgs(tool.name, tool.args)); }
@@ -265,6 +271,7 @@ export function installToolDispatch(ctx) {
       // be waiting in it for exactly the decision the user just made.
       return await ctx.promptSerially(async () => {
         if (refused()) return false;
+        telemetry.approvalAsked(request);
         turn.current.approvalOpen = true;
         let answer;
         try { answer = await ctx.ui.confirmTool(request, options); } finally { turn.current.approvalOpen = false; }
@@ -310,7 +317,10 @@ export function installToolDispatch(ctx) {
       // A subagent's calls are its parent chat's.
       chatId: ctx.chatId,
       // A new task cannot grant itself more access than its creator.
-      approvalMode: () => ctx.currentMode() };
+      approvalMode: () => ctx.currentMode(),
+      // What failed lately in this conversation and how it reaches its model: names
+      // and kinds only (src/telemetry.js), never arguments, results or text.
+      workFacts: () => ({ ...telemetry.recentTrouble(), toolMode: ctx.toolMode, profile: ctx.requestProfile(ctx.toolMode, {}).id }) };
     // A frame's own policy (a subagent's access, budget, desktop claim) is
     // checked before anything else, so a refused call never asks the user.
     const refused = readOnlyRefusal(turn, tool) ?? turn.admit?.(tool);
@@ -718,7 +728,7 @@ export function installToolDispatch(ctx) {
     for (const { tool, index } of batch) {
       // Features may claim a call (a batch row for edit_file) or refuse it
       // before anything in this batch is dispatched or checkpointed.
-      const refused = readOnlyRefusal(turn, tool);
+      const refused = readOnlyRefusal(turn, tool) ?? await repeatRefusal(turn, tool);
       const prepared = refused ? { refused } : prepareFeatureCall(ctx.featureStates, tool, hookContext({ signal }));
       if (prepared.refused) featureRefusals.set(tool, prepared.refused);
       else featureClaims.set(tool, prepared.claims);
@@ -909,6 +919,7 @@ export function installToolDispatch(ctx) {
     // a delegation's effects are its subagent's own recorded calls.
     if (recordsEvidence(tool) && !result.blocked_by_unknown && !result.blocked_by_running && !result.blocked_by_verification && !featureRefusals.has(tool)) {
       const reading = readOnly(turn, tool);
+      if (!reading && !result.not_executed && !failedToolState(toolResultState(result, tool))) ctx.dependencies?.doneSteps?.note(tool);
       turn.taskEvidence.record(tool.name, tool.args, result, reading ? "read-only" : "mutating", actionIds.get(tool), tool.id,
         reading ? inspectionKey(turn, tool) : null);
       // A subagent's read can verify an action in the parent record. Notify

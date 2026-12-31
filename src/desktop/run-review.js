@@ -14,6 +14,7 @@ import { loadSession } from '../sessions.js';
 import { matchingRunSession } from './run-summaries.js';
 import { loadRunSummaries } from './run-summary-reader.js';
 import { actionRows } from './action-rows.js';
+import { waitingRows } from './waiting-runs.js';
 
 const unavailable = () => new Error('This run is no longer available.');
 
@@ -77,8 +78,11 @@ export async function reviewList() {
     }
     for (const row of expiredIssues(history)) items.push(reviewItem(job, current, row));
   }
+  // A run that waits for the user is not an issue yet: it is listed apart.
+  const waiting = waitingRows([...current.values()]);
+  const waits = new Set(waiting.map(row => row.reviewId));
   items.sort((a, b) => b.started.localeCompare(a.started) || a.id.localeCompare(b.id));
-  return { items, unreadable, ...(Object.keys(lastSkips).length && { lastSkips }) };
+  return { items: items.filter(item => !waits.has(item.id)), unreadable, ...(waiting.length && { waiting }), ...(Object.keys(lastSkips).length && { lastSkips }) };
 }
 
 export async function reviewDetail(id, page = 0) {

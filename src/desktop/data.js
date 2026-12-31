@@ -23,6 +23,8 @@ import { reportView } from './run-summary-reader.js';
 import { keepSystemFolder, savedSystemFolder, useHomeFolder } from '../saved-folder.js';
 export { newResultCount } from './run-summaries.js';
 import { schedulerStatus, removeScheduledJobAsync } from '../scheduler.js';
+import { canWaitForSignIn, waitsForSignIn } from '../sign-in-wait.js';
+import { waitingEntries } from '../waiting-store.js';
 import { checkNotificationMode, notificationMode, recurringTask } from '../task-notifications.js';
 import { readBundledSkills, readUserSkills, readUserSkillFiles, loadCustomTools, customToolsView, customToolDefinitions } from '../extensions.js';
 import { optionalSkillsView, setOptionalSkill } from '../optional-skills/library.js';
@@ -211,13 +213,15 @@ export function jobTimingView(job, policy = machinePolicy()) {
     waitingForNetwork: !paused && isWaitingForNetwork(job), ...(paused ? { runsDisabled: true } : {}) };
 }
 
-function jobView(job, history, jobs) {
+function jobView(job, history, jobs, waits) {
   const { names, recent, lastSession } = history;
   const systemFolder = savedSystemFolder(job);
   return {
     id: job.id, name: job.name, schedule: job.schedule, prompt: job.prompt, workspace: job.workspace, ...(systemFolder && { systemFolder }),
     ...(recurringTask(job) && { notificationMode: notificationMode(job),
       historyRevision: typeof job.continuity?.revision === 'string' ? job.continuity.revision.slice(0, 64) : null }),
+    ...(canWaitForSignIn(job) && { waitForSignIn: waitsForSignIn(job) }),
+    ...(waits.has(job.id) && { waitingForSignIn: waits.get(job.id).site }),
     ...(job.ownerBotId ? { botId: job.ownerBotId } : {}),
     ...jobTimingView(job),
     ...(job.recovered_paused === true && !job.enabled && { recoveredPaused: true }),
@@ -244,7 +248,8 @@ function readJobViews(prepared) {
     const jobs = readJobs();
     const tasks = jobs.filter(job => !isBotJob(job));
     const history = reportHistory(tasks, prepared);
-    return { jobs: tasks.map(job => jobView(job, history.get(job.id), jobs)) };
+    const waits = waitingEntries();
+    return { jobs: tasks.map(job => jobView(job, history.get(job.id), jobs, waits)) };
   }
   catch (error) { return { jobs: [], error: error.message }; }
 }
@@ -299,6 +304,7 @@ export function desktopTask(fields) {
   if (fields.enabled !== undefined && typeof fields.enabled !== 'boolean') throw new Error('Invalid task state.');
   if (fields.enabled === false) task.enabled = false;
   if (fields.notificationMode !== undefined) task.notificationMode = checkNotificationMode(fields.notificationMode);
+  if (fields.waitForSignIn !== undefined) task.waitForSignIn = fields.waitForSignIn;
   if (fields.scope === BRIEF_SCOPE) return { ...task, ...briefFields(fields.briefSource, fields.requiredSources) };
   const hasSources = fields.briefSource !== undefined || fields.requiredSources !== undefined;
   if (isBriefFollowUp(fields) && !hasSources) return { ...task, scope: fields.scope, approvalMode: 'ask' };
@@ -332,6 +338,7 @@ export async function jobActionFromDesktop(id, action, payload = null, reviewMis
       : { name: payload.name, schedule: payload.schedule, prompt: payload.prompt,
           ...desktopLastDay(payload, job),
           notificationMode: payload.notificationMode,
+          waitForSignIn: payload.waitForSignIn,
           ...(isDailyBrief(job) && { briefSource: payload.briefSource, requiredSources: payload.requiredSources }) });
     return scheduleViewAsync();
   }

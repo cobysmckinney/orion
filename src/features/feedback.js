@@ -5,6 +5,7 @@ import { currentRelease } from "../update/release.js";
 import { failedBeforeSend, networkReason, readLimited } from "../http-body.js";
 import { requestSignal } from "../request-signal.js";
 import { FEEDBACK_URL, ISSUES_URL, REPORT_SCHEMA, prepareReport, publicVersion } from "../feedback/report.js";
+import { technicalFacts } from "../feedback/technical.js";
 import { toolDefinition } from "./tool-definition.js";
 
 const TOOL = "submit_gizmo_issue";
@@ -15,17 +16,34 @@ const uncertain = () => ({
   outcome_unknown: true,
 });
 
+// A bug carries facts Gizmo looks up itself, unless the user leaves them
+// out. That choice is an instruction to Gizmo and never part of the report.
+const TECHNICAL = {
+  type: "string", enum: ["Include", "Leave out"],
+  description: "Bugs only. Gizmo adds technical facts about itself, shown in the preview. Leave them out only when the user asks.",
+};
+function reportOf({ technical_facts, ...choices }, version, technical) {
+  return prepareReport(choices, version, choices.kind === "bug" ? technical : null);
+}
+function factsFor(args, workFacts) {
+  if (args.kind !== "bug" || args.technical_facts === "Leave out") return {};
+  // A report without them is better than none.
+  try { return technicalFacts(workFacts?.(), { exclude: TOOL }); } catch { return {}; }
+}
+
 // The dispatcher checks the schema first. Check the kind-specific fields
 // before asking the user, too.
 function assess(args) {
-  try { prepareReport(args, null); return null; }
+  try { reportOf(args, null, {}); return null; }
   catch (error) { return { blocked: refused(error.message) }; }
 }
 
-function approvalDetail(args, { signal } = {}) {
+function approvalDetail(args, { signal, workFacts } = {}) {
   const version = publicVersion(currentRelease(PACKAGE_ROOT).version);
-  const report = prepareReport(args, version);
-  reviewed.set(args, { report, version, signal });
+  // Looked up once. What is sent is what was shown, even if more fails meanwhile.
+  const technical = factsFor(args, workFacts);
+  const report = reportOf(args, version, technical);
+  reviewed.set(args, { report, version, technical, signal });
   return {
     effect: {
       kind: "publish_issue",
@@ -33,7 +51,9 @@ function approvalDetail(args, { signal } = {}) {
       where: `${ISSUES_URL} via ${new URL(FEEDBACK_URL).host}`,
       undo: "Gizmo can’t take back a public post.", undoable: "no",
     },
-    approval_text: `Only the fixed choices and Gizmo release shown here go into the issue. No chat text, files, logs or account details.\n\n${report.title}\n\n${report.body}`,
+    approval_text: `${Object.keys(technical).length
+      ? "Only the fixed choices, technical facts and Gizmo release shown here go into the issue. To leave the technical facts out, don’t allow this and tell Gizmo."
+      : "Only the fixed choices and Gizmo release shown here go into the issue."} No chat text, file names, logs or account details.\n\n${report.title}\n\n${report.body}`,
   };
 }
 
@@ -43,9 +63,9 @@ async function submit(args, { signal, headless, scheduled, subagent } = {}) {
   if (!review || signal !== review.signal || scheduled || subagent || headless?.() !== false) {
     return refused("Submitting a Gizmo issue requires a fresh approval in an interactive chat.");
   }
-  const { report, version } = review;
+  const { report, version, technical } = review;
   try {
-    if (prepareReport(args, version).payload !== report.payload) return refused("The issue changed. Review it again.");
+    if (reportOf(args, version, technical).payload !== report.payload) return refused("The issue changed. Review it again.");
   } catch { return refused("The issue is no longer valid. Review it again."); }
   signal?.throwIfAborted();
   let response;
@@ -100,10 +120,13 @@ export default {
     about: "Send a bug report or an idea about Gizmo to its developers.",
   },
   definitions: [toolDefinition(TOOL,
-    "Propose one public issue about Gizmo itself when the user asks to file it. Use every relevant known choice. " +
-    "Ask about missing facts if needed. Never guess or encode private details. If the choices cannot describe the issue accurately, explain the limitation and stop. " +
+    "Propose one public issue about Gizmo itself when the user asks to file it. A developer who cannot see this chat has to be able to act on it, so fill every field you know: " +
+    "for a bug the steps, details, conditions, expected result, frequency, when it began, impact and what was tried; for a feature how it is done today, what it needs to do, benefit and how often. " +
+    "Take what the chat already shows. If a bug's steps, frequency or conditions are still unknown, ask for them together in one question first, and file without what the user does not know. " +
+    "Pick action, subject and option so they read as a sentence, and details that say what makes this case different. " +
+    "Never guess or encode private details. If the choices cannot describe the issue accurately, explain the limitation and stop. " +
     "The user reviews the full issue before anything is sent. Return the confirmed link, distinguishing an existing issue from a new one.",
-    REPORT_SCHEMA.properties, REPORT_SCHEMA.required, { approval: "always", approvalDetail, subagents: false })],
+    { ...REPORT_SCHEMA.properties, technical_facts: TECHNICAL }, REPORT_SCHEMA.required, { approval: "always", approvalDetail, subagents: false })],
   guidance: "For Gizmo feedback never use the user's GitHub account, shell, browser or another submission route, even after a refusal or an error. Never retry without a fresh request.",
   assess: { [TOOL]: assess },
   handlers: { [TOOL]: submit },

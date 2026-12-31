@@ -72,12 +72,15 @@ curl -i -H 'Content-Type: application/json' --data '{}' https://feedback.ascii.c
 ## Privacy and abuse controls
 
 - [The shared schema and formatter](../../src/feedback/report.js) accept
-  predefined choices and a validated Gizmo release. The Worker rejects
-  unknown fields, noncanonical envelopes, browser origins and bodies larger
-  than 2 KiB. It reconstructs the issue and compares a SHA-256 checksum of
+  predefined choices and a validated Gizmo release. A bug can also carry
+  [technical facts](../../src/feedback/technical.js) that Gizmo maps to
+  fixed words. The Worker checks them against the same closed lists. It
+  rejects unknown fields, noncanonical envelopes, browser origins and bodies
+  larger than 4 KiB. It reconstructs the issue and compares a SHA-256 checksum of
   the destination, title and body with what Gizmo displayed. Deploy support
-  for new choices before releasing a client that sends them. Keep existing
-  wording stable for older clients.
+  for new choices before releasing a client that sends them. An older Worker
+  refuses the new reports and files nothing. Keep existing wording stable
+  for older clients.
 - Approval happens in Gizmo. Anyone can construct a request to this public
   service. The checksum detects a change to the preview and provides no
   caller authentication. Keep the repository fixed and keep free text out
@@ -94,8 +97,9 @@ curl -i -H 'Content-Type: application/json' --data '{}' https://feedback.ascii.c
   forty timestamps with report checksums and confirmed issue numbers where
   available. Entries expire from consideration after 24 hours and are
   pruned on the next reservation. No sender identifier is needed.
-- A new issue returns 201. An identical recent issue returns 200 with the
-  existing number, even at the limit. A pending or uncertain write returns
+- A new issue returns 201. A recent issue with the same choices and release
+  returns 200 with the existing number, even at the limit. Technical facts
+  don't count, because they can change between two tries. A pending or uncertain write returns
   502 and keeps its reservation to prevent duplicates. Check the tracker
   before attempting another post. A changed preview returns 409.
 - An unavailable installation or definite GitHub refusal returns 503. Only

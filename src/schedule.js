@@ -22,6 +22,8 @@ import { WATCH_KINDS, isReplyWatch } from "./outlook-watch.js";
 import { isEventTask, eventLabel, checkEventOptions } from "./event-task.js";
 import { checkNotificationMode, recurringTask } from "./task-notifications.js";
 export { isBotJob } from "./bot-tasks.js";
+import { canWaitForSignIn } from "./sign-in-wait.js";
+import { isWaiting } from "./waiting-store.js";
 import { oneLine } from "./plain-text.js";
 import { JOB_APPROVAL_MODES, RUN_ONCE_LABEL, UNATTENDED_MODE_NOTES, modeName } from "./approval-wording.js";
 import { toolDefinition, param } from "./features/tool-definition.js";
@@ -503,6 +505,7 @@ function createJob(fields, now = Date.now()) {
   if (fields.notificationMode !== undefined && (kind !== undefined || parsed.kind === "once")) {
     throw new Error("Notification choices apply to recurring tasks.");
   }
+  if (fields.waitForSignIn !== undefined) checkWaitChoice(fields.waitForSignIn, fields);
   const next = parsed ? nextRunAfter(parsed, now) : null;
   if (parsed && !next) throw new Error("That schedule never runs in the future.");
   const enabled = fields.enabled !== false;
@@ -513,6 +516,7 @@ function createJob(fields, now = Date.now()) {
     ...(brief && { scope: brief.scope, briefSource: brief.briefSource, requiredSources: brief.requiredSources }),
     ...(followUp && { scope: fields.scope }),
     ...(fields.notificationMode !== undefined && { notification_mode: checkNotificationMode(fields.notificationMode) }),
+    ...(fields.waitForSignIn && { wait_for_sign_in: true }),
     schedule: parsed ? parsed.spec : null, ...(fields.lastDay && { last_day: fields.lastDay }),
     prompt: instruction, workspace, ...(chosenSystemFolder(workspace) && { system_folder_ok: workspace }), ...(mode ? { approval_mode: mode } : {}),
     // Desktop control is gone (27.1); the field stays false so 6.4 reads the job as it wrote them.
@@ -521,6 +525,13 @@ function createJob(fields, now = Date.now()) {
     next_run_at: enabled && next ? new Date(isReplyWatch(fields) ? Math.min(next, options.deadline) : next).toISOString() : null,
     last_run_at: null, last_status: null, runs: 0,
   });
+}
+
+// Whether a run waits when a site needs the user to sign in (#1609,
+// src/waiting-runs.js). Older releases keep the field and run as before.
+function checkWaitChoice(value, job) {
+  if (typeof value !== "boolean") throw new Error("Invalid choice for waiting for a sign-in.");
+  if (value && !canWaitForSignIn(job)) throw new Error("This kind of task can’t wait for a sign-in.");
 }
 
 // A job kind: "bot", "event" or a feature's direct job kind. Its options
@@ -556,7 +567,7 @@ function addJobPlan(fields, check) {
   const first = isBotJob(job) && fields.firstTask;
   const task = first ? createJob({ name: first.name, schedule: first.schedule, prompt: first.prompt,
     approvalMode: first.approvalMode, scope: first.scope, briefSource: first.briefSource, requiredSources: first.requiredSources,
-    notificationMode: first.notificationMode, lastDay: first.lastDay, workspace: job.workspace, enabled: first.enabled }) : null;
+    notificationMode: first.notificationMode, waitForSignIn: first.waitForSignIn, lastDay: first.lastDay, workspace: job.workspace, enabled: first.enabled }) : null;
   let existing;
   // An absent field keeps legacy behavior. Null withholds outreach even
   // while a manual run or a separately requested schedule enables the bot.
@@ -747,6 +758,11 @@ function updateJobPlan(id, changes, at) {
       if (!recurringTask(next)) throw new Error("Notification choices apply to recurring tasks.");
       next.notification_mode = checkNotificationMode(changes.notificationMode);
     }
+    if (changes.waitForSignIn !== undefined) {
+      checkWaitChoice(changes.waitForSignIn, job);
+      if (changes.waitForSignIn) next.wait_for_sign_in = true;
+      else delete next.wait_for_sign_in;
+    }
     // A different source needs its own setup review. Editing an expired
     // one-off must not reactivate a paused starter behind that review.
     if (job.starter === MORNING_BRIEFING && (job.briefSource !== next.briefSource || !job.enabled)) {
@@ -802,6 +818,7 @@ function convertJobPlan(id, maxBots) {
       delete found.job.continuity;
       delete found.job.history_generation;
       delete found.job.notification_mode;
+      delete found.job.wait_for_sign_in;
       return found.job;
     });
   };
@@ -915,6 +932,7 @@ function queueRunPlan(id, now) {
     if (job.starter === MORNING_BRIEFING && !job.enabled) throw new Error("Review Morning briefing setup in Tasks first.");
     if (isReplyWatch(job)) throw new Error("Reply watches check automatically until their deadline.");
     if (isEventTask(job)) throw new Error("This task runs only when its event occurs.");
+    if (isWaiting(id)) throw new Error(`${job.name} waits for you to sign in. Choose Continue or Cancel run in Needs review first.`);
     const slot = new Date(now).toISOString();
     found.job = { ...job, enabled: true, next_run_at: slot, run_now_at: slot, ...(job.enabled ? {} : { pause_after_run: true }) };
     delete found.job.recovered_paused;

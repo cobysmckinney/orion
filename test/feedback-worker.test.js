@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { ISSUE_REPOSITORY } from "../src/legacy-names.js";
-import { FEEDBACK_URL, ISSUES_URL, prepareReport } from "../src/feedback/report.js";
+import { FEEDBACK_URL, ISSUES_URL, REPORT_SCHEMA, TECHNICAL_SCHEMA, prepareReport } from "../src/feedback/report.js";
 import { receiveFeedback, submitFeedback } from "../site/feedback/relay.js";
 
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -105,10 +105,48 @@ test("reject arbitrary content, client metadata, drift and malformed envelopes b
   for (const h of [{ Origin: "https://example.test" }, { "Content-Encoding": "gzip" }, { "Content-Type": "text/plain" }]) {
     assert.equal((await send(payload, { headers: { ...headers, ...h } })).status, 400);
   }
-  assert.equal((await send(payload, { headers: { ...headers, "Content-Length": "4096" } })).status, 413);
-  assert.equal((await send("é".repeat(1025))).status, 413);
+  assert.equal((await send(payload, { headers: { ...headers, "Content-Length": "4097" } })).status, 413);
+  assert.equal((await send("é".repeat(2049))).status, 413);
   assert.equal(entries(), undefined);
   assert.equal(calls.length, 0);
+});
+
+test("technical facts are checked again and never decide whether a report was filed", async t => {
+  const choices = { kind: "bug", action: "Run", subject: "bots", observed: "The result is incomplete" };
+  const facts = times => ({ system: "Windows 11", failed_steps: [{ tool: "bot_run", problem: "timed out", times }] });
+  const first = prepareReport(choices, null, facts("once"));
+  const { send, calls, entries } = relay(t);
+  const { technical, ...rest } = JSON.parse(first.payload);
+  for (const bad of [{ ...technical, user: personal }, { ...technical, system: personal }, { failed_steps: [{ tool: personal, problem: "timed out", times: "once" }] },
+    null, [], personal]) {
+    assert.equal((await send(JSON.stringify({ choices: rest.choices, version: null, technical: bad, digest: rest.digest }))).status,
+      bad === null ? 409 : 400);
+  }
+  assert.equal((await send(JSON.stringify({ choices: JSON.parse(report.payload).choices, version: null, technical: {}, digest: report.digest }))).status, 400);
+  assert.equal(calls.length, 0);
+  assert.equal((await send(first.payload)).status, 201);
+  assert.deepEqual(calls[1].input, { title: first.title, body: first.body });
+  // Trying again after more has failed, leaving the facts out, or from an older release.
+  for (const again of [prepareReport(choices, null, facts("2 to 5 times")), prepareReport(choices, null, {}), prepareReport(choices, null)]) {
+    const same = await send(again.payload);
+    assert.equal(same.status, 200);
+    assert.deepEqual(await same.json(), { number: 123, digest: again.digest });
+  }
+  assert.equal(calls.length, 2);
+  assert.equal(entries().length, 1);
+});
+
+test("the longest report the choices can make is accepted", async t => {
+  const longest = (values, count = 1) => [...values].sort((a, b) => b.length - a.length).slice(0, count);
+  const fill = schema => schema.type === "object"
+    ? Object.fromEntries(Object.entries(schema.properties).map(([key, value]) => [key, fill(value)]))
+    : schema.type !== "array" ? longest(schema.enum)[0]
+      : schema.items.enum ? longest(schema.items.enum, schema.maxItems) : Array.from({ length: schema.maxItems }, () => fill(schema.items));
+  const { benefit, today, needs, how_often, ...choices } = fill(REPORT_SCHEMA);
+  const full = prepareReport({ ...choices, kind: "bug" }, "27.3.0-beta.20261230.99", fill(TECHNICAL_SCHEMA));
+  assert.ok(full.title.length <= 256);
+  const { send } = relay(t);
+  assert.equal((await send(full.payload)).status, 201);
 });
 
 test("concurrent receipts preserve other reservations and a pending issue cannot be posted twice", async t => {

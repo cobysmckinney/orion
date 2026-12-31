@@ -88,6 +88,11 @@
 //                receipt id for this turn, when it has one. model() is
 //                { model, providerId } this chat uses (providerId is null
 //                for the saved default).
+//                workFacts() (also in approvalDetail's context) says what
+//                failed lately in this conversation: tool names, failure
+//                kinds, tools that asked, the tool mode and the model
+//                profile's id. It never holds arguments, results or
+//                conversation text.
 //   preflight:   { toolName: async (args, { signal }) => null | { findings, details? }
 //                  | { blocked: true, message, errors } }, optional. Runs before
 //                the approval decision, like the run_shell parse preflight:
