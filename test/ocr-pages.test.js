@@ -49,7 +49,7 @@ test("a page tilted either way is straightened, and every line is read", { timeo
   assert.equal(cleanPage(small).tilt, 0, "a straight page is not drawn again");
   const result = await readAll([4, -4, 6, 8, -8].map((degrees) => tilted(page, degrees)));
   result.pages.forEach((read) => assert.deepEqual(rows(read), LINES));
-  assert.equal(result.complete, true);
+  assert.equal(result.pages_with_signs_of_missed_text, undefined);
 });
 
 test("a photo of a page on a dark desk is read without the desk", async () => {
@@ -58,7 +58,7 @@ test("a photo of a page on a dark desk is read without the desk", async () => {
   for (const top of [60, 660]) placed(sheet, letter, 100, top);
   const result = await readAll([4, 30].map((degrees) => photographed(tilted(sheet, degrees, { width: 2400, height: 2400, ground: 80 }))));
   result.pages.forEach((page) => assert.deepEqual(rows(page), [...LETTER, ...LETTER]));
-  assert.equal(result.complete, true);
+  assert.equal(result.pages_with_signs_of_missed_text, undefined);
 });
 
 test("text under a deep shadow is never taken for the desk", async () => {
@@ -77,7 +77,7 @@ test("a photo or a logo beside the text does not make the page incomplete", asyn
     assert.equal(read.low_confidence, undefined, `${read.confidence_percent}: ${read.ocr_text}`);
     assert.ok(!(read.notes ?? []).some((note) => /not read/.test(note)), read.notes?.join(" "));
   }
-  assert.equal(result.complete, true);
+  assert.equal(result.pages_with_signs_of_missed_text, undefined);
 });
 
 test("table lines of any width leave the figures as they are", { timeout: 60_000 }, async () => {
@@ -114,8 +114,8 @@ test("light text in a dark heading is read, and in a dark area of another shape 
   assert.deepEqual(figures(result.pages[0]), FIGURES);
   assert.ok(!/Weeks/.test(result.pages[1].ocr_text), "still not read");
   assert.match(result.pages[1].notes.join(" "), /not read, so words or lines can be missing/);
-  assert.equal(result.complete, false);
-  assert.match(result.warnings.join(" "), /Page 2 was read in part/);
+  assert.equal(result.pages_with_signs_of_missed_text, "2");
+  assert.match(result.warnings.join(" "), /Page 2 may have text that was not read/);
 });
 
 // An engine that returns what the test says: one list of lines for each time
@@ -139,17 +139,21 @@ test("a line the engine skips is read in another layout, or reported", () => {
   assert.equal(found.missed, false);
   assert.equal(readPage(engineWith([FIRST], [FIRST]), twoLines()).missed, true);
   assert.equal(readPage(engineWith([FIRST, SECOND]), twoLines()).missed, false);
+  // So is a made-up word beside clear ones, unless the other layout has it clear.
+  const madeUp = [FIRST, [["ijkl", 195, 395, 380, 445], ["Coosoa", 395, 395, 580, 445, 0.3]]];
+  assert.equal(readPage(engineWith(madeUp, madeUp), twoLines()).missed, true);
+  assert.equal(readPage(engineWith(madeUp, [FIRST, SECOND]), twoLines()).missed, false);
 });
 
 test("a piece of a line that comes back empty counts as not read", () => {
-  const cut = [["389", 195, 195, 330, 245], ["", 345, 195, 430, 245], ["32", 445, 195, 580, 245]];
+  const cut = [["389", 195, 195, 330, 245], ["", 345, 195, 430, 245], ["325", 445, 195, 580, 245]];
   assert.equal(readPage(engineWith([cut, SECOND], [cut, SECOND]), twoLines()).missed, true);
   // An empty box with no ink in it is only a gap.
   const gap = [...FIRST, ["", 590, 195, 620, 245]];
   assert.equal(readPage(engineWith([gap, SECOND]), twoLines()).missed, false);
 });
 
-test("a number with more digits than the page has is read again, and else called unsure", () => {
+test("a number with more or fewer characters than the page has is read again, and else called unsure", () => {
   // Six marks: three digits, a point and two digits, the first two touching.
   const number = () => {
     const page = fill(twoLines(), 190, 190, 400, 60, 255);
@@ -161,6 +165,9 @@ test("a number with more digits than the page has is read again, and else called
   assert.deepEqual(words(line("1563.60"), [[["153.60", 20, 20, 200, 60, 0.9]]]), [{ text: "153.60", confidence: 0.96 }]);
   assert.deepEqual(words(line("1563.60"), [[["1563.60", 20, 20, 200, 60, 0.9]]]), [{ text: "1563.60", confidence: 0.5 }]);
   assert.deepEqual(words(line("153.60")), [{ text: "153.60", confidence: 0.96 }], "read once");
+  // A point left out.
+  assert.deepEqual(words(line("15360"), [[["153.60", 20, 20, 200, 60, 0.9]]]), [{ text: "153.60", confidence: 0.96 }]);
+  assert.deepEqual(words(line("15360"), [[["15360", 20, 20, 200, 60, 0.9]]]), [{ text: "15360", confidence: 0.5 }]);
 });
 
 test("a line cut in pieces is put together, and columns stay apart", () => {
@@ -190,7 +197,7 @@ test("PDF pages, PNG and JPEG are drawn to one size, and small print that was sh
   const file = (page) => pngFile({ width: page.width, height: page.height, rows: Array.from({ length: page.height }, (_, row) => ({ bytes: page.gray.subarray(row * page.width, (row + 1) * page.width) })) });
   const png = await read(save("small.png", file(small)));
   assert.match(png.pages[0].notes.join(" "), /drawn smaller .* points and commas can be missing/);
-  assert.equal(png.complete, false);
+  assert.equal(png.pages_with_signs_of_missed_text, "1");
   const pdf = await readAll([small]);
   assert.match(pdf.pages[0].notes.join(" "), /drawn smaller/);
 });
@@ -200,12 +207,12 @@ test("clear parts of a PNG get the ground its marks stand out from", async () =>
   const clear = (shade, extra = () => null) => pngFile({ width: letter.width, height: letter.height, color: 4,
     rows: Array.from({ length: letter.height }, (_, y) => ({ bytes: Array.from({ length: letter.width }, (__, x) => extra(x, y) ?? [shade, 255 - letter.gray[y * letter.width + x]]).flat() })) });
   for (const shade of [255, 0]) {
-    const { pages: [page], complete } = await read(save(`clear-${shade}.png`, clear(shade)));
+    const { pages: [page], ...rest } = await read(save(`clear-${shade}.png`, clear(shade)));
     assert.deepEqual(rows(page), LETTER);
-    assert.equal(complete, true);
+    assert.equal(rest.pages_with_signs_of_missed_text, undefined);
   }
   // Black lines and white ones on nothing: one of them is lost.
   const mixed = await read(save("mixed.png", clear(0, (x, y) => (y < 280 ? [255, 255 - letter.gray[y * letter.width + x]] : null))));
   assert.match(mixed.pages[0].notes.join(" "), /light marks on a clear background, which were not read/);
-  assert.equal(mixed.complete, false);
+  assert.equal(mixed.pages_with_signs_of_missed_text, "1");
 });

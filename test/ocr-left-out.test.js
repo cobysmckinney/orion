@@ -38,7 +38,7 @@ test("a scan with a stamped page number is reported, and read when its page is n
   assert.deepEqual(first.pages, []);
   assert.equal(first.pages_with_text, "1-3");
   assert.equal(first.pages_with_unread_pictures, "1");
-  assert.equal(first.complete, false);
+  assert.equal(first.all_pages_read, false);
   assert.match(first.warnings.join(" "), /large picture that was not read.*pages: "1"/);
 
   const named = await read(path, "1-2");
@@ -47,8 +47,8 @@ test("a scan with a stamped page number is reported, and read when its page is n
   assert.ok(!named.pages[0].ocr_text.includes("Page 1"), "the text layer is not mixed in");
   assert.match(notes(named.pages[0]), /also has a text layer, which is not in ocr_text/);
   assert.equal(named.pages_with_text, "2");
-  assert.equal(named.complete, true);
-  assert.equal((await read(path, "2-3")).complete, true);
+  assert.equal(named.all_pages_read, true);
+  assert.equal((await read(path, "2-3")).all_pages_read, true);
 });
 
 test("a scan in small strips under a text layer is found too", async () => {
@@ -80,12 +80,14 @@ test("shapes beside a picture are reported, one by one or in one path", async ()
   const result = await read(save("shapes.pdf", scanPdf([
     { picture: scan(), content: `${SCAN} ${glyphs(45, true)}` },
     { picture: scan(), content: `q 325 0 0 140 300 130 cm /Im1 Do Q ${glyphs(45)} f` },
+    // VOID, as one path for each letter.
+    { picture: scan(), content: `${SCAN} 300 20 m 306 20 l 312 40 l 306 40 l 303 26 l 300 40 l 294 40 l h f 320 30 m 320 44 340 44 340 30 c 340 16 320 16 320 30 c h f 350 20 5 20 re f 360 20 m 360 40 l 380 40 380 20 360 20 c h f` },
     // A signature: one long curve.
     { picture: scan(), content: `${SCAN} 300 20 m ${Array.from({ length: 70 }, (_, at) => `${300 + at * 3} ${20 + at % 2 * 15} l`).join(" ")} S` }])));
-  assert.equal(result.pages.length, 3);
+  assert.equal(result.pages.length, 4);
   for (const page of result.pages) assert.match(notes(page), /not what is drawn as shapes/, `page ${page.page}`);
-  assert.equal(result.complete, false);
-  assert.match(result.warnings.join(" "), /Page 1-3 was read in part/);
+  assert.equal(result.pages_with_signs_of_missed_text, "1-4");
+  assert.match(result.warnings.join(" "), /Page 1-4 may have text that was not read/);
 });
 
 test("rules, boxes, table lines and a clipping path do not make a page incomplete", async () => {
@@ -94,7 +96,7 @@ test("rules, boxes, table lines and a clipping path do not make a page incomplet
   const result = await read(save("rules.pdf", scanPdf([{ picture: scan(), content: `q ${glyphs(30)} W n Q ${SCAN} ${table} ${rounded} 15 15 620 250 re S` }])));
   readsLetter(result.pages[0]);
   assert.equal(notes(result.pages[0]), "");
-  assert.equal(result.complete, true);
+  assert.equal(result.pages_with_signs_of_missed_text, undefined);
 });
 
 test("stamps, comments and filled fields are reported; links and empty fields are not", async () => {
@@ -110,7 +112,7 @@ test("stamps, comments and filled fields are reported; links and empty fields ar
   assert.match(result.unread_pages[0].reason, /stamp, note, comment or form field/);
   assert.deepEqual(result.pages.filter((read) => /filled form field, which was not read/.test(notes(read))).map(({ page: number }) => number), [2, 3, 4]);
   assert.deepEqual(result.pages.filter((read) => !read.notes).map(({ page: number }) => number), [5, 6, 7]);
-  assert.equal(result.complete, false);
+  assert.equal(result.all_pages_read, false);
   assert.ok(!JSON.stringify(result).includes("1,250.00"));
 });
 
@@ -125,13 +127,23 @@ test("a picture with fewer rows than its size says is reported as cut off", asyn
   for (const page of [result.pages[0], result.pages[1], result.pages[3]]) assert.match(notes(page), /cut off/, `page ${page.page}`);
   readsLetter(result.pages[2]);
   assert.equal(result.pages[2].notes, undefined);
-  assert.equal(result.complete, false);
+  assert.equal(result.pages_with_signs_of_missed_text, "1-2, 4");
   // A scan with the lid open is black all around.
   const framed = { width: 40, height: 100, kind: 2, data: new Uint8Array(12_000).fill(200) };
   framed.data.fill(0, 0, 1200).fill(0, 10_800);
   assert.equal(endsEarly(framed), false);
   framed.data.fill(200, 0, 1200);
   assert.equal(endsEarly(framed), true);
+});
+
+test("a JBIG2 picture without data is unreadable, and one that is all white is blank", async () => {
+  const segment = (type, data) => Buffer.concat([Buffer.from([0, 0, 0, 0, type, 0, 1, 0, 0, 0, data.length]), data]);
+  const size = (width, height) => { const page = Buffer.alloc(19); page.writeUInt32BE(width, 0); page.writeUInt32BE(height, 4); return page; };
+  const jbig2 = (width, height, data) => ({ picture: { width, height, data, filter: "JBIG2Decode", bits: 1 } });
+  const result = await read(save("jbig2.pdf", scanPdf([jbig2(1300, 560, Buffer.alloc(0)), jbig2(1300, 561, Buffer.from([0, 1, 2, 3])), jbig2(1300, 562, segment(48, size(1300, 562)))])));
+  assert.deepEqual(result.unread_pages.map(({ page }) => page), [1, 2]);
+  assert.match(result.unread_pages[1].reason, /damaged/);
+  assert.equal(result.blank_pages, "3");
 });
 
 test("light marks on a clear picture are not called a blank page", async () => {

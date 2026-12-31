@@ -172,24 +172,47 @@ function doubled({ width, height, gray }) {
 }
 
 // Paper lighter than 92% of its surroundings becomes white and ink darker
-// than 45% black, so shadows and grey paper do not read as marks.
+// than 45% black, so shadows and grey paper do not read as marks. Where even
+// the darkest pixels of a page are much paler than that, as on a faded receipt,
+// its ink becomes black and paper starts closer to white. Returns the page with
+// that cut much closer to white, where very pale print still shows, or null
+// when the paper's own grain would show too.
 function flattenBackground(raster) {
   const means = boxMeans(raster, Math.max(8, Math.round(raster.width / 50)));
+  const share = (at) => raster.gray[at] / Math.max(1, means[at]);
+  const counts = new Uint32Array(101);
+  for (let at = 0; at < means.length; at++) counts[Math.min(100, Math.floor(share(at) * 100))]++;
+  let darkest = 0;
+  for (let seen = counts[0]; seen * 5_000 < means.length; seen += counts[++darkest]);
+  // Paler than this it is the paper's own grain.
+  const ink = darkest >= FADED_INK && darkest <= PALEST_INK ? darkest / 100 : 0.45, paper = 1 - (1 - ink) * 0.145;
+  let grain = 0;
+  for (let value = Math.ceil(paper * 100); value < CLEAN_PAPER; value++) grain += counts[value];
+  const faint = grain < means.length * MOST_GRAIN ? new Uint8Array(means.length) : null;
+  const level = (value, white) => Math.round(Math.min(1, Math.max(0, (value - ink) / (white - ink))) * 255);
   for (let at = 0; at < means.length; at++) {
-    const share = raster.gray[at] / Math.max(1, means[at]);
-    raster.gray[at] = share >= 0.92 ? 255 : share <= 0.45 ? 0 : Math.round((share - 0.45) / 0.47 * 255);
+    const value = share(at);
+    if (faint) faint[at] = level(value, CLEAN_PAPER / 100);
+    raster.gray[at] = level(value, paper);
   }
+  return faint;
 }
 
-const DARK = 160;
+// PALE_PRINT: no pixel of a mark is darker. PALEST_INK: percent of the paper.
+const DARK = 160, PALE_PRINT = 100, PALEST = 240, PALEST_INK = 90, FADED_INK = 62;
+// Percent of its surroundings from which clean paper is white, and how many
+// pixels may be darker on it.
+const CLEAN_PAPER = 97, MOST_GRAIN = 0.01;
+// Pale print and thin lines. Paper is lighter once its background is flat.
+export const PALE = 215;
 
-// The separate marks of ink outside seen, which is filled in as they are found.
-// each gets every mark's box and pixels.
-function marksOf({ width, height, gray }, seen, each = () => {}) {
+// The separate marks darker than level outside seen, which is filled in as they
+// are found. each gets every mark's box and pixels.
+function marksOf({ width, height, gray }, seen, each = () => {}, level = DARK) {
   const marks = [], pixels = [];
-  const visit = (at) => { if (gray[at] < DARK && !seen[at]) { seen[at] = 1; pixels.push(at); } };
+  const visit = (at) => { if (gray[at] < level && !seen[at]) { seen[at] = 1; pixels.push(at); } };
   for (let start = 0; start < gray.length; start++) {
-    if (gray[start] >= DARK || seen[start]) continue;
+    if (gray[start] >= level || seen[start]) continue;
     let left = width, right = 0, top = height, bottom = 0;
     pixels.length = 0;
     visit(start);
@@ -285,29 +308,35 @@ function straighten({ width, height, gray }, degrees, [left, top, right, bottom]
   return out;
 }
 
-// Where the ink is, with a margin.
+// Where the ink is, with a margin. Pale pixels count where there are many in a
+// row, as at the edges of a tinted area: one is only grain.
 function inkBounds({ width, height, gray }, margin = 60) {
-  let left = width, top = height, right = 0, bottom = 0;
+  const rows = new Uint32Array(height), columns = new Uint32Array(width);
   for (let y = 0, at = 0; y < height; y++) for (let x = 0; x < width; x++, at++) {
-    if (gray[at] >= DARK) continue;
-    if (x < left) left = x;
-    if (x > right) right = x;
-    if (y < top) top = y;
-    bottom = y;
+    const ink = gray[at] < DARK ? Math.max(width, height) : gray[at] < PALE ? 1 : 0;
+    rows[y] += ink;
+    columns[x] += ink;
   }
-  return [Math.max(0, left - margin), Math.max(0, top - margin), Math.min(width, right + margin), Math.min(height, bottom + margin)];
+  const row = (count) => count > width / 10, column = (count) => count > height / 10;
+  const left = columns.findIndex(column), top = rows.findIndex(row);
+  if (left < 0 || top < 0) return [0, 0, width, height];
+  return [Math.max(0, left - margin), Math.max(0, top - margin), Math.min(width, columns.findLastIndex(column) + margin), Math.min(height, rows.findLastIndex(row) + margin)];
 }
 
 // --- Dark areas ----------------------------------------------------------------
 
 const CELL = 16;
+// How far the values of one even shade lie apart.
+const EVEN = 12;
 
 // Whether the marks in an area are light on dark. Ink is the smaller part of
 // a piece of text, so each piece with enough contrast has a vote. Returns the
-// votes for light marks and for dark ones. below: only pieces darker than it.
-function votes({ width, gray }, [left, top, right, bottom], below = 256) {
+// votes for light marks and for dark ones. below: only pieces darker than it;
+// counts: only pieces at whose place it is true.
+function votes({ width, gray }, [left, top, right, bottom], { below = 256, contrast = 90, counts = () => true } = {}) {
   let light = 0, dark = 0;
   for (let y = top; y + 32 <= bottom; y += 32) for (let x = left; x + 32 <= right; x += 32) {
+    if (!counts(x, y)) continue;
     let low = 255, high = 0, sum = 0;
     for (let row = y; row < y + 32; row += 2) for (let at = row * width + x, end = at + 32; at < end; at += 2) {
       const value = gray[at];
@@ -316,21 +345,43 @@ function votes({ width, gray }, [left, top, right, bottom], below = 256) {
       sum += value;
     }
     const mean = sum / 256;
-    if (high - low < 90 || mean >= below) continue;
+    if (high - low < contrast || mean >= below) continue;
     if (mean < low + (high - low) * 0.42) light++; else if (mean > low + (high - low) * 0.58) dark++;
   }
   return { light, dark };
 }
 
-function invertArea({ width, height, gray }, [left, top, right, bottom]) {
+// The middle value of a list of pixel values, and of the pixels in an area.
+const median = (values) => values.toSorted((a, b) => a - b)[values.length >> 1];
+function middle({ width, gray }, [left, top, right, bottom], step = 1) {
+  const counts = new Uint32Array(256);
+  let total = 0;
+  for (let y = top; y < bottom; y += step) for (let x = left; x < right; x += step) { counts[gray[y * width + x]]++; total++; }
+  let value = 0;
+  for (let seen = counts[0]; seen * 2 < total; seen += counts[++value]);
+  return value;
+}
+
+// Turns light marks on a dark or tinted area into dark ones on white. A ground
+// of one even shade becomes quite white, any other is only turned around.
+function clearGround(raster, [left, top, right, bottom]) {
+  const { width, height, gray } = raster, shade = middle(raster, [left, top, right, bottom], 2);
+  const like = (at) => Math.abs(gray[at] - shade) <= EVEN;
+  let alike = 0;
+  for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) if (like(y * width + x)) alike++;
+  const even = alike > (right - left) * (bottom - top) / 2, ground = even ? shade : 0;
   // The cells only come near the area's edges.
-  const darkRow = (y) => { let count = 0; for (let x = left; x < right; x++) if (gray[y * width + x] < 128) count++; return count > (right - left) / 2; };
-  while (top > 0 && darkRow(top - 1)) top--;
-  while (bottom < height && darkRow(bottom)) bottom++;
-  const darkColumn = (x) => { let count = 0; for (let y = top; y < bottom; y++) if (gray[y * width + x] < 128) count++; return count > (bottom - top) / 2; };
-  while (left > 0 && darkColumn(left - 1)) left--;
-  while (right < width && darkColumn(right)) right++;
-  for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) gray[y * width + x] = 255 - gray[y * width + x];
+  const same = even ? like : (at) => gray[at] < 128;
+  const row = (y) => { let count = 0; for (let x = left; x < right; x++) if (same(y * width + x)) count++; return count > (right - left) / 2; };
+  while (top > 0 && row(top - 1)) top--;
+  while (bottom < height && row(bottom)) bottom++;
+  const column = (x) => { let count = 0; for (let y = top; y < bottom; y++) if (same(y * width + x)) count++; return count > (bottom - top) / 2; };
+  while (left > 0 && column(left - 1)) left--;
+  while (right < width && column(right)) right++;
+  const lighter = 255 / Math.max(1, 255 - ground), darker = 255 / Math.max(128, ground);
+  for (let y = top; y < bottom; y++) for (let at = y * width + left; at < y * width + right; at++) {
+    gray[at] = Math.max(0, 255 - (gray[at] > ground ? (gray[at] - ground) * lighter : (ground - gray[at]) * darker));
+  }
 }
 
 // A desk or a lid is plain and ends sharply. A shadow does not, and what it
@@ -385,15 +436,64 @@ function paintOut({ width, height, gray }, cells, columns, paper) {
 // Letters in light on dark, in an area of another shape than a rectangle. Only
 // its dark cells count: the holes of dark letters on paper beside it are light
 // marks too.
-function lightLetters({ width, height, gray }, cells, columns, [left, top, right, bottom]) {
+function lightLetters({ width, height, gray }, cells, columns, [left, top, right, bottom], level = 170) {
   const area = createRaster(right - left, bottom - top);
   for (const cell of cells) {
     const x0 = cell % columns * CELL, y0 = Math.floor(cell / columns) * CELL;
     for (let y = y0; y < Math.min(height, y0 + CELL); y++) for (let x = x0; x < Math.min(width, x0 + CELL); x++) {
-      if (gray[y * width + x] > 170) area.gray[(y - top) * area.width + x - left] = 0;
+      if (gray[y * width + x] > level) area.gray[(y - top) * area.width + x - left] = 0;
     }
   }
-  return unreadLetters(area, []);
+  return unreadLetters(area, []) >= 8;
+}
+
+// The cells marked 1 that touch each other, with the box around them. They are
+// marked 2.
+function connected(marked, start, columns) {
+  const rows = marked.length / columns, cells = [start];
+  let left = columns, right = 0, top = rows, bottom = 0;
+  marked[start] = 2;
+  for (let next = 0; next < cells.length; next++) {
+    const cell = cells[next], column = cell % columns, row = (cell - column) / columns;
+    left = Math.min(left, column); right = Math.max(right, column); top = Math.min(top, row); bottom = Math.max(bottom, row);
+    for (const [other, inside] of [[cell - 1, column > 0], [cell + 1, column < columns - 1], [cell - columns, row > 0], [cell + columns, row < rows - 1]]) {
+      if (inside && marked[other] === 1) { marked[other] = 2; cells.push(other); }
+    }
+  }
+  return { cells, left, right, top, bottom, across: right - left + 1, down: bottom - top + 1 };
+}
+const cellArea = ({ left, right, top, bottom }, { width, height }) =>
+  [left * CELL, top * CELL, Math.min(width, (right + 1) * CELL), Math.min(height, (bottom + 1) * CELL)];
+
+// The same for tinted areas lighter than half-way to black, such as a coloured
+// heading with white text: their ground is darker than the paper. Dark text on
+// a tint, or in a shadow, stays as it is.
+function settleTints(raster) {
+  const { width, height } = raster, columns = Math.ceil(width / CELL), rows = Math.ceil(height / CELL);
+  const grounds = new Uint8Array(columns * rows), counts = new Uint32Array(256);
+  for (let row = 0, cell = 0; row < rows; row++) for (let column = 0; column < columns; column++, cell++) {
+    grounds[cell] = middle(raster, [column * CELL, row * CELL, Math.min(width, (column + 1) * CELL), Math.min(height, (row + 1) * CELL)], 2);
+    counts[grounds[cell]]++;
+  }
+  let paper = 255;
+  for (let above = counts[255]; above * 4 < grounds.length; above += counts[--paper]);
+  const tinted = grounds.map((ground) => (ground < paper * 0.85 ? 1 : 0));
+  let changed = false, unread = false;
+  for (let start = 0; start < tinted.length; start++) {
+    if (tinted[start] !== 1) continue;
+    const { cells, ...box } = connected(tinted, start, columns);
+    if (box.across < 8 || box.down < 2) continue;
+    // A photo and a shadow have many shades.
+    const shades = cells.map((cell) => grounds[cell]), shade = median(shades), area = cellArea(box, raster);
+    if (shades.filter((value) => Math.abs(value - shade) <= EVEN).length < cells.length * 0.7) continue;
+    // Not where the tint ends: paper and a table's line are beside it.
+    const own = new Set(cells), whole = (x, y) => { const cell = y / CELL * columns + x / CELL; return [cell, cell + 1, cell + columns, cell + columns + 1].every((each) => own.has(each)); };
+    const { light, dark } = votes(raster, area, { contrast: 45, counts: whole });
+    if (light < 3 || light <= dark * 2) continue;
+    if (cells.length >= box.across * box.down * 0.6) { clearGround(raster, area); changed = true; }
+    else unread ||= lightLetters(raster, cells, columns, area, (shade + 255) / 2);
+  }
+  return { changed, unread };
 }
 
 // Wide dark areas with light marks in them, such as a table's heading, become
@@ -418,25 +518,15 @@ function settleDarkAreas(raster) {
   let changed = false, unread = false;
   for (let start = 0; start < dark.length; start++) {
     if (dark[start] !== 1) continue;
-    let left = columns, right = 0, top = rows, bottom = 0;
-    const cells = [start];
-    dark[start] = 2;
-    for (let next = 0; next < cells.length; next++) {
-      const cell = cells[next], column = cell % columns, row = (cell - column) / columns;
-      left = Math.min(left, column); right = Math.max(right, column); top = Math.min(top, row); bottom = Math.max(bottom, row);
-      for (const [other, inside] of [[cell - 1, column > 0], [cell + 1, column < columns - 1], [cell - columns, row > 0], [cell + columns, row < rows - 1]]) {
-        if (inside && dark[other] === 1) { dark[other] = 2; cells.push(other); }
-      }
-    }
-    const across = right - left + 1, down = bottom - top + 1;
-    const area = [left * CELL, top * CELL, Math.min(width, (right + 1) * CELL), Math.min(height, (bottom + 1) * CELL)];
+    const { cells, left, right, top, bottom, across, down } = connected(dark, start, columns);
+    const area = cellArea({ left, right, top, bottom }, raster);
     if (across >= 8 && down >= 2) {
       const all = votes(raster, area);
-      if (cells.length >= across * down * 0.7 && all.light >= 3 && all.light > all.dark * 2) { invertArea(raster, area); changed = true; continue; }
+      if (cells.length >= across * down * 0.7 && all.light >= 3 && all.light > all.dark * 2) { clearGround(raster, area); changed = true; continue; }
       // Any other shape has light paper beside it, so only its dark parts count.
-      const { light, dark: against } = votes(raster, area, 140);
+      const { light, dark: against } = votes(raster, area, { below: 140 });
       if (light >= 3 && light > against * 2) {
-        unread ||= lightLetters(raster, cells, columns, area) >= 8;
+        unread ||= lightLetters(raster, cells, columns, area);
       }
     }
     const atEdge = left === 0 || top === 0 || right === columns - 1 || bottom === rows - 1;
@@ -448,8 +538,6 @@ function settleDarkAreas(raster) {
 // --- Lines -------------------------------------------------------------------
 
 const ACROSS = 1, DOWN = 2;
-// A thin line can be paler than letters are.
-const LINE = 215;
 
 // Marks straight runs of ink in one direction and returns how many separate
 // lines they form. keep decides on a run shorter than a twelfth of the page.
@@ -458,7 +546,7 @@ function markRuns({ gray }, marks, bit, { lines, length, index, longest, keep })
   for (let line = 0; line < lines; line++) {
     let run = 0, found = false;
     for (let at = 0; at <= length; at++) {
-      if (at < length && gray[index(line, at)] < LINE) { run++; continue; }
+      if (at < length && gray[index(line, at)] < PALE) { run++; continue; }
       if (run >= longest || (run && keep(line, at - run, at - 1))) {
         found ||= run >= longest;
         for (let back = at - run; back < at; back++) marks[index(line, back)] |= bit;
@@ -480,8 +568,8 @@ function clearRuns({ gray }, marks, bit, { lines, length, index }) {
     let first = line, last = line;
     while (last + 1 < lines && marks[index(last + 1, at)] & bit) last++;
     const from = line, to = last;
-    while (first > 0 && gray[index(first - 1, at)] < LINE) first--;
-    while (last + 1 < lines && gray[index(last + 1, at)] < LINE) last++;
+    while (first > 0 && gray[index(first - 1, at)] < PALE) first--;
+    while (last + 1 < lines && gray[index(last + 1, at)] < PALE) last++;
     line = Math.max(line, to);
     if (last - first - (to - from) <= 3) {
       for (let y = Math.max(0, first - 2); y <= Math.min(lines - 1, last + 2); y++) gray[index(y, at)] = 255;
@@ -497,7 +585,7 @@ function clearRuns({ gray }, marks, bit, { lines, length, index }) {
 function removeRules(raster) {
   const { width, height, gray } = raster, side = Math.max(width, height);
   const marks = new Uint8Array(gray.length), longest = Math.round(side / 12), shorter = Math.round(side / 25);
-  const dark = (x, y) => y >= 0 && y < height && gray[y * width + x] < LINE;
+  const dark = (x, y) => y >= 0 && y < height && gray[y * width + x] < PALE;
   // A shorter line counts when it is thin, or when it is the side of a box.
   const thickness = (x, y) => {
     let count = 1;
@@ -516,33 +604,68 @@ function removeRules(raster) {
   return across >= 3 && down >= 2;
 }
 
+// Darkens pale print to the shade of other print, which the engine would leave
+// out beside it. Only marks in rows, as letters stand, show that there is any;
+// then the points, commas and single figures on their lines count too. The
+// grain of a poor scan is pale as well, but does not stand in rows.
+function darkenPale(raster, faint) {
+  const { gray } = raster, side = Math.max(raster.width, raster.height);
+  const pale = ({ darkest }) => darkest > PALE_PRINT;
+  const marksTo = (from, level) => {
+    const marks = [];
+    marksOf({ ...raster, gray: from }, new Uint8Array(gray.length), (mark, pixels) => {
+      if (mark.tall > side / 25 || mark.wide > side / 8 || pixels.length < 4) return;
+      let darkest = 255;
+      for (const at of pixels) if (from[at] < darkest) darkest = from[at];
+      marks.push({ ...mark, darkest, pixels: darkest > PALE_PRINT ? pixels.slice() : [] });
+    }, level);
+    // Fine black print has a pale letter here and there, pale print only those.
+    const large = marks.filter(({ tall, wide }) => tall >= 10 && wide > tall / 10);
+    const rows = rowsOf(large).filter((row) => row.marks.length >= 4 && row.marks.filter(pale).length >= row.marks.length * 0.8);
+    return { marks: marks.filter(pale), rows, inRows: rows.reduce((sum, row) => sum + row.marks.length, 0), large: large.filter(pale).length, from };
+  };
+  let found = marksTo(faint ?? gray, PALEST);
+  if (found.inRows * 2 < found.large) found = marksTo(gray, PALE);
+  if (found.inRows < 5) return;
+  const lines = found.rows.map(({ marks }) => ({ top: Math.min(...marks.map(({ top }) => top)), bottom: Math.max(...marks.map(({ bottom }) => bottom)) }));
+  for (const { darkest, top, bottom, tall, pixels } of found.marks) {
+    if (!lines.some((line) => { const margin = (line.bottom - line.top) * 0.3; return top >= line.top - margin && bottom <= line.bottom + margin && tall <= (line.bottom - line.top) * 1.4; })) continue;
+    for (const at of pixels) gray[at] = Math.min(gray[at], (found.from[at] - darkest) * 255 / (255 - darkest));
+  }
+}
+
 // Returns { raster, grid, blank, tilt }: the page as black on white with
 // straight lines, whether it has a ruled table, whether it has no marks beyond
 // a few specks, and how many degrees it leaned.
 export function cleanPage(page) {
   let total = 0;
   for (const value of page.gray) total += value;
-  const { light, dark } = votes(page, [0, 0, page.width, page.height]);
-  const inverted = total / page.gray.length < 128 && light >= dark;
+  const whole = votes(page, [0, 0, page.width, page.height]);
+  const inverted = total / page.gray.length < 128 && whole.light >= whole.dark;
   let raster = { ...page, gray: inverted ? page.gray.map((value) => 255 - value) : page.gray.slice() };
   // Small pictures are enlarged; larger ones are smoothed against specks.
   if (Math.max(page.width, page.height) < 1_800) raster = doubled(raster);
   else raster.gray = boxMeans(raster, 1);
   const flat = { ...raster, gray: raster.gray.slice() };
-  flattenBackground(flat);
-  const bounds = inkBounds(flat), lean = tiltOf(flat);
+  let faint = flattenBackground(flat);
+  const lean = tiltOf(flat), inked = { ...flat, gray: flat.gray.slice() };
+  // Pale print at the edge of a page is not cut off with the margin.
+  if (Math.abs(lean) >= 0.1) darkenPale(inked, faint);
+  const bounds = inkBounds(inked);
   // Drawing a page again blurs it a little, so not for less than three pixels
   // from one end to the other.
   const drift = Math.abs(Math.sin(lean * Math.PI / 180)) * Math.max(bounds[2] - bounds[0], bounds[3] - bounds[1]);
   const tilt = Math.abs(lean) >= 0.1 && drift >= 3 ? lean : 0;
   if (tilt) raster = straighten(raster, tilt, bounds);
-  const { changed, unread } = settleDarkAreas(raster);
-  if (changed || tilt) flattenBackground(raster);
+  const areas = settleDarkAreas(raster), tints = settleTints(raster);
+  if (areas.changed || tints.changed || tilt) faint = flattenBackground(raster);
   else raster = flat;
   const grid = removeRules(raster);
-  let ink = 0;
-  for (const value of raster.gray) if (value < DARK) ink++;
-  return { raster, grid, blank: ink < Math.max(20, raster.gray.length * 0.00002), tilt, unread };
+  darkenPale(raster, faint);
+  let dark = 0, pale = 0;
+  for (const value of raster.gray) { if (value < DARK) dark++; if (value < PALE) pale++; }
+  const blank = dark < Math.max(20, raster.gray.length * 0.00002) && pale < Math.max(150, raster.gray.length * 0.00008);
+  return { raster, grid, blank, tilt, unread: areas.unread || tints.unread };
 }
 
 // --- What was not read ---------------------------------------------------------
@@ -565,9 +688,11 @@ export function wordMarks({ width, height, gray }, { left, top, right, bottom })
   for (let y = Math.max(0, top); y < Math.min(height, bottom); y++) {
     out.gray.set(gray.subarray(y * width + Math.max(0, left), y * width + Math.min(width, right)), (y - top + margin) * out.width + margin);
   }
-  const marks = marksOf(out, new Uint8Array(out.gray.length)).filter(({ tall, wide }) => tall > 1 && wide > 1).sort((a, b) => a.left - b.left);
+  const marks = marksOf(out, new Uint8Array(out.gray.length)).filter(({ tall, wide }) => tall > 1 && wide > 1);
+  const highest = Math.min(...marks.map(({ top: y }) => y)), low = highest + Math.max(...marks.map(({ tall }) => tall)) * 0.4;
   const places = [];
-  for (const { left: from, right: to, tall } of marks) {
+  // Nothing small stands high up in a number: that is a piece of a figure.
+  for (const { left: from, right: to, tall } of marks.filter(({ bottom: end }) => end > low).sort((a, b) => a.left - b.left)) {
     const last = places.at(-1);
     if (last && Math.min(last.to, to) - from >= Math.min(last.to - last.from, to - from) / 2) { last.to = Math.max(last.to, to); last.tall = Math.max(last.tall, tall); } else places.push({ from, to, tall });
   }
@@ -579,23 +704,57 @@ export function wordMarks({ width, height, gray }, { left, top, right, bottom })
   return { raster: larger, count };
 }
 
+// Puts marks of about one height and close together in rows. slope is how far
+// one may stand above the next, as a share of its height.
+function rowsOf(marks, { gap = 1.5, slope = 0.4 } = {}) {
+  const rows = [];
+  for (const mark of marks.toSorted((a, b) => a.left - b.left)) {
+    const row = rows.find(({ end }) => {
+      const tall = Math.max(mark.tall, end.tall);
+      return mark.left - end.right < tall * gap && mark.left >= end.left && Math.abs(mark.bottom - end.bottom) < tall * slope && tall < Math.min(mark.tall, end.tall) * 2.2;
+    });
+    if (row) { row.end = mark; row.marks.push(mark); } else rows.push({ end: mark, marks: [mark] });
+  }
+  return rows;
+}
+
+const letterHeight = (words) => words.map(({ top, bottom }) => bottom - top).sort((a, b) => a - b)[words.length >> 1] ?? 30;
+// 1 in the words' boxes and 2 close around them.
+function coverOf({ width, height, gray }, words) {
+  const cover = new Uint8Array(gray.length);
+  const paint = ({ left, top, right, bottom }, pad, value) => {
+    for (let y = Math.max(0, top - pad); y < Math.min(height, bottom + pad); y++) cover.fill(value, y * width + Math.max(0, left - pad), y * width + Math.min(width, right + pad));
+  };
+  for (const word of words) paint(word, Math.round((word.bottom - word.top) * 0.25), 2);
+  for (const word of words) paint(word, 0, 1);
+  return cover;
+}
+
 // Counts marks outside the words that look like letters: rows of at least five
 // separate marks of about the words' height, close together. A photo, a logo
 // or specks have marks too, but not in such rows.
-export function unreadLetters({ width, height, gray }, words) {
-  const covered = new Uint8Array(gray.length), heights = words.map(({ top, bottom }) => bottom - top).sort((a, b) => a - b);
-  const letter = heights[heights.length >> 1] ?? 30;
-  for (const { left, top, right, bottom } of words) {
-    const pad = Math.round((bottom - top) * 0.25);
-    for (let y = Math.max(0, top - pad); y < Math.min(height, bottom + pad); y++) covered.fill(1, y * width + Math.max(0, left - pad), y * width + Math.min(width, right + pad));
-  }
-  const marks = marksOf({ width, height, gray }, covered)
-    .filter(({ tall, wide }) => tall >= letter * 0.4 && tall <= letter * 2.5 && wide <= letter * 4);
-  marks.sort((a, b) => a.left - b.left);
-  const rows = [];
-  for (const mark of marks) {
-    const row = rows.find(({ end }) => mark.left - end.right < letter * 1.5 && mark.left >= end.left && Math.abs(mark.bottom - end.bottom) < letter * 0.4 && mark.tall < end.tall * 2.2 && end.tall < mark.tall * 2.2);
-    if (row) { row.end = mark; row.count++; } else rows.push({ end: mark, count: 1 });
-  }
-  return rows.reduce((sum, { count }) => sum + (count >= 5 ? count : 0), 0);
+export function unreadLetters(raster, words, level = DARK) {
+  const letter = letterHeight(words);
+  const marks = marksOf(raster, coverOf(raster, words), undefined, level).filter(({ tall, wide }) => tall >= letter * 0.4 && tall <= letter * 2.5 && wide <= letter * 4 && wide > tall / 10);
+  return rowsOf(marks).reduce((sum, { marks: { length } }) => sum + (length >= 5 ? length : 0), 0);
+}
+
+// Counts marks much larger than letters that hide or are text: a pen's ring or
+// stroke and a stamp over the words, and a stamp's own letters on empty paper.
+export function strayMarks(raster, words) {
+  // One or two very large letters are more likely a part of a stamp than a word.
+  const letter = letterHeight(words), sure = words.filter(({ confidence, text, top, bottom }) => confidence > 0.6 && text.length > (bottom - top > letter * 2.5 ? 2 : 1));
+  const cover = coverOf(raster, sure), large = [];
+  let count = 0;
+  marksOf(raster, new Uint8Array(raster.gray.length), (mark, pixels) => {
+    const { left, right, top, bottom, tall, wide } = mark;
+    if (tall <= letter * 1.5 || Math.max(tall, wide) <= letter * 2.5) return;
+    let inside = 0, outside = 0;
+    for (const at of pixels) if (cover[at] === 1) inside++; else if (!cover[at]) outside++;
+    if (!inside) large.push(mark);
+    const thin = pixels.length < tall * wide * 0.2 && Math.max(tall, wide) > letter * 4;
+    const near = thin && sure.some((word) => word.left - letter * 2 < right && word.right + letter * 2 > left && word.top < bottom && word.bottom > top);
+    if ((inside >= 6 && outside >= letter * 4) || near) count++;
+  }, PALE);
+  return count + rowsOf(large.filter(({ tall, wide }) => wide < tall * 2), { gap: 0.8, slope: 0.7 }).filter(({ marks }) => marks.length >= 4).length;
 }

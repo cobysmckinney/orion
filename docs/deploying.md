@@ -55,6 +55,7 @@ Before broad deployment, use a managed test computer and a disposable account wi
 | Fresh install and upgrade | An ordinary user can launch the approved runtime. The version reported to deployment tools agrees with the active release. Existing chats and settings survive an upgrade. |
 | Restrictions | A blocked tool stays unavailable. A required approval still appears with Auto and an allow rule. An unattended call is refused. Removing a restriction takes effect after restart. |
 | Microsoft 365 | Use a test tenant to check the configured cloud and permissions. Verify the recipient list and file before any share and confirm that denying it leaves the item private. |
+| Read scanned pages (a Lab) | On a computer with application whitelisting, turn on the Lab and read real scanned documents: a fax, a stamped page and an invoice. Compare every name, date and amount with the page. They agree, or Gizmo marks the word or lists the page. Record any text that was missed or misread without a mark. |
 | Recovery | Stop an in-progress task, reopen the app and inspect uncertain effects before continuing. Exercise signed rollback and verify the older build can open the same data. |
 | Support | Verify accessibility with the assistive technologies in use, review local diagnostic contents and confirm how to collect a report with the user's consent. |
 

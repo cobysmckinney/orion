@@ -4,7 +4,7 @@
 // nothing here uses the network. Runs in the OCR worker (src/ocr/worker.js).
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
-import { cleanPage, hasInk, rotateRaster, unreadLetters, wordMarks } from "./raster.js";
+import { cleanPage, hasInk, PALE, rotateRaster, strayMarks, unreadLetters, wordMarks } from "./raster.js";
 
 const PROGRAM = new URL("tesseract-core.wasm", import.meta.resolve("tesseract-wasm"));
 const LANGUAGE = new URL(import.meta.resolve("@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz"));
@@ -98,17 +98,56 @@ export function looksTabular(lines) {
   return rows.filter((row) => row.length > 1 && row.reduce((sum, { words }) => sum + words, 0) / row.length <= 3).length >= 3;
 }
 
-const letters = ({ lines }) => lines.flat().reduce((sum, { text }) => sum + text.length, 0);
-// What the engine left out: rows of marks outside the words, when there are
-// enough to matter, and pieces of a line it cut off and returned without text.
+// A row of dark marks as short as an amount counts. Pale ones can be a photo's,
+// so there have to be more.
+const MISSED_DARK = 5, MISSED_PALE = 8, UNSURE = 0.6;
+
+// Text that runs up the margin is read as a letter on each line, and the first
+// digits of a column of amounts as one line that runs down the page.
+export function stackedLetters(lines) {
+  const down = lines.map((words) => ({ ...box(words), letters: words.reduce((sum, { text }) => sum + text.length, 0) }))
+    .filter(({ left, right, top, bottom, letters }) => letters >= 3 && bottom - top > (right - left) * 1.5);
+  if (down.length) return down.length;
+  let longest = 0, run = 0, before = null;
+  for (const words of lines) {
+    const now = box(words), one = words.length === 1 && words[0].text.length <= 2;
+    const below = one && before && now.top >= before.top && now.top - before.bottom < height(now) * 1.5 && now.left < before.right && now.right > before.left;
+    run = one ? (below ? run + 1 : 1) : 0;
+    if (one && /\d/.test(words[0].text)) run = Math.max(0, run - 0.5);
+    longest = Math.max(longest, run);
+    before = one ? now : null;
+  }
+  return longest >= 4 ? longest : 0;
+}
+
+// What the engine left out: rows of marks outside the words, pieces of a line
+// it cut off and returned without text, and pen or stamps over the text.
 function missedLetters(raster, result) {
-  const words = result.lines.flat(), missed = unreadLetters(raster, words);
+  const words = result.lines.flat(), dark = unreadLetters(raster, words), pale = unreadLetters(raster, words, PALE);
   const holes = result.empty.filter((rect) => words.some((word) => {
     const tall = Math.min(height(word), height(rect) * 2);
     return height(rect) < height(word) * 2 && Math.min(word.bottom, rect.bottom) - Math.max(word.top, rect.top) > height(rect) * 0.6 &&
       word.left - rect.right < tall && rect.left - word.right < tall;
   }) && hasInk(raster, rect, words)).length;
-  return (missed >= Math.min(20, Math.max(8, letters(result) * 0.02)) ? missed : 0) + holes;
+  return (dark >= MISSED_DARK || pale >= MISSED_PALE ? Math.max(dark, pale) : 0) + holes + strayMarks(raster, words) + stackedLetters(result.lines);
+}
+
+// An amount with a pen's ring around it comes back as a made-up word at the
+// height of other words, and a line under a stamp as several. A photo's stand
+// alone.
+export function garbled({ lines }) {
+  const words = lines.flat(), sure = words.filter(({ text, confidence }) => confidence > 0.8 && text.length >= 3);
+  const beside = [], texts = new Set();
+  let large = false;
+  for (const word of words.filter(({ confidence }) => confidence < UNSURE)) {
+    const near = sure.filter((other) => Math.min(word.bottom, other.bottom) - Math.max(word.top, other.top) > height(other) * 0.5);
+    // The same unsure word again and again is print, such as the A4 of a list.
+    if (!near.length || texts.has(word.text)) continue;
+    texts.add(word.text);
+    beside.push(word);
+    large ||= word.text.length > 1 && near.every((other) => height(word) > height(other) * 1.8);
+  }
+  return large || beside.length > 2 || beside.filter(({ text }) => text.length > 3).length > 1 || beside.some(({ text, confidence }) => confidence < 0.35 && text.length > 2);
 }
 
 const layoutFor = (grid) => (grid ? ONE_BLOCK : AUTOMATIC);
@@ -117,11 +156,13 @@ const layoutFor = (grid) => (grid ? ONE_BLOCK : AUTOMATIC);
 // took a table for columns, and keeps the better result.
 function settle(engine, { raster, grid }, first) {
   first.missed = missedLetters(raster, first);
-  if (!first.missed && (grid || !looksTabular(first.lines))) return first;
+  const doubt = garbled(first);
+  if (!first.missed && !doubt && (grid || !looksTabular(first.lines))) return first;
   const second = recognize(engine, raster, layoutFor(!grid));
   second.missed = missedLetters(raster, second);
   second.across = !grid;
-  if (first.missed !== second.missed) return second.missed < first.missed && second.confidence > first.confidence - 0.2 ? second : first;
+  if (first.missed !== second.missed) return second.missed < first.missed && second.confidence > first.confidence - 0.08 ? second : first;
+  if (doubt && !garbled(second) && second.confidence > first.confidence) return second;
   return !grid && second.words >= first.words * 0.97 && second.confidence > first.confidence - 0.1 ? second : first;
 }
 
@@ -160,17 +201,19 @@ const sideways = ({ lines }) => {
 };
 
 // The engine sometimes gives a digit twice ("1563.60" for 153.60) and is sure
-// of it. A number with more characters than there are on the page is read again
-// by itself, and called unsure when that does not settle it.
+// of it, or leaves out a point ("29275" for 292.75). A number with more or
+// fewer characters than there are on the page is read again by itself, and
+// called unsure when that does not settle it.
 const NUMBER = /^[$€£(-]{0,2}\d[\d.,/-]*\d[)]?$/;
-const MAX_READ_AGAIN = 60;
-function checkNumbers(engine, raster, words) {
+// In smaller print the marks run together or fall apart.
+const MAX_READ_AGAIN = 60, COUNTED_HEIGHT = 20;
+function checkNumbers(engine, raster, lines) {
   let again = 0;
-  for (const word of words) {
+  for (const word of lines.flat()) {
     if (!NUMBER.test(word.text)) continue;
-    const { raster: alone, count } = wordMarks(raster, word);
-    if (word.text.length <= count) continue;
-    const text = ++again > MAX_READ_AGAIN ? "" : recognize(engine, alone, ONE_LINE).lines.flat().map((part) => part.text).join("");
+    const { raster: part, count } = wordMarks(raster, word);
+    if (word.text.length === count || (word.text.length < count && height(word) < COUNTED_HEIGHT)) continue;
+    const text = ++again > MAX_READ_AGAIN ? "" : recognize(engine, part, ONE_LINE).lines.flat().map((piece) => piece.text).join("");
     if (text.length === count && NUMBER.test(text)) word.text = text;
     else word.confidence = Math.min(word.confidence, 0.5);
   }
@@ -197,9 +240,9 @@ export function readPage(engine, page) {
     if (!sideways(best) && (best.confidence >= DOUBTFUL || upright(best))) break;
   }
   const { turned, raster } = best, result = settle(engine, { raster, grid: clean.grid }, { ...best, across: clean.grid });
-  checkNumbers(engine, raster, result.lines.flat());
+  checkNumbers(engine, raster, result.lines);
   const heights = result.lines.flat().map(height).sort((a, b) => a - b);
-  return { text: pageText(result.lines), letter: heights[heights.length >> 1], confidence: result.confidence, turned, missed: result.missed > 0 || clean.unread,
+  return { text: pageText(result.lines), letter: heights[heights.length >> 1], confidence: result.confidence, turned, missed: result.missed > 0 || garbled(result) || clean.unread,
     columns: sideBySide(result.lines) ? (result.across ? "across" : "down") : null,
     words: result.lines.flat().map(({ text, confidence }) => ({ text, confidence })) };
 }

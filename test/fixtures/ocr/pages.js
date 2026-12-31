@@ -58,3 +58,43 @@ export function photographed(page) {
   }
   return page;
 }
+
+// Paler ink in an area: black becomes shade.
+export function paler(page, shade, [left, top, width, height] = [0, 0, page.width, page.height]) {
+  for (let y = top; y < top + height; y++) for (let at = y * page.width + left; at < y * page.width + left + width; at++) page.gray[at] = 255 - (255 - page.gray[at]) * (255 - shade) / 255;
+  return page;
+}
+
+// Drawn over the page as ink is: what is under it still shows.
+export function inked(page, x, y, shade, radius = 0) {
+  for (let row = Math.max(0, y - radius); row <= Math.min(page.height - 1, y + radius); row++) for (let column = Math.max(0, x - radius); column <= Math.min(page.width - 1, x + radius); column++) {
+    if ((row - y) ** 2 + (column - x) ** 2 <= radius * radius) page.gray[row * page.width + column] = Math.min(page.gray[row * page.width + column], shade);
+  }
+  return page;
+}
+
+// A pen's ring and stroke, and a stamp: a picture enlarged and turned.
+export function ringed(page, x, y, wide, tall) {
+  for (let step = 0; step < 4_000; step++) inked(page, Math.round(x + wide * Math.cos(step / 636)), Math.round(y + tall * Math.sin(step / 636)), 60, 4);
+  return page;
+}
+export function struck(page, fromX, fromY, toX, toY) {
+  for (let step = 0; step <= 3_000; step++) inked(page, Math.round(fromX + (toX - fromX) * step / 3_000), Math.round(fromY + (toY - fromY) * step / 3_000), 50, 4);
+  return page;
+}
+export function stamped(page, word, left, top, times, degrees, shade) {
+  const larger = createRaster(Math.round(word.width * times), Math.round(word.height * times));
+  paintImage(larger, { ...word, alpha: null }, [larger.width, 0, 0, -larger.height, 0, larger.height]);
+  const turned = tilted(larger, degrees, { height: larger.height + Math.round(larger.width * 0.4) });
+  for (let y = 0; y < turned.height; y++) for (let x = 0; x < turned.width; x++) {
+    const at = (top + y) * page.width + left + x;
+    page.gray[at] = page.gray[at] * (255 - (255 - turned.gray[y * turned.width + x]) * (255 - shade) / 255) / 255;
+  }
+  return page;
+}
+
+export function resized(page, share) {
+  const out = createRaster(Math.round(page.width * share), Math.round(page.height * share));
+  paintImage(out, { ...page, alpha: null }, [out.width, 0, 0, -out.height, 0, out.height]);
+  return out;
+}

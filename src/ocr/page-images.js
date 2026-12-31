@@ -120,6 +120,22 @@ export function endsEarly({ width, height, kind, data }) {
   return missing === height || !Array.from({ length: Math.min(8, height - missing) }, (_, row) => row).every(black);
 }
 
+// The sizes of the JBIG2 pictures in a PDF whose data is too short to say even
+// how large the page is. PDF.js returns a white picture for them. A blank page
+// has that much data. The dictionary of a stream is never compressed.
+const SHORTEST_JBIG2 = 30;
+export function emptyJbig2(bytes) {
+  const sizes = [];
+  for (let at = bytes.indexOf("/JBIG2Decode"); at >= 0; at = bytes.indexOf("/JBIG2Decode", at + 1)) {
+    const after = bytes.toString("latin1", at, at + 1_000), data = /stream\r?\n/.exec(after);
+    if (!data || !after.slice(data.index + data[0].length, data.index + data[0].length + SHORTEST_JBIG2 + 9).includes("endstream")) continue;
+    const before = bytes.toString("latin1", Math.max(0, at - 1_000), at), dictionary = before.slice(before.lastIndexOf(" obj") + 1) + after.slice(0, data.index);
+    const size = (name) => Number(new RegExp(`/${name}\\s+(\\d+)`).exec(dictionary)?.[1]);
+    sizes.push({ width: size("Width"), height: size("Height") });
+  }
+  return sizes;
+}
+
 // Annotations that show or hold words: stamps, notes, comments, signatures and
 // filled fields. Links, markings without a comment and empty fields do not.
 const holdsWords = ({ subtype, hasAppearance, fieldType, fieldValue, checkBox, radioButton, contentsObj, annotationFlags = 0 }) => {
@@ -161,12 +177,13 @@ export const pictureShare = async (page, OPS) => (await findPictures(page, OPS))
 
 // Draws the page. warnings: the list PDF.js's warnings for this page are added
 // to; whole: whether the pictures' decoder already said they are whole;
-// hasText: whether the letters drawn here are in the page's text layer.
+// hasText: whether the letters drawn here are in the page's text layer; empty:
+// the sizes of pictures known to have no data.
 // Resolves { raster, shrunk, damaged, pale, shapesLeftOut, annotationsLeftOut },
 // damaged when a picture is missing or ends early, pale when it has light
 // marks on nothing, shrunk the share of its size it is drawn in; or { empty:
 // "blank" | "shapes" | "annotations" | "damaged" | "images" | "tooLarge" }.
-export async function drawPageImages(page, OPS, warnings, { whole = false, hasText = false } = {}) {
+export async function drawPageImages(page, OPS, warnings, { whole = false, hasText = false, empty = [] } = {}) {
   const { view, images, failed, found, density, drawn } = await findPictures(page, OPS);
   if (found > MAX_IMAGES_ON_PAGE) return { empty: "images" };
   const { tooLarge, lost, cutOff } = problems(warnings), annotationsLeftOut = await hasAnnotations(page);
@@ -178,10 +195,11 @@ export async function drawPageImages(page, OPS, warnings, { whole = false, hasTe
   let short = false, pale = false;
   for (const { source, stencil, placed, fill } of images) {
     short ||= !stencil && !whole && endsEarly(source);
+    short ||= empty.some(({ width, height }) => width === source.width && height === source.height);
     const image = stencil ? stencilImage(source, fill) : grayImage(source);
     pale ||= lightOnClear(image);
     paintImage(raster, image, placed.map((value) => value * scale));
   }
   return { raster, shrunk: scale / density, damaged: Boolean(failed || lost || cutOff || tooLarge || short), pale,
-    shapesLeftOut: drawn.marks + (hasText ? 0 : drawn.letters) >= 5 || drawn.tiles >= 30, annotationsLeftOut };
+    shapesLeftOut: drawn.marks + (hasText ? 0 : drawn.letters) >= 3 || drawn.tiles >= 30, annotationsLeftOut };
 }

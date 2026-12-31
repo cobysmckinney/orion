@@ -116,16 +116,18 @@ PDF pages without extractable text may be blank or scanned. Gizmo reports their 
 
 Belongs to [Read scanned pages](desktop.md#read-scanned-pages), a Lab that ships switched off. It reads printed English in the pages of a PDF that have no text layer, or in a PNG or JPEG file, with an OCR engine that runs inside Gizmo without a network. It works the same in the desktop app, the terminal and scheduled runs.
 
-Each page read has `source: "OCR"`, its text in `ocr_text`, `confidence_percent` from the engine and the words it was unsure of. Tabs separate the columns of a table. Pages under 92%, or with 4% of their letters in unsure words, are marked `low_confidence`. High confidence is no guarantee. The result also lists blank pages, pages that could not be read and why, and pages with a text layer, which are left to `extract_document`.
+Each page read has `source: "OCR"`, its text in `ocr_text`, `confidence_percent` from the engine and the words it was unsure of. Tabs separate the columns of a table. Pages under 92%, or with 4% of their letters in unsure words, are marked `low_confidence`. The result also lists blank pages, pages that could not be read and why, and pages with a text layer, which are left to `extract_document`.
 
-`complete` is true only when nothing asked for is known to be missing. A page's `notes` say what is:
+OCR can miss pale print, stamps, handwriting and text on colored backgrounds without noticing, and can be wrong at high confidence. Never take something for absent because it is not in the text. Every result says so to the model.
 
-- marks that look like text and were not read, or a page longer than fits
+`all_pages_read` says only that every page asked for was processed. It does not mean that all text was found. `pages_with_signs_of_missed_text` lists the pages where Gizmo saw such signs; a page that is not listed can still lack text. A page's `notes` say what was left out:
+
+- marks that look like text and were not read, a pen's mark or a stamp over words, or a page longer than fits
 - a picture that is damaged, cut off, has light marks on a clear background, or has print too small for the size it was drawn in
 - shapes that can be letters or a signature. Rules, boxes and table lines do not count
 - a stamp, a comment, a signature or a filled form field
 
-A note also says when text stands side by side and whether it was read across or down, because Gizmo cannot tell columns from a table. The page still counts as complete.
+A note also says when text stands side by side and whether it was read across or down, because Gizmo cannot tell columns from a table.
 
 A page with a text layer and a picture over a quarter of it or more, such as a scan with a stamped page number, is listed in `pages_with_unread_pictures`. Name it in `pages` to read the picture. With the Lab on, `extract_document` adds a warning for pages with under 200 characters of text, which may be such scans.
 
@@ -137,7 +139,9 @@ A page with a text layer and a picture over a quarter of it or more, such as a s
 | Memory | 900 MB, then the page is given up |
 | Time | 60 seconds for a page, 3 minutes for a call |
 
-Only pictures on a page are read. Text hidden or cropped by the PDF can still be read. Pages tilted up to 45 degrees are straightened. A fax picture that is cut off and stored with black and white exchanged can go unnoticed. One document is read at a time.
+Only pictures on a page are read. Text hidden or cropped by the PDF can still be read. Pages tilted up to 45 degrees are straightened. One document is read at a time.
+
+Known to go unnoticed at times: very pale print on grainy paper, a stamp crossed by a table's lines, a stray letter from a photo, and a fax picture that is cut off and stored with black and white exchanged. Text photographed on a wooden desk or at an angle is often misread; the page is then marked.
 
 ### batch_begin, batch_interpret, batch_read, batch_report
 

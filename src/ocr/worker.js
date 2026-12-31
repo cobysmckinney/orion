@@ -105,11 +105,12 @@ async function openSource(bytes) {
     return { format: "jpeg", pageCount: 1, page: (number) => readable(document, number, (page) => draw(page, OPS, { whole: true })) };
   }
   if (bytes.toString("latin1", 0, 5) !== "%PDF-") throw new ScanError("The file is not a PDF, PNG or JPEG.");
+  // Before PDF.js takes the bytes.
+  const { emptyJbig2, pictureShare } = await import("./page-images.js"), empty = emptyJbig2(bytes);
   // Pages are looked at in a copy without larger pictures, so a long document
   // with text and photos is not decoded to find its scans.
   const look = await openPdf(new Uint8Array(bytes), SMALL_PICTURE);
   const { document, OPS } = await openPdf(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length), MAX_IMAGE_PIXELS);
-  const { pictureShare } = await import("./page-images.js");
   const picture = async (number) => {
     const small = await readable(look.document, number, (page) => pictureShare(page, OPS));
     if (small >= LARGE_PICTURE) return true;
@@ -119,10 +120,10 @@ async function openSource(bytes) {
   return { format: "pdf", pageCount: document.numPages, page: async (number, named) => {
     const text = await readable(look.document, number, hasText);
     if (typeof text === "object") return text;
-    if (!text) return readable(document, number, (page) => draw(page, OPS));
+    if (!text) return readable(document, number, (page) => draw(page, OPS, { empty }));
     // A page that cannot be looked at still has its text layer.
     if (await picture(number) === false) return { hasText: true };
-    return named ? { ...await readable(document, number, (page) => draw(page, OPS, { hasText: true })), hasText: true } : { hasText: true, picture: true };
+    return named ? { ...await readable(document, number, (page) => draw(page, OPS, { hasText: true, empty })), hasText: true } : { hasText: true, picture: true };
   } };
 }
 

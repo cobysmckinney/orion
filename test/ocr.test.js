@@ -46,7 +46,7 @@ test("a scanned page is read and labeled as OCR, with the engine's confidence", 
   const result = await read(save("scan.pdf", scanPdf([letterPage()])));
   assert.equal(result.method, "ocr");
   assert.equal(result.page_count, 1);
-  assert.equal(result.complete, true);
+  assert.equal(result.all_pages_read, true);
   const [page] = result.pages;
   readsLetter(page);
   assert.equal(page.source, "OCR");
@@ -68,7 +68,7 @@ test("a mixed PDF reads only the pages without a text layer and accounts for eve
   assert.equal(result.blank_pages, "3");
   assert.deepEqual(result.unread_pages.map(({ page }) => page), [4]);
   assert.match(result.unread_pages[0].reason, /shapes/);
-  assert.equal(result.complete, false);
+  assert.equal(result.all_pages_read, false);
   // The text layer is still read as before.
   assert.deepEqual((await TOOL_REGISTRY.extract_document({ path })).items, [{ page: 1, text: "Typed page" }]);
 });
@@ -127,7 +127,7 @@ test("a poor scan says that it is unsure", async () => {
   const [page] = result.pages;
   assert.equal(page.low_confidence, true, `${page.confidence_percent}: ${page.ocr_text}`);
   assert.ok(page.unsure_words.length);
-  assert.equal(result.complete, false);
+  assert.equal(result.pages_with_signs_of_missed_text, "1");
   assert.match(result.warnings[0], /unsure about page 1/);
 });
 
@@ -144,7 +144,7 @@ test("at most ten pages are read in a call, the rest are named and can be asked 
   const first = await read(path);
   assert.equal(first.blank_pages, "1-10");
   assert.equal(first.omitted_pages, "11-12");
-  assert.equal(first.complete, false);
+  assert.equal(first.all_pages_read, false);
   assert.match(first.warnings.join(" "), /pages: "11-12"/);
   const rest = await read(path, { pages: "11-14" });
   assert.equal(rest.blank_pages, "11");
@@ -239,7 +239,7 @@ test("damaged and unsupported files are refused in plain words", async () => {
   for (const [name, data, message] of cases) {
     const result = await read(save(name, data));
     assert.match(result.error, message, name);
-    assert.equal(result.complete, false);
+    assert.equal(result.all_pages_read, false);
     assert.ok(!result.error.includes(workspace), "no path from inside the worker");
   }
   assert.match((await read(join(workspace, "missing.pdf"))).error, /ENOENT|no such file/i);
@@ -259,7 +259,7 @@ test("a picture that ends early is never called blank or complete", async () => 
   assert.deepEqual(result.unread_pages.map(({ page }) => page), [1]);
   assert.match(result.pages[0].ocr_text, /Harbor Street Library/);
   assert.match(result.pages[0].notes[0], /damaged, cut off/);
-  assert.equal(result.complete, false);
+  assert.equal(result.all_pages_read, false);
 });
 
 test("Cancel stops the work at once, also for a call that is waiting its turn", async () => {

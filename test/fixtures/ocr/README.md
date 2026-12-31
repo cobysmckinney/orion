@@ -5,5 +5,7 @@ lit) and one small table with and without lines.
 
 `lines.png` (lines of a letter) and `figures.png` (words and amounts) are cut
 up by `pages.js`, which puts the pieces on larger pages for the tests: tilted,
-on a dark desk, in tables, forms and columns, beside a photo. `scan-pdf.js`
+on a dark desk, in tables, forms and columns, beside a photo. `invoice.png`
+(300 dpi) and `newsletter.png` (two columns) are clean pages, which the tests
+also make paler, tint, stamp and draw on. `scan-pdf.js`
 wraps pictures in small PDF files.
