@@ -19,7 +19,7 @@ import { recordDiagnostic } from "../diagnostics.js";
 import { WAITING_FOR_ANSWER, MAX_APPROVAL_LABEL } from "../approval-wording.js";
 import { formatToolApproval } from "../ui-helpers.js";
 import { loadApprovalRules, decideApproval, addApprovalRuleAsync, alwaysAllowOffer, offerStillMatches, describeRule,
-  waitForApprovalRules, approvalRulesUnchanged, preflightShell, deniedEverywhere, approvalEffect, modelReason } from "../approvals.js";
+  waitForApprovalRules, approvalRulesUnchanged, preflightShell, deniedEverywhere, approvalEffect, modelReason, promptRuleId, addsRestriction } from "../approvals.js";
 import { reportIncident } from "../incidents.js";
 import { toolStarted } from "../watchdog-state.js";
 import { captureUndo, observeCall } from "./reply-record.js";
@@ -264,7 +264,9 @@ export function installToolDispatch(ctx) {
       // be waiting in it for exactly the decision the user just made.
       return await ctx.promptSerially(async () => {
         if (refused()) return false;
-        const answer = await ctx.ui.confirmTool(request, options);
+        turn.current.approvalOpen = true;
+        let answer;
+        try { answer = await ctx.ui.confirmTool(request, options); } finally { turn.current.approvalOpen = false; }
         if (!options.signal.aborted) recordDecision(answer);
         return answer;
       }, options);
@@ -370,7 +372,7 @@ export function installToolDispatch(ctx) {
       recordDiagnostic("approval", { tool: tool.name, decision: "refused", source: "policy" });
       return { error: "Disabled by your administrator. Nothing ran.", denied: true, not_executed: true, approval_status: "blocked" };
     }
-    const approvalRules = loadApprovalRules();
+    let approvalRules = loadApprovalRules();
     for (const warning of approvalRules.warnings) warnOnce(sink, warning);
     // PowerShell commands are parsed first: a syntax error never runs, and
     // the parsed commands add precise findings to the text classifier's.
@@ -416,6 +418,8 @@ export function installToolDispatch(ctx) {
       location, learning: Boolean(context.learningSource),
     };
     const { decision, source, risk, policy, folder, overrides } = decideApproval(tool, approvalOptions);
+    // What the rules say when the call runs (rulesStillApply).
+    let currentDecision = decision;
     if (decision !== "allow" || source === "rule") recordDiagnostic("approval", { tool: tool.name, decision, source });
     // Categories only: the command text is a tool argument and never logged.
     if (risk) recordDiagnostic("command_risk", { tool: tool.name, decision, kind: riskCategories(risk), count: risk.findings.length });
@@ -541,15 +545,39 @@ export function installToolDispatch(ctx) {
       }
     }
 
+    // Another card, chat or process can save a permission while this prompt
+    // waits. The answer still holds if the rules now in force ask about this
+    // call for the same reason, or already allow it. A choice to remember
+    // must also still be the one that was offered.
     function rulesStillApply(saving) {
-      if (approvalRulesUnchanged(approvalRules)) return true;
-      // A scope is pinned to the exact Ask rule in force when it was
-      // offered. Recheck ordinary calls against the current rules instead.
-      if (saving || scoped?.match) return false;
+      const usingGrant = Boolean(scoped?.match || saving === "bot" || saving === "task");
+      const grantHolds = !scoped?.offer || scoped.unchanged({ usingGrant });
+      if (approvalRulesUnchanged(approvalRules) && grantHolds) return true;
+      // An existing grant is pinned to the exact Ask rule it was given for.
+      if (scoped?.match || scoped?.offer && !scoped.unchanged({ usingGrant: false })) return false;
       const fresh = loadApprovalRules();
       if (fresh.warnings.length || !approvalRulesUnchanged(fresh)) return false;
-      const currentDecision = decideApproval(tool, { ...approvalOptions, rules: fresh.rules });
-      return currentDecision.decision === decision && currentDecision.source === source;
+      const next = decideApproval(tool, { ...approvalOptions, rules: fresh.rules });
+      const allowed = decision === "ask" && next.decision === "allow";
+      if (!allowed && (next.decision !== decision || next.source !== source)) return false;
+      // Another Ask rule for this call needs its own decision.
+      if (next.decision === "ask" &&
+          promptRuleId(fresh.rules, tool, location) !== promptRuleId(approvalRules.rules, tool, location)) return false;
+      // The saved rule would go above an Ask or Block rule the user has
+      // added since, and could switch it off for other calls.
+      if (saving === "always" && addsRestriction(approvalRules.rules, fresh.rules)) return false;
+      // A choice for this task or bot stays pinned to the Ask rule it was
+      // offered for, so it answers no other rule, and stays so when a new
+      // rule allows the call meanwhile.
+      if (usingGrant && !allowed) {
+        const again = scopedApproval(tool, { task: ctx.activeTaskEvidence, rules: fresh.rules, location, folder });
+        if (!again?.offer || again.offer.scope !== scoped.offer.scope) return false;
+        scoped = again;
+      }
+      approvalRules = fresh;
+      approvalOptions.rules = fresh.rules;
+      currentDecision = next.decision;
+      return true;
     }
 
     async function runAction(saving) {
@@ -567,10 +595,8 @@ export function installToolDispatch(ctx) {
         if (deniedBefore()) return userDenial();
         // Cover edits during asynchronous preflight too, including a
         // newly added block or a pinned script changed since an auto-allow.
-        const usingGrant = Boolean(scoped?.match || saving === "bot" || saving === "task");
-        if (!rulesStillApply(saving) || scoped?.offer && !scoped.unchanged({ usingGrant }) ||
-            reviewedRule && !offerStillMatches(tool, reviewedRule, location) ||
-            source === "rule" && decideApproval(tool, approvalOptions).decision !== decision) {
+        if (!rulesStillApply(saving) || reviewedRule && !offerStillMatches(tool, reviewedRule, location) ||
+            source === "rule" && decideApproval(tool, approvalOptions).decision !== currentDecision) {
           return { error: "The approval rules, destination or script changed. Review the action again. Nothing ran.",
             not_executed: true, approval_status: "blocked" };
         }

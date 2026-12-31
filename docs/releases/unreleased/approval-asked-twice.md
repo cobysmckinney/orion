@@ -1,0 +1,1 @@
+Gizmo no longer asks again for an action you just allowed because you chose "Always allow" on another card while this one was waiting. If you send a follow-up while an approval is open, that approval closes, because the follow-up replaces the action. Gizmo reads your message and asks again if the action is still needed.
