@@ -1,9 +1,12 @@
 import { readFileSync } from "node:fs";
 import { firstProseParagraph } from "./plain-text.js";
 import { skillDisplay } from "./skill-display.js";
+import { isLabOn } from "./labs/store.js";
 
 // The model chooses from these short descriptions. People see the heading
-// and first paragraph of each workflow, plus an example they can try.
+// and first paragraph of each workflow, plus an example they can try. A
+// fourth value names the Lab (src/labs/list.js) a workflow belongs to: it
+// exists only while that Lab is on.
 const workflows = [
   ["ask_bot", "Use for @invitations, combining board posts or asking an invited Gizmo bot a follow-up.",
     "Ask the invited bots to check the deadline and explain any disagreement."],
@@ -23,15 +26,19 @@ const workflows = [
     "Can this bot read Google Calendar in a scheduled task? Show me what’s missing."],
 ];
 
-const skills = workflows.map(([name, description, example]) => {
+const skills = workflows.map(([name, description, example, lab]) => {
   // Keep the character budget identical in LF and CRLF checkouts.
   const content = readFileSync(new URL(`./skills/${name}.md`, import.meta.url), "utf8").replace(/\r\n?/g, "\n");
   return { name, description, example, content, display: skillDisplay({ name, content }),
-    builtIn: true, filename: "<built-in>", path: "<built-in>" };
+    builtIn: true, filename: "<built-in>", path: "<built-in>", ...(lab ? { lab } : {}) };
 });
 
+// Reserved whether or not a skill's Lab is on, so a personal skill does not
+// come and go with the switch.
+export const BUILT_IN_SKILL_NAMES = new Set(skills.map((skill) => skill.name.toLowerCase()));
+
 export function readBuiltInSkills() {
-  return skills.map((skill) => ({ ...skill, display: { ...skill.display } }));
+  return skills.filter((skill) => !skill.lab || isLabOn(skill.lab)).map((skill) => ({ ...skill, display: { ...skill.display } }));
 }
 
 // Workflows are chosen by the model from the skill index (use_skill, #792).

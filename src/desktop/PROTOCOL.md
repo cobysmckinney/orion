@@ -371,7 +371,7 @@ the renderer opens the owner's chat and the report identified by its ISO
 history opens instead. An on-demand mission without a history opens the bot's chat.
 
 Global (not per chat) on `window.orion`: `getSettings()`,
-`saveSettings(values)`, `providers()`, `saveProvider(fields)`, `deleteProvider(id)`,
+`saveSettings(values)`, `labs()`, `setLab(id, on)`, `providers()`, `saveProvider(fields)`, `deleteProvider(id)`,
 `enableProvider(id)`, `setBalancing(enabled)`, `refreshProviderCatalogs()`,
 `providerModels(id)`, `checkProvider(fields)`, `useModel(providerId, model, chatId)`, `usageReport(period)`,
 `openExternal(url)`, `forceQuit()`, `debug()`,
@@ -830,10 +830,9 @@ the user's terminal. The window receives no access token, code verifier or refre
 <!-- BEGIN GENERATED ipc connections: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Resolves to | Notes |
 | --- | --- | --- |
-| `apps.status()` | `{ apps, bots, tasks, storage, googleScopes, taniumCac, pending }` | Local app directory, account labels and bot access. A null botIds includes future bots. Poll until pending is null. No tokens or client credentials. |
+| `apps.status()` | `{ apps, bots, tasks, storage, googleScopes, pending }` | Local app directory, account labels and bot access. A null botIds includes future bots. Poll until pending is null. No tokens or client credentials. |
 | `apps.connect(app, token, remember, scheduled, botIds?)` | `connections.apps.status()` result | Checks the supplied token with a built-in app before saving. Scheduled reads require secure storage. |
 | `apps.google(scopes, remember, scheduled, botIds?)` | `connections.apps.status()` result | Starts the main-process client file chooser and Google consent for the selected app IDs. |
-| `apps.tanium(host, key, remember, scheduled, api?, c2c?, botIds?)` | `connections.apps.status()` result | Verifies Gateway (default), Gateway with a Windows CAC (session only, optional cached C2C counts), or Server REST. The API and HTTPS host are fixed at sign-in. No key, hostname or certificate details return to the renderer. |
 | `apps.cancel()` | `connections.apps.status()` result | Cancels a sign-in or a connection check. |
 | `apps.refresh(app)` | `connections.apps.status()` result | Checks the saved sign-in. |
 | `apps.disconnect(app)` | `connections.apps.status()` result | Removes access locally. |
@@ -1356,6 +1355,8 @@ in main.
 | `subagents.create(fields)` | `subagent-create` | none | |
 | `subagents.remove(name)` | `subagent-delete` | `name`: text | Invalid subagent. |
 | `customTools()` | `custom-tools` | none | |
+| `labs()` | `labs:get` | none | |
+| `setLab(id, on)` | `labs:set` | `id`: text of at most 80 characters; `on`: a boolean | Invalid Lab. |
 | `libraryCounts()` | `library-counts` | none | |
 | `trackers.list(botId)` | `trackers:list` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
 | `trackers.read(botId, fields)` | `trackers:read` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `fields`: an object | Invalid tracker query. |
@@ -1451,7 +1452,6 @@ in main.
 | `connections.apps.status()` | `apps-status` | none | |
 | `connections.apps.connect(app, token, remember, scheduled, botIds?)` | `apps-connect` | `app`: text of 1 to 26 characters, not blank; `token`: text of 6 to 8192 characters, not blank; `remember`: a boolean; `scheduled`: a boolean; `botIds`: `null` or up to 41 distinct bot ids (including `main` for Gizmo) (optional) | Invalid app connection. |
 | `connections.apps.google(scopes, remember, scheduled, botIds?)` | `apps-google` | `scopes`: a list of 1 to 20 distinct app permission IDs; `remember`: a boolean; `scheduled`: a boolean; `botIds`: `null` or up to 41 distinct bot ids (including `main` for Gizmo) (optional) | Invalid Google access request. |
-| `connections.apps.tanium(host, key, remember, scheduled, api?, c2c?, botIds?)` | `apps-tanium` | `host`: text of 4 to 320 characters, not blank; `key`: text of 6 to 8192 characters, not blank; `remember`: a boolean; `scheduled`: a boolean; `api`: `'gateway'`, `'gateway-cac'` or `'server'` (optional); `c2c`: a boolean (optional); `botIds`: `null` or up to 41 distinct bot ids (including `main` for Gizmo) (optional) | Invalid Tanium connection. |
 | `connections.apps.cancel()` | `apps-cancel` | none | |
 | `connections.apps.refresh(app)` | `apps-refresh` | `app`: text of 1 to 26 characters, not blank | Invalid app. |
 | `connections.apps.disconnect(app)` | `apps-disconnect` | `app`: text of 1 to 26 characters, not blank | Invalid app. |

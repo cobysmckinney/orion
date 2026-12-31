@@ -19,7 +19,7 @@ Node.js 24 or newer. Run `npm ci` once, then:
 | `npm run test:desktop -- --events` | Create a trigger, pause and resume it, and drop a PDF into an isolated folder. Wait for the scheduler to alert the right bot without a user message. Open its report and verify that the unsent draft survives. The folder dialog and system notification are stubbed. |
 | `npm run test:desktop -- --trackers` | Create a blank tracker, review a CSV, check totals across pages, handle a conflicting edit, undo a return and export a new CSV. A scripted provider proposes a row edit for approval. The file dialogs use fixture paths. |
 | `npm run design:review` | Generate a standalone [Gizmo gallery](../design/README.md) from the built website demo with sample work in both themes. Add `-- --check` to open every scene without saving captures. |
-| `npm run test:a11y` | The accessibility check (`test/accessibility-smoke.js`, #759) loads the built website demo (`site/public/demo`) in a sandboxed desktop window with network requests blocked. On each screen (the active bot, its menus, Activity, a risky approval, Browser, every sidebar place, each Settings tab and first-run setup's screens) it runs axe-core's WCAG 2.0–2.2 A and AA rules and best practices in the dark and the light theme and fails on a serious or critical issue; runs the naming rules again with every `title` removed, so no control is named only by its tooltip; checks the page does not scroll sideways at 200% zoom; and tabs through the screen, failing on a focus stop that is not shown. Run `npm run build:site` first. It is not a screen-reader test and not a conformance statement. |
+| `npm run test:a11y` | The accessibility check (`test/accessibility-smoke.js`, #759) loads the built website demo (`site/public/demo`) in a sandboxed desktop window with network requests blocked. On each screen (the active bot, its menus, Activity, a risky approval, Browser, every sidebar place, each Settings tab and first-run setup's screens) it runs axe-core's WCAG 2.0–2.2 A and AA rules and best practices in the dark and the light theme and fails on a serious or critical issue; runs the naming rules again with every `title` removed, so no control is named only by its tooltip; checks the page does not scroll sideways at 200% zoom; and tabs through the screen, failing on a focus stop that is not shown. It also checks that the editors keep unsaved text and keyboard focus (`test/helpers/editor-smoke.js`). `npm run test:a11y -- --editors` runs only those checks. Run `npm run build:site` first. It is not a screen-reader test and not a conformance statement. |
 | `npm run budget:update` | Record the request budget snapshot again (`test/fixtures/request-budget.json`) after a change that makes requests larger or smaller on purpose. |
 | `npm run build` | Regenerate the desktop bridge (`build:ipc`: `src/desktop/preload.cjs` and the method tables in `src/desktop/PROTOCOL.md`, from `src/desktop/ipc/`), then rebuild the renderer (`build:desktop`) and the website's demo (`build:site`). |
 | `npm run docs:build` | Rebuild the generated parts of `docs/`. |
@@ -85,6 +85,16 @@ If both the launcher and the copy it starts predate the fix, the broken entry ca
 Pages keeps its deployment artifact for two days. The sealed Windows build stays available for three days. Signed builds, dry-run release state, desktop screenshots and vendored bundles last seven days. Nightly and upgrade reports last fourteen days. Rebuild an expired intermediate artifact before retrying a job that needs it. These limits have no effect on published GitHub Releases.
 
 The Pages cache tracks the format-2 bridge targets and the desktop runtime. Changes to current release envelopes reuse those downloads. The Windows release build and upgrade checks use Node built-ins. Staging reads a signed manifest to reuse published dependencies or runs a production install in a temporary folder, without restoring an archived dependency tree from Actions.
+
+## Labs
+
+An unfinished feature ships switched off as a Lab. To add one:
+
+1. Add an entry to `src/labs/list.js`: id, name, a one-sentence description, tracking issue, the release line it arrived in and a review date. `test/labs.test.js` fails when one is missing or the review date has passed.
+2. Put `lab: "<id>"` on its feature module in `src/features/`. While the Lab is off, the feature hooks leave out its tools, tool group, guidance, context, notes, actions, request hooks and background work, and refuse a call already on its way. A bundled skill names the id in `src/built-in-skills.js`.
+3. Anything outside a feature module (an IPC handler, a page, a scheduler step) asks `isLabOn("<id>")` from `src/labs/store.js` each time. Do not keep the answer.
+
+With the Lab off, `test/request-budget.test.js` must pass unchanged. To graduate a Lab, add `graduated: { since, tab }` to its entry. It is then on unless someone turned it off, its switch moves to that Settings tab and old links follow. Never move a shipped feature into Labs, which would turn it off for the people who use it.
 
 ## Evals
 

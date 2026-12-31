@@ -422,13 +422,12 @@ test("dictated words go where the cursor is, spaced from the words around them",
   assert.deepEqual(insertDictation("Hi", undefined, undefined, "there"), { text: "Hi there", caret: 8 });
 });
 
-test("live dictation survives a returned draft and cancellation keeps the returned text", () => {
-  const empty = { text: "", start: 0, end: 0, fallback: "queued" };
-  assert.deepEqual(finishDictation(empty, "queued", "Spoken words"), { text: "Spoken words", start: 12, end: 12 });
-  assert.deepEqual(finishDictation(empty, "queued", null), { text: "queued", start: 6, end: 6 });
-  assert.deepEqual(finishDictation(empty, "queued", "   "), { text: "queued", start: 6, end: 6 });
+test("finished dictation keeps its own draft and never writes over a replacement", () => {
+  const empty = { text: "", start: 0, end: 0 };
+  assert.deepEqual(finishDictation(empty, "", "Spoken words"), { text: "Spoken words", start: 12, end: 12 });
+  assert.deepEqual(finishDictation(empty, "", "   "), empty);
   assert.equal(finishDictation(empty, "an explicit replacement", "ignore this"), null);
-  assert.equal(finishDictation(null, "queued", "ignore this"), null);
+  assert.equal(finishDictation(null, "", "ignore this"), null);
   const selection = { text: "Hello Sam", start: 6, end: 9 };
   assert.deepEqual(finishDictation(selection, selection.text, null), selection);
   assert.deepEqual(finishDictation(selection, selection.text, "Lee"), { text: "Hello Lee", start: 9, end: 9 });

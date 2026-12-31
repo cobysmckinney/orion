@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLoader, useStableCallback } from './ui.jsx';
 import { orion } from './bots-view.js';
-import { settingsTab } from './settings-tabs.js';
+import { linkedTab, settingsTab } from './settings-tabs.js';
 
 const api = window.orion;
 const DEFAULT_PREFERENCES = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: 'system', botGroups: [], pinnedBots: [],
@@ -30,7 +30,7 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
     return () => clearTimeout(timer);
   }, [settingsSaved, pendingSettings]);
   const [settingsTarget, setSettingsTarget] = useState({ tab: 'general' });
-  const setSettingsTab = useCallback((tab, anchor) => setSettingsTarget(previous => ({ tab: tab ?? previous.tab, anchor })), []);
+  const setSettingsTab = useCallback((tab, anchor) => setSettingsTarget(previous => ({ tab: linkedTab(tab ?? previous.tab, anchor), anchor })), []);
   // Problems in the settings file (#756): from the settings Gizmo read
   // last, or from a chat's request that found them. The sidebar marks Settings.
   const [configWarnings, setConfigWarnings] = useState([]);

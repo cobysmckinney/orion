@@ -303,6 +303,11 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   the applicable approval rules. Outside `/learn`, `save_skill` always asks. The learning
   loop and the curator never rewrite, merge or archive a skill that has a
   `source`.
+- Experimental features ship switched off as Labs (src/labs/list.js, #1537): a
+  feature module names its Lab with `lab`, and anything else asks isLabOn
+  (src/labs/store.js) each time. Off means no tools, prompt text, background
+  work or model requests; saved data stays. Never move a shipped feature into
+  Labs. See docs/maintaining.md, Labs.
 - Self-contained capabilities (shell session, health, remote hosts, the CSV
   batch ledger, ...) are feature modules in src/features/; the contract is in
   src/features/index.js. A feature reaches dispatch, sessions and recovery only

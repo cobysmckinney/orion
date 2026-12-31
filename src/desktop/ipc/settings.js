@@ -64,4 +64,7 @@ export default [
     notes: 'Personal subagents only; built-in ones can only be switched off.',
   }),
   method('customTools', 'custom-tools'),
+  // Experimental features (src/labs/list.js) and whether each is on.
+  method('labs', 'labs:get'),
+  method('setLab', 'labs:set', { params: [arg('id', v.string({ max: 80 })), arg('on', v.boolean())], invalid: 'Invalid Lab.' }),
 ];

@@ -16,7 +16,7 @@ import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
 import { templateSpecialty, MAX_SPECIALTY_CHARS, CONTRIBUTION_FIELDS } from '../../bot-profile.js';
 import { DEFAULT_WHEN, describeSchedule, isHealthJob, scheduleFrom, taskSpecialistDraft } from './schedule-view.js';
-import { BOT_STARTERS, chooseTemplate, DEFAULT_MISSION, editorForm, includeCalendar, specialtyPreview, suggestedBriefAccount } from './bot-editor.js';
+import { BOT_STARTERS, chooseTemplate, DEFAULT_MISSION, editorForm, includeCalendar, onceTime, specialtyPreview, suggestedBriefAccount } from './bot-editor.js';
 
 const api = window.orion;
 
@@ -268,12 +268,21 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
   const mailOnly = requiredSources === MAIL_ONLY;
   const [saved] = useState(form);
   const changed = Object.keys(form).some(key => form[key] !== saved[key]);
-  const schedule = scheduleFrom(form);
+  // Setting up an inbox check can outlast the time suggested for it.
+  const [suggestedAt, setSuggestedAt] = useState(brief && !entry ? initial.at : null);
+  const minute = useMinute();
+  const suggested = form.kind === 'once' && Boolean(form.at) && form.at === suggestedAt;
+  const moveSuggestion = at => { change('at', at); setSuggestedAt(at); };
+  // Move it once when it runs out, so the preview announces one new time.
+  // Stored during the render: the preview never sees the expired time, which
+  // would replace it with an error and close what the user has open there.
+  const nextAt = suggested ? onceTime(form.at, suggestedAt) : form.at;
+  if (nextAt !== form.at) moveSuggestion(nextAt);
+  const schedule = scheduleFrom({ ...form, at: nextAt });
   const specialist = !mission && !brief && !followUp && taskSpecialistDraft(item, form);
   const recurring = !mission && !health && form.kind !== 'once';
   const allowLastDay = recurring && !followUp;
   const lastDay = allowLastDay && form.lastDay || null;
-  const minute = useMinute();
   const [refresh, setRefresh] = useState(0);
   const times = useMemo(() => previewTimes(schedule, item, Date.now(), lastDay), [schedule, item, lastDay, minute, refresh]);
   const needsReview = Boolean(lastDay || item?.lastDay);
@@ -281,7 +290,10 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
     if (form.instructions.length > MAX_PROMPT_CHARS) throw new Error(`Shorten the instructions to ${MAX_PROMPT_CHARS} characters.`);
     if (needsReview && !times.review) throw new Error(times.error || 'Check the schedule and Last day.');
     if (needsReview) setRefresh(count => count + 1);
-    return onSave({ name: form.name.trim(), prompt: form.instructions.trim(), schedule,
+    // An existing task keeps a time that has passed until someone changes it.
+    const at = form.kind === 'once' && (!entry || form.at !== saved.at || saved.kind !== 'once') ? onceTime(form.at, suggestedAt) : form.at;
+    if (at !== form.at) moveSuggestion(at);
+    return onSave({ name: form.name.trim(), prompt: form.instructions.trim(), schedule: scheduleFrom({ ...form, at }),
       approvalMode: health ? undefined : form.approvalMode,
       ...(needsReview && { lastDay, timingReview: times.review }),
       ...(recurring && { notificationMode: form.notificationMode }),
@@ -308,6 +320,7 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
         {item?.starter && item.enabled && briefSource !== item.briefSource &&
           <p className="page-note">Changing accounts pauses this brief. Check saved access in Tasks to turn it on again.</p>}
         {timing}
+        {suggested && suggestedAt !== initial.at && <p className="page-note">The suggested time passed, so it moved to the time above.</p>}
       </>}
       {mission ? <p className="row-text">{item.mission}</p> : <>
         {initial?.workflow && <p className="page-note">Check the instructions, then choose when to run. No files or permissions carry over.</p>}

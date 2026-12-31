@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { TOOL_NAME_PATTERN } from "./constants.js";
 import { knownMachineFolders } from "./windows-system.js";
 
-// disableLabs is accepted ahead of Labs (#1537) and has no effect yet (#1536).
+// disableLabs keeps every Lab off (src/labs/store.js). Builds before #1536 reject it.
 const FLAGS = ["disableCustomTools", "disableScheduledRuns", "disableLabs"];
 const LISTS = ["disabledTools", "requireApproval"];
 // Any other key makes the whole policy invalid, on purpose (#1536). It may be

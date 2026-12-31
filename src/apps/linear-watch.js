@@ -6,8 +6,12 @@ import { checkEventOptions, linearId, linearIssueKey } from "../event-task.js";
 import { messageStamp } from "../reply-watch.js";
 
 export class LinearWatchProblem extends Error {}
+// Linear gave no answer, so nothing is known about the issue. The next
+// check can compare it with the same saved status.
+export class LinearUnavailable extends LinearWatchProblem {}
 const access = "Check this bot’s saved Linear account, scheduled reads and app permissions in Settings. If you reconnected, create a new trigger.";
 const incomplete = "Linear check incomplete. Check the issue and its status in Linear before resuming.";
+const unavailable = "Linear could not be reached. Check your connection and try again.";
 const changed = "The Linear issue or target status changed. Choose the issue and status again.";
 
 function checkRead(id, policy) {
@@ -34,8 +38,9 @@ export async function readLinearIssue(event, botId, choices, { service = appServ
   let result;
   try {
     result = await service.linearIssue(botId, event.binding.ref, id, { choices, signal, check });
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
+    if (error?.temporary) throw new LinearUnavailable(unavailable);
     throw new LinearWatchProblem(incomplete);
   }
   if (result.identifier !== issue || (event.binding.id !== undefined && result.id !== id)) throw new LinearWatchProblem(changed);

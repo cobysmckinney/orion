@@ -8,7 +8,7 @@ import { localWatchTime, watchDeadline } from '../src/outlook-watch.js';
 
 const { Briefing } = await import('../src/desktop/renderer/Briefing.jsx');
 const { ReplyWatch, WatchDetails } = await import('../src/desktop/renderer/OutlookWatch.jsx');
-const { MailWatchChooser, MailWatchPreview } = await import('../src/desktop/renderer/MailWatch.jsx');
+const { mailWatchChange, MailWatchChooser, MailWatchPreview } = await import('../src/desktop/renderer/MailWatch.jsx');
 const { EventTrigger } = await import('../src/desktop/renderer/EventTrigger.jsx');
 const { TaskEditor } = await import('../src/desktop/renderer/BotEditor.jsx');
 const { EventDetails } = await import('../src/desktop/renderer/EventTrigger.jsx');
@@ -35,6 +35,9 @@ test('the scheduler and trigger explain waiting files before and after pausing',
     const waiting = markup(EventDetails, { job: { event: { source: 'file', action: 'run', retrying: true } } });
     assert.match(waiting, /working folder is unavailable.*waiting files/);
     assert.doesNotMatch(waiting, /inbox was unavailable/i);
+    const linear = event => markup(EventDetails, { job: { event: { source: 'linear', action: 'notify', ...event } } });
+    assert.match(linear({ retrying: true }), /Linear could not be reached\. Gizmo will try again at the next check/);
+    assert.match(linear({ gap: 'Three checks failed.', outage: true }), /Three checks failed.*Review missed items/);
     assert.match(details('run'), /skips waiting files.*Review missed items to include up to 20 files/);
     assert.match(details('notify'), /skips waiting files.*Review missed items/);
     for (const source of ['gmail', 'outlook', 'task', 'linear']) {
@@ -176,6 +179,21 @@ test('previews distinguish a bounded conversation from repeated alerts or tasks 
   const task = preview({ run: true });
   assert.match(task, /Only new matches start a model task.*matching headers and message IDs/s);
   assert.doesNotMatch(task, /No model runs|deadline stays fixed/);
+});
+
+test('a changed mail watch announces one short line, never the whole preview (#1573)', () => {
+  const watch = { account: 'team@example.org', minutes: 5, mode: 'reply', deadline: 'Friday', run: undefined };
+  const change = fields => mailWatchChange(watch, { ...watch, ...fields });
+  assert.equal(change({}), '');
+  assert.equal(change({ minutes: 15 }), 'Checks every 15 minutes.');
+  assert.equal(change({ minutes: 60 }), 'Checks every hour.');
+  assert.equal(change({ mode: 'both' }), 'Alert once, whichever happens first.');
+  assert.equal(change({ deadline: 'Monday' }), 'Ends by Monday.');
+  assert.equal(change({ account: 'other@example.org' }), 'Watches other@example.org.');
+  assert.equal(change({ run: true }), 'Starts a task on new matches.');
+  const preview = markup(MailWatchPreview, { ...watch });
+  assert.doesNotMatch(preview, /aria-live/);
+  assert.match(preview, /<p class="sr-only" role="status"><\/p>/, 'nothing is announced when it opens');
 });
 
 test('the brief chooses the Gmail tab but cannot start a watch before a validated choice arrives', () => {
