@@ -162,7 +162,8 @@ export function buildRuntimeContext(
         "related steps in one command or re-state the location. ") +
     "Commands Gizmo flags as risky (recursive or out-of-workspace deletes, system settings, " +
     "killing processes, elevation, download-and-run or encoded code, credential access, git " +
-    "history loss, network exposure, or taking over the desktop) always wait for the user's " +
+    "history loss, network exposure, taking over the desktop, deleting live cloud or database " +
+    "resources, publishing, or sending messages) always wait for the user's " +
     "approval; if one is denied, do not retry it or a variant. " +
     "Never invent command output: check " +
     "the returned exit_code and stderr, and report failure honestly.\n" +

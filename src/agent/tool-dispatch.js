@@ -19,7 +19,7 @@ import { recordDiagnostic } from "../diagnostics.js";
 import { WAITING_FOR_ANSWER, MAX_APPROVAL_LABEL } from "../approval-wording.js";
 import { formatToolApproval } from "../ui-helpers.js";
 import { loadApprovalRules, decideApproval, addApprovalRuleAsync, alwaysAllowOffer, offerStillMatches, describeRule,
-  waitForApprovalRules, approvalRulesUnchanged, preflightShell, deniedEverywhere, approvalEffect, modelReason, promptRuleId, addsRestriction } from "../approvals.js";
+  shellCommandRisk, waitForApprovalRules, approvalRulesUnchanged, preflightShell, deniedEverywhere, approvalEffect, modelReason, promptRuleId, addsRestriction } from "../approvals.js";
 import { reportIncident } from "../incidents.js";
 import { toolStarted } from "../watchdog-state.js";
 import { captureUndo, observeCall } from "./reply-record.js";
@@ -433,6 +433,10 @@ export function installToolDispatch(ctx) {
       return subagentElevationDenial(tool, turn.agent);
     }
     const approval = approvalOf(definition, tool);
+    // Only a flagged command needs the closer look.
+    const flagged = !denied && shellCommandRisk(tool, { location, parsedFindings: preflight?.findings }) !== null;
+    const looked = flagged && await commandLooked(tool, context.signal);
+    checkTurn(turn);
     const approvalOptions = {
       readOnly: readOnly(turn, tool), confirmTools: ctx.confirmTools(),
       approval, rules: approvalRules.rules,
@@ -440,6 +444,7 @@ export function installToolDispatch(ctx) {
       alwaysConfirm: Boolean(current.review || retry) || definition?.alwaysConfirm === true || managed.requireApproval.includes(tool.name) ||
         Boolean(current.turn?.policy?.confirmProposal?.(current.turn, tool)),
       location, learning: Boolean(context.learningSource),
+      attended: !isHeadless(), looked,
     };
     const { decision, source, risk, policy, folder, overrides } = decideApproval(tool, approvalOptions);
     // What the rules say when the call runs (rulesStillApply).
@@ -933,6 +938,12 @@ export function installToolDispatch(ctx) {
   async function failedWhileLooking(tool, result, signal) {
     if (tool.name !== "run_shell" || result?.error || typeof result?.exit_code !== "number" || toolResultState(result, tool) !== "failed") return false;
     if (isHeadless() && (result.exit_code !== 1 || result.stderr?.trim() || !saysWhatWentWrong(tool.args?.command))) return false;
+    return commandLooked(tool, signal);
+  }
+
+  // Whether a shell command can only search or read on this computer.
+  async function commandLooked(tool, signal) {
+    if (tool.name !== "run_shell") return false;
     try { return await onlyLooked(tool.args?.command, { signal }); } catch { return false; }
   }
   const onlyRead = (turn, tool) => isFailedLook(tool) || readOnly(turn, tool);

@@ -642,6 +642,27 @@ async function runShell(args, answer = false) {
   return { ui, result: results[0] };
 }
 
+test("a search for a risky name runs without a prompt, and deleting a live resource asks", async () => {
+  // The word is only looked for; neither program changes anything.
+  const search = windows ? "Select-String -Path ./no-such-file.txt -Pattern SendKeys" : "grep SendKeys ./no-such-file.txt";
+  assert.equal((await runShell({ command: search })).ui.approvals.length, 0);
+  const asked = await runShell({ command: "gh repo delete example/no-such-repo --yes" });
+  assert.equal(asked.ui.approvals.length, 1);
+  assert.equal(asked.result.approval_status, "denied");
+  assert.deepEqual(asked.ui.approvals[0].options.risk.findings.map((finding) => finding.category), ["remote_loss"]);
+});
+
+test("an unattended run opens no document", async () => {
+  const agent = createAgent(mockUi(true), { headless: true,
+    executeLlmCall: scripted(callsWith("run_shell", { command: windows ? "Invoke-Item ./no-such.pdf" : "open ./no-such.pdf" }), final()), loadCustomTools: async () => [] });
+  await agent.start();
+  await agent.submit("do it");
+  const result = agent.conversation.filter((message) => message.role === "tool").map((message) => JSON.parse(message.content))[0];
+  agent.quit();
+  assert.equal(result.approval_status, "skipped");
+  assert.equal(result.not_executed, true);
+});
+
 // Risky, and harmless when it runs: a recursive delete of a folder that does not exist.
 const RISKY = windows
   ? "if (Test-Path ./edith-no-such-folder) { Remove-Item -Recurse -Force ./edith-no-such-folder }"
