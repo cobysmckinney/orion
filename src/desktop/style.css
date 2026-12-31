@@ -2071,6 +2071,8 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 .browser-row { gap: 6px; min-height: 36px; border-radius: 6px; color: var(--ink); font-size: var(--t-ui); }
 .browser-row:hover, .browser-row.selected { background: var(--hover); }
 .browser-suggestions .browser-row { gap: 10px; padding: 4px 8px; cursor: default; }
+/* The pointer can highlight another row. This is the one Enter opens. */
+.browser-suggestions .browser-row.selected { box-shadow: inset 2px 0 var(--ink); }
 .browser-row-open { flex: 1; min-width: 0; gap: 10px; padding: 4px 8px; text-align: left; }
 .browser-row > svg, .browser-row-open > svg { flex: none; color: var(--muted); }
 .browser-row:hover .browser-site-letter, .browser-row.selected .browser-site-letter { background: var(--line); color: var(--ink); }

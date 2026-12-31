@@ -8,7 +8,7 @@ import { appRequest } from "../src/apps/request.js";
 import { createAppService } from "../src/apps/service.js";
 import { APP_INFO, directoryEntry } from "../src/apps/directory.js";
 import { createAppConnections } from "../src/desktop/app-connections.js";
-import { matchingApps, readMailAccess, relatedApps, sortedApps } from "../src/desktop/renderer/app-directory.js";
+import { matchingApps, readMailAccess, relatedApps, setupChoices, sortedApps } from "../src/desktop/renderer/app-directory.js";
 import { OPTIONAL_SKILLS } from "../src/optional-skills/catalog.js";
 
 const { root } = fixtureHome("connected-apps");
@@ -584,4 +584,20 @@ test("app IPC rejects unknown input shapes before use and app search stays local
   assert.deepEqual(matchingApps(apps, "", "GOOGLE gmail"), [apps[0]]);
   assert.deepEqual(matchingApps(apps, "connected"), [apps[1]]);
   assert.deepEqual(matchingApps(apps, "Files", "example"), [apps[1]]);
+});
+
+test("a setup form keeps the last try's choices only as far as they still apply (#1547)", () => {
+  const slack = { id: "slack" };
+  const directory = { storage: "in the test vault", bots: [{ id: "main" }, { id: "aaaaaaaa" }] };
+  const defaults = { api: "gateway", c2c: false, selected: [], remember: true, scheduled: false, botIds: null };
+  assert.deepEqual(setupChoices(slack, directory), defaults);
+  assert.equal(setupChoices({ id: "tanium" }, directory).remember, false);
+  assert.deepEqual(setupChoices({ ...slack, botIds: ["main"] }, directory).botIds, ["main"], "a reconnected app starts with its previous bots");
+  assert.equal(setupChoices({ ...slack, botIds: ["main"] }, directory, { botIds: null }).botIds, null, "unless the user chose all of them");
+  const tried = { remember: false, botIds: ["aaaaaaaa"] };
+  assert.deepEqual(setupChoices(slack, directory, tried), { ...defaults, remember: false, botIds: ["aaaaaaaa"] });
+  // A removed bot leaves no bot chosen. It never widens to all bots.
+  assert.deepEqual(setupChoices(slack, { ...directory, bots: [{ id: "main" }] }, tried).botIds, []);
+  assert.deepEqual(setupChoices(slack, { ...directory, storage: null }, { remember: true, scheduled: true }),
+    { ...defaults, remember: false }, "nothing can be remembered while secure storage is unavailable");
 });
