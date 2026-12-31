@@ -13,6 +13,7 @@ const { saveSession } = await import("../src/sessions.js");
 const { searchSessions, refreshSessionIndex } = await import("../src/learning/session-index.js");
 const { INDEX_PATH, INDEX_VERSION, readIndex, forgetIndexedSessions } = await import("../src/learning/session-index-store.js");
 const { default: learning } = await import("../src/features/learning.js");
+const { removeTreeSync } = await import("../src/core/remove-tree.js");
 const { diagnosticEvents } = await import("../src/diagnostics.js");
 fs.mkdirSync(CONFIG_DIR, { recursive: true });
 
@@ -153,5 +154,5 @@ test("a search records that the index could not be saved, without its path", asy
     const event = diagnosticEvents().findLast(({ event }) => event === "session_index_unsaved");
     assert.ok(event?.error_fingerprint);
     assert.doesNotMatch(JSON.stringify(event), /sessions|snowdrops/);
-  } finally { fs.rmSync(INDEX_PATH, { recursive: true, force: true }); }
+  } finally { removeTreeSync(INDEX_PATH); }
 });
