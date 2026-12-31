@@ -401,6 +401,6 @@ test("the setting says whom it affects, what stays and what it does not protect 
   assert.doesNotMatch(off, /After a crash|still on this computer/);
   assert.match(page({ ownBrowser: false }), /Signs Gizmo and every bot that shares this profile out/);
   assert.doesNotMatch(off, /could not read this setting/);
-  assert.match(page({ view: { on: true, pending: false, lost: true } }), /could not read this setting, so it is on for every profile until you turn it off there/);
+  assert.match(page({ view: { on: true, pending: false, lost: true } }), /could not read this setting, so it is now on for every browser that had been used/);
   assert.match(page({ view: { on: true, pending: true } }), /Tasks that need a sign-in stop until you sign in.*Some earlier sign-in data is still on this computer/s);
 });

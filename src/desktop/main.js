@@ -1014,7 +1014,7 @@ function installBrowserHandlers() {
     // A tab handed back with a note nothing waited for (#848): the note is
     // the user's message in the tab's own chat. Never logged.
     onHandBackNote: ({ chat, note }) => chats.handBackNote(chat, note),
-    onClearChoicesLost: () => globalActivity('Gizmo could not read which browsers clear their website sign-ins when it quits, so that is now on for all of them. '
+    onClearChoicesLost: () => globalActivity('Gizmo could not read which browsers clear their website sign-ins when it quits, so that is now on for every browser that had been used. '
       + 'Choose the bot’s name at the top of Browser to turn it off.', 'warning') });
   browser.attachWindow(window);
   browser.showChat(chats.list().activeChatId);
