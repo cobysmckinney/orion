@@ -114,8 +114,8 @@ export async function checkPromptKeyboard({ app, window, webContents, osFocus, s
       await ask(page, url, frame);
       await fill(NAME, 'wrong');
       await press('Enter');
-      // Also before the site replies.
-      await write('ab');
+      // Once also before the site replies.
+      if (frame && !proxy) await write('ab');
       await until(`!!${prompt}?.querySelector('.browser-sign-in-refused')`);
       await until(`${prompt}.contains(document.activeElement)`);
       await write(NAME);
