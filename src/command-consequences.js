@@ -192,15 +192,15 @@ const inside = (folder, root) => {
 };
 
 // Whether a .gitignore from the folder's own up to the workspace names it.
-// Any exception that mentions the name (!build/icon.icns) means part of it
-// is kept.
+// An exception that mentions the name (!build/icon.icns), or could with its
+// wildcard (!*/), means part of it may be kept.
 function isIgnored(folder, workspace) {
   const name = basename(folder);
   let ignored = false;
   for (let at = dirname(folder); inside(at, workspace); at = dirname(at)) {
     let lines = [];
     try { lines = readFileSync(join(at, ".gitignore"), "utf8").split(/\r?\n/).map((line) => line.trim()); } catch { /* none here */ }
-    if (lines.some((line) => line.startsWith("!") && line.includes(name))) return false;
+    if (lines.some((line) => line.startsWith("!") && (line.includes(name) || /[*?[]/.test(line)))) return false;
     const path = relative(at, folder).replace(/\\/g, "/");
     ignored ||= lines.some((line) => {
       const pattern = line.replace(/\/$/, "").replace(/^\*\*\//, "");
@@ -248,8 +248,14 @@ const LEAVES_FOLDERS_WITH = {
 };
 const RUN_SCRIPT = ["npm", "pnpm", "yarn"];
 export const CHANGES_FOLDER = ["cd", "chdir", "set-location", "sl"];
+// A cd is followed only to one folder. After a link, ".." is another folder
+// than the text says (link/..).
+const goesWhereWritten = (args) => {
+  const words = args.filter((arg) => !/^(?:-path|-literalpath|\/d)$/.test(arg));
+  return words.length === 1 && !isOption(words[0]) && !/[^\\/.][\\/]+\.\.(?=[\\/]|$)/.test(words[0]);
+};
 export function leavesFolders({ name, args }, { first, started }) {
-  if (CHANGES_FOLDER.includes(name)) return !started && first.toLowerCase() === name;
+  if (CHANGES_FOLDER.includes(name)) return !started && first.toLowerCase() === name && goesWhereWritten(args);
   return LEAVES_FOLDERS.has(name) || Boolean(LEAVES_FOLDERS_WITH[name]?.includes(args[0])) || (RUN_SCRIPT.includes(name) && args[0] === "run");
 }
 
@@ -281,8 +287,8 @@ const DOCUMENT = /\.(?:pdf|docx|xlsx|pptx|txt|md|csv|png|jpe?g|gif|webp)$/i;
 
 // One document on this computer, named as it is, with nothing else on the
 // command: no program to open it with, no address, no other computer.
-export function opensDocument(args, { raw, shell, direct }) {
-  if (!direct) return false;
+export function opensDocument(args, { raw, shell, direct, cwd }) {
+  if (!direct || /^[\\/]{2}/.test(cwd)) return false;
   const words = raw.filter((word) => !/^-(?:filepath|path|literalpath|wait|nonewwindow)$/i.test(word));
   const [word] = words;
   return words.length === 1 && !isOption(word) && DOCUMENT.test(word) && !/[$%*?`(),;|<>"]/.test(word)

@@ -885,7 +885,7 @@ const BASH_ARGUMENT_CHECKS = {
   awk: awkProblem,
   // "hostname NAME" renames the computer; "uniq IN OUT" writes OUT.
   hostname: (args) => (args.some((word) => !HOSTNAME_READ_FLAG.test(word)) ? "hostname changes" : null),
-  uniq: (args) => (args.filter((word) => !word.startsWith("-")).length > 1 ? "uniq writing a file" : null),
+  uniq: (args) => (args.includes("--") || args.filter((word) => word === "-" || !word.startsWith("-")).length > 1 ? "uniq writing a file" : null),
   ss: (args) => (args.some((word) => /^-[a-zA-Z]*[KD]/.test(word) || longOption(word, ["kill", "diag"])) ? "ss --kill" : null),
   dmesg: (args) => (args.some((word) => /^-[a-zA-Z]*[cCnDE]/.test(word) || longOption(word, ["clear", "read-clear", "console-level", "console-off", "console-on"]))
     ? "dmesg changes" : null),

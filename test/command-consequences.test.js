@@ -85,7 +85,8 @@ test("a document opens without asking only while the user is there", () => {
   for (const command of ["Start-Process report.pdf", "Invoke-Item .\\report.xlsx", "start C:\\Users\\me\\a.pdf"]) {
     assert.equal(decide(command, { attended: true, shell: "powershell" }), "allow", command);
   }
-  for (const command of ["Start-Process \\\\server\\share\\a.pdf", "Start-Process setup.exe", "Start-Process a.pdf -Verb RunAs", "ii (Get-Item *.pdf)", "Invoke-Command -ComputerName srv { ii a.pdf }"]) {
+  for (const command of ["Start-Process \\\\server\\share\\a.pdf", "Start-Process setup.exe", "Start-Process a.pdf -Verb RunAs", "ii (Get-Item *.pdf)", "Invoke-Command -ComputerName srv { ii a.pdf }",
+    "cd \\\\srv\\share; ii a.pdf"]) {
     assert.equal(decide(command, { attended: true, shell: "powershell" }), "ask", command);
   }
 });
@@ -97,7 +98,7 @@ test("a search for a risky name is not that action, but reading a key still asks
     assert.equal(await look(command), "allow", command);
   }
   for (const command of ["cat ~/.ssh/id_rsa", "grep key ~/.aws/credentials", "grep SendKeys src; rm -rf src", "grep -r SendKeys src > /etc/hosts",
-    "find . -name '*.js' -delete", "git grep -O SendKeys"]) {
+    "find . -name '*.js' -delete", "git grep -O SendKeys", "grep SendKeys a | uniq - keep.txt"]) {
     if (command.startsWith("git")) assert.equal(await onlyLooked(command), false);
     else assert.equal(await look(command), "ask", command);
   }
@@ -137,6 +138,7 @@ test("clearing what a build made does not ask", () => withProject((project) => {
 
 test("a build folder deleted by another command, elsewhere or after a move still asks", () => withProject((project) => {
   check(["find .. -name package.json -execdir rm -rf dist \\;", "find .. -execdir rm -rf node_modules +", "env -C /srv/app rm -rf dist", "command cd /srv/app && rm -rf dist",
+    "cd -P linked/..; rm -rf dist", "cd linked/..; rm -rf dist", "cd app nope; rm -rf dist",
     "builtin cd /srv/app; rm -rf dist", "false && cd app; rm -rf dist", "cd app & rm -rf dist", "CDPATH=/srv cd app && rm -rf dist", "if false; then cd app; fi; rm -rf dist",
     "ls | xargs rm -rf dist", "ssh host rm -rf dist", "sudo rm -rf dist", "(cd /srv; rm -rf dist)", "bash -c 'cd /srv/app; rm -rf dist'",
     "mv src/* dist; rm -rf dist", "find notes -name '*.md' -exec mv {} dist \\; ; rm -rf dist", "ls notes | xargs -I{} mv notes/{} dist; rm -rf dist",
@@ -146,6 +148,17 @@ test("a build folder deleted by another command, elsewhere or after a move still
     "cmd /c move notes dist; Remove-Item -Recurse -Force dist", "[IO.Directory]::Move('notes', 'dist'); Remove-Item -Recurse -Force dist"], { ...project, shell: "powershell" }, "destructive");
   // Not known to run here: a script's text, a command for another computer.
   check(["rm -rf dist"], { ...project, shell: "bash", local: false }, "destructive");
+}));
+
+test("a build folder is not cleared where .gitignore has an exception that may keep part of it", () => withProject((project) => {
+  const file = join(project.workspace, ".gitignore"), where = { ...project, shell: process.platform === "win32" ? "powershell" : "bash" };
+  const command = process.platform === "win32" ? "Remove-Item -Recurse -Force dist" : "rm -rf dist";
+  writeFileSync(file, "dist\n!notes.txt\n");
+  quiet([command], where);
+  for (const exception of ["!*/", "!d*", "!di?t/", "!dist/keep", "!/**"]) {
+    writeFileSync(file, `dist\n${exception}\n`);
+    check([command], where, "destructive");
+  }
 }));
 
 test("PowerShell's own reading of a delete follows the same rules", () => withProject((project) => {
