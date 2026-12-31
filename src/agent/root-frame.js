@@ -310,7 +310,9 @@ export function installRootFrame(ctx) {
     // Host-only permission for a model-initiated change. A deliberate save
     // and an approval of this exact draft retain the usual tool checks.
     toolContext(turn, tool) {
-      if (knowledgeChange(turn, tool)) return { inference: proposalInference(turn, tool), headless: () => ctx.isHeadless() };
+      if (knowledgeChange(turn, tool)) return { inference: proposalInference(turn, tool), headless: () => ctx.isHeadless(),
+        // What a memory can name as its source: tools this request ran.
+        toolCalls: () => turn.toolLog.map(({ name, at, failed }) => ({ name, at, failed })) };
     },
     // Resolve host-provided input names before preflight, evidence and
     // approval checks, including for a call whose group is still unloaded.

@@ -5,8 +5,9 @@ import { isRecord as record } from '../is-record.js';
 import { readdirSync } from 'node:fs';
 import { writeWholeFile } from '../core/store.js';
 import { createWorkerQueue } from '../worker-queue.js';
-import { listMemories, memoryRevision, setMemoryRecall, saveMemoryAsync, deleteMemoryAsync, MEMORY_TYPES } from '../memory.js';
-import { memoryExpired } from '../memory-validity.js';
+import { listMemories, readMemory, memoryRevision, setMemoryRecall, saveMemoryAsync, deleteMemoryAsync, confirmMemory, memoryConflicts, keepConflictingMemories, MEMORY_TYPES } from '../memory.js';
+import { memoryExpired, needsRecheck } from '../memory-validity.js';
+import { fileSource, sourceStates } from '../memory-source.js';
 import { isBotId } from '../bot-tasks.js';
 import { isEventTask } from '../event-task.js';
 import { eventView, resumeEventTask } from '../event-triggers.js';
@@ -91,6 +92,11 @@ export function memoriesView(sessions) {
   const undos = records.some(memory => memory.replaces || memory.restoreVersion)
     ? availableMemoryUndos(new Map(records.map(memory => [memory.name, memory]))) : null;
   const sources = records.some(memory => memory.learned_from) ? memorySources(sessions ?? listSessions()) : null;
+  const conflicts = new Map();
+  for (const [a, b] of memoryConflicts(records)) {
+    conflicts.set(a.name, [...conflicts.get(a.name) ?? [], b.name]);
+    conflicts.set(b.name, [...conflicts.get(b.name) ?? [], a.name]);
+  }
   return records.map(memory => ({
     name: memory.name, description: memory.description, type: memory.type, updated: memory.updated, content: memory.content,
     provenance: memory.provenance, project: memory.project ?? null, application: memory.application ?? null,
@@ -100,7 +106,41 @@ export function memoriesView(sessions) {
     ...(memory.status === 'active' && (memory.replaces || memory.restoreVersion) && undos?.has(memory.name) &&
       { undoVersion: undos.get(memory.name) }),
     ...(memory.auto_recall === "off" && { excluded: true }),
+    ...(memory.source_file ? { source: { file: memory.source_file, at: memory.source_at ?? null } } :
+      memory.source_tool ? { source: { tool: memory.source_tool, at: memory.source_at } } : {}),
+    ...(memory.confirmed_at && { confirmedAt: memory.confirmed_at }),
+    ...(conflicts.has(memory.name) && { conflictsWith: conflicts.get(memory.name) }),
+    ...(needsRecheck(memory) && { recheck: true }),
   })).sort((a, b) => b.updated.localeCompare(a.updated));
+}
+
+// Whether each source file still holds what the memory was read from. The
+// page asks after it shows its list: a slow disk must not hold that up.
+export async function memorySourceStates() {
+  return Object.fromEntries(await sourceStates(listMemories()));
+}
+
+// The path comes from the memory's own record, never from the renderer, and
+// is only shown in its folder.
+export async function memorySourceFile(name) {
+  const path = shortText(name, 64) && readMemory(name)?.source_file;
+  if (!path || !await fileSource(path)) throw new Error('That file is not on this computer any more.');
+  return path;
+}
+
+const revisionText = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+
+export async function confirmMemoryFromDesktop(name, revision) {
+  if (!shortText(name, 64) || !revisionText(revision)) throw new Error('Invalid memory.');
+  await confirmMemory(name, revision);
+  return memoriesView();
+}
+
+export async function keepMemoriesFromDesktop(name, revision, otherName, otherRevision) {
+  if (![name, otherName].every(value => shortText(value, 64)) || name === otherName ||
+      ![revision, otherRevision].every(revisionText)) throw new Error('Invalid memories.');
+  await keepConflictingMemories({ name, revision }, { name: otherName, revision: otherRevision });
+  return memoriesView();
 }
 
 // Undo on a "Gizmo saved a memory" notice: version is the notice's.

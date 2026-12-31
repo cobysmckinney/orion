@@ -117,13 +117,36 @@ export function countInferredMemories(memories = []) {
   return listOf(memories).filter(memory => memory?.status !== 'replaced' && memory?.provenance === 'inferred').length;
 }
 
+// The pairs main found, each once: the newer memory first.
+export function conflictPairsOf(memories = []) {
+  const byName = new Map(listOf(memories).map(memory => [memory.name, memory]));
+  const pairs = [];
+  for (const memory of sortMemories(memories)) {
+    for (const name of memory.conflictsWith ?? []) {
+      const other = byName.get(name);
+      if (other && !pairs.some(pair => pair.includes(memory) && pair.includes(other))) pairs.push([memory, other]);
+    }
+  }
+  return pairs;
+}
+
+// Facts worth another look: the file they came from changed, or nobody has
+// confirmed them for a long time. Both stay in use until the user decides.
+export const needsCheck = (memory, states = {}) => memory?.status !== 'replaced' &&
+  Boolean(memory?.recheck || (memory?.source?.file && states[memory.name] === 'changed'));
+
+const SOURCE_STATES = {
+  changed: 'Source changed since this was saved.', missing: 'Not on this computer.', unchecked: 'Not checked for changes.',
+};
+export const canShowSource = (memory, state) => Boolean(memory?.source?.file && state && state !== 'missing');
+
 const summaryOf = (memories, name) => {
   const memory = listOf(memories).find(item => item.name === name);
   return memory ? memory.description || memory.name : name;
 };
 
 // The facts under an open memory, as [label, text] pairs.
-export function memoryFacts(memory, memories = [], when = value => value) {
+export function memoryFacts(memory, memories = [], when = value => value, state = '') {
   const list = listOf(memories);
   const facts = [];
   const origin = provenanceTag(memory);
@@ -133,6 +156,9 @@ export function memoryFacts(memory, memories = [], when = value => value) {
   if (memory.learnedFrom) {
     facts.push(['Learned in', memory.learnedFrom.sessionId ? memory.learnedFrom.title || 'A saved conversation' : 'A conversation that is no longer saved']);
   }
+  if (memory.source?.file) facts.push(['Read from', [memory.source.file, SOURCE_STATES[state]].filter(Boolean).join(' · ')]);
+  else if (memory.source?.tool) facts.push(['Read from', `The ${memory.source.tool} tool, ${when(memory.source.at)}`]);
+  if (memory.confirmedAt) facts.push(['Confirmed', when(memory.confirmedAt)]);
   if (memory.observedAt) facts.push(['Observed', when(memory.observedAt)]);
   if (memory.validThrough !== undefined) facts.push(['Valid through', memoryDayLabel(memory.validThrough) +
     (memory.expired ? '. Expired. Edit the last day to renew it.' : ' (local time).')]);

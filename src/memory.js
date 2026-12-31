@@ -15,6 +15,10 @@ import { memoryFeatures, memoryPassage, rankRecall, recallQuery, recallTerms } f
 import { localMemoryDay, memoryExpired, validMemoryDate } from "./memory-validity.js";
 import { prepareEmbeddingModel } from "./memory-embedding.js";
 import { encodeMemory, queryWords, semanticCandidates, semanticMatches } from "./memory-semantic.js";
+import { conflictPairs, memoryFacts, pairKey, similarMemories } from "./memory-conflicts.js";
+import { checkedSource, fileSource, formatSourceFile, parseSource, resolveSource, sourceLine, sourceOf, sourceStates } from "./memory-source.js";
+import { recallFilter } from "./learning/recall.js";
+import { recallCandidates } from "./sessions.js";
 import { oneLine, holdsControlCharacters } from "./plain-text.js";
 import { toolDefinition, param } from "./features/tool-definition.js";
 import { containsSecret, redactText, REDACTED } from "./learning/redact.js";
@@ -76,6 +80,8 @@ export function parseMemory(text, fallbackName = "") {
     replaced_by: NAME_PATTERN.test(fields.replaced_by ?? '') ? fields.replaced_by : undefined,
     ...(["off", "excluded", "dated_off"].includes(fields.auto_recall) && { auto_recall: "off" }),
     learned_from: CONVERSATION_PATTERN.test(fields.learned_from ?? '') ? fields.learned_from : undefined,
+    ...parseSource(fields),
+    ...(DATE_PATTERN.test(fields.confirmed_at ?? '') && { confirmed_at: fields.confirmed_at }),
     content: (match ? text.slice(match[0].length) : text).trim(),
   };
 }
@@ -135,7 +141,10 @@ function formatMemory({ content, ...fields }, original) {
     fields.auto_recall = dated ? (fields.auto_recall === "off" ? "dated_off" : "dated") : "excluded";
     fields.replaced_by = undefined;
   }
-  return `${formatFrontMatter({ ...fields, auto_recall: fields.auto_recall, learning_previous: undefined }, original)}\n${content}\n`;
+  // Name every source field, so a new save also takes away the old lines.
+  return `${formatFrontMatter({ ...fields, auto_recall: fields.auto_recall, source_file: formatSourceFile(fields.source_file),
+    source_hash: fields.source_hash, source_tool: fields.source_tool, source_at: fields.source_at, confirmed_at: fields.confirmed_at,
+    learning_previous: undefined }, original)}\n${content}\n`;
 }
 
 // Parsed records keyed by each file's identity, size and change times,
@@ -272,8 +281,10 @@ function checkSuccessor(memory) {
 }
 
 // origin.learnedFrom: the conversation the learning loop took this memory
-// from. It is the host's record, not something a model can set through
-// memory_save, and later edits keep it.
+// from, or the one it was saved in. It is the host's record, not something a
+// model can set through memory_save, and later edits keep it. origin.source:
+// the file or tool the wording came from (src/memory-source.js). It goes
+// with that wording: new text without a source has none.
 export function saveMemory(fields, options) {
   const { saved, lockName, change } = memoryToSave(fields, options);
   try { memoryStore(lockName).update(change); }
@@ -309,7 +320,7 @@ export function inheritedLastDay(existing, content) {
 
 // The proposed memory and the check to run under the file lock.
 function memoryToSave({ name, description, type = "fact", content, provenance, project, application, observed_at, valid_through, replaces, ...unsupported },
-    { learnedFrom, expectedRevision, reviewedRevision, checkBeforeSave, keepPrevious = false, clearValidThrough = false } = {}) {
+    { learnedFrom, source, expectedRevision, reviewedRevision, checkBeforeSave, keepPrevious = false, clearValidThrough = false } = {}) {
   if (Object.keys(unsupported).length) throw new Error('Unsupported memory fields; contradiction invalidation requires host-verified source and value evidence.');
   if (typeof name !== "string" || !NAME_PATTERN.test(name)) throw new Error("name must be lowercase letters, digits and dashes (1-64), like home-address or prefers-short-replies.");
   if (!MEMORY_TYPES.includes(type)) throw new Error(`type must be one of ${MEMORY_TYPES.join(", ")}.`);
@@ -368,7 +379,8 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
     observed_at: observation, status: existing?.status ?? 'active', replaces: replaces ?? existing?.replaces,
     valid_through: clearValidThrough ? undefined : valid_through ?? inheritedLastDay(existing, content),
     ...(existing?.auto_recall === "off" && { auto_recall: "off" }),
-    replaced_by: existing?.replaced_by, learned_from: learnedFrom ?? existing?.learned_from };
+    replaced_by: existing?.replaced_by, learned_from: learnedFrom ?? existing?.learned_from,
+    ...(source ? checkedSource(source) : existing && oneLine(existing.content) === oneLine(content) ? sourceOf(existing) : {}) };
   if (!existing && memories.some(entry => retires(entry, memory)))
     throw new Error("That name is still linked to a replacement in this scope. Use a different name.");
   // Provenance and date checks apply to the record we just read. Another
@@ -448,6 +460,63 @@ export async function setMemoryRecall(name, revision, enabled) {
       return formatMemory({ ...memory, auto_recall: enabled ? undefined : "off" }, text);
     });
   } finally { invalidateMemoryCache(name); }
+}
+
+// "Still right" on the Memory page: the user vouches for the memory as it
+// stands. Its time of saving stays, and its file is read again, so the next
+// change of that file counts from here.
+export async function confirmMemory(name, revision) {
+  const seen = typeof name === "string" ? readMemory(name) : null;
+  if (!seen || seen.status !== "active" || memoryRevision(seen) !== revision) throw staleMemory();
+  const source = seen.source_file && await fileSource(seen.source_file);
+  try {
+    await updateMemoryAsync(name, text => {
+      checkRevision(text, revision);
+      checkSuccessor(seen);
+      return formatMemory({ ...parseMemory(text, name), provenance: "user-explicit", confirmed_at: new Date().toISOString(), ...source }, text);
+    });
+  } finally { invalidateMemoryCache(name); }
+}
+
+// The parsed facts of a stored memory live as long as its parsed file.
+function storedFacts(memory) {
+  const entry = parsedCache().files.get(memory.name);
+  if (!entry || entry.memory.description !== memory.description || entry.memory.content !== memory.content) return memoryFacts(memory);
+  return entry.facts ??= memoryFacts(memory);
+}
+
+// Pairs the user keeps on purpose, in this bot's own folder. A digest of both
+// texts, so an edit of either brings the pair back. A damaged list only means
+// the pairs are listed again.
+const MAX_KEPT_PAIRS = 500;
+const keptPairs = () => libraryStore({ name: "memory-conflicts", path: join(botKnowledge().learning, "memory-conflicts.json"), kind: "record",
+  parse(text) {
+    const list = JSON.parse(text);
+    if (!Array.isArray(list)) throw new Error("Not a list of memory pairs.");
+    return list;
+  }, format: list => JSON.stringify(list), empty: () => [] });
+
+function readKeptPairs() {
+  try { return new Set(keptPairs().read()); } catch { return new Set(); }
+}
+
+// Active memories of this bot that seem to give different answers.
+export function memoryConflicts(memories = listMemories()) {
+  const pairs = conflictPairs(memories.filter(memory => recallableMemory(memory)), storedFacts);
+  if (!pairs.length) return pairs;
+  const kept = readKeptPairs();
+  return pairs.filter(pair => !kept.has(pairKey(...pair)));
+}
+
+// "Keep both": each memory stays exactly as it is.
+export async function keepConflictingMemories(first, second) {
+  const pair = [first, second].map(({ name, revision }) => {
+    const memory = readMemory(name);
+    if (!memory || memoryRevision(memory) !== revision) throw staleMemory();
+    return memory;
+  });
+  const key = pairKey(...pair);
+  await keptPairs().updateAsync(list => [...list.filter(item => item !== key), key].slice(-MAX_KEPT_PAIRS));
 }
 
 async function updateMemoryAsync(name, change) {
@@ -736,11 +805,15 @@ export function memoryChangesText(snapshot, memories = listMemories(), context =
 // What memory_search shows the model. A memory saved before the credential
 // check may hold a secret: the file keeps it for the user, and the model
 // gets it redacted and marked so.
-function publicMemory({ name, description, type, updated, content, provenance, project, application, observed_at, valid_through, status, replaces, replaced_by }) {
+const storedMemories = new WeakMap();
+function publicMemory(memory) {
+  const { name, description, type, updated, content, provenance, project, application, observed_at, valid_through, status, replaces, replaced_by } = memory;
   const shown = { description: redactText(description), content: redactText(content) };
   const redacted = shown.description !== description || shown.content !== content;
-  return { name, description: shown.description, type, updated, content: shown.content, provenance, project, application, observed_at, status,
+  const view = { name, description: shown.description, type, updated, content: shown.content, provenance, project, application, observed_at, status,
     ...(valid_through && { valid_through }), replaces, replaced_by, ...(project || application ? { scope: scopeLabel({ project, application }) } : {}), ...(redacted ? { redacted: true } : {}) };
+  storedMemories.set(view, memory);
+  return view;
 }
 
 // Bind the committed version to the exact host result, outside the JSON
@@ -755,7 +828,7 @@ const memoryReviews = new WeakMap();
 
 // The tool's word for removing a last day. A stored date is only ever a day.
 const NO_LAST_DAY = "none";
-function lastDayChange({ [SAVE_REQUEST]: _request, ...args }) {
+function lastDayChange({ [SAVE_REQUEST]: _request, source: _source, ...args }) {
   if (args.valid_through !== NO_LAST_DAY) return { memory: args, clearValidThrough: false };
   const { valid_through, ...memory } = args;
   return { memory, clearValidThrough: true };
@@ -782,7 +855,7 @@ function memoryApprovalDetail(args) {
 // Inferences from a normal tool call must not bypass the review list or
 // declare themselves explicit. Validate the exact same fields before a
 // proposal as before a save, including scope, provenance and replacement.
-function inferredMemory(args, mode, sessionId, ask) {
+function inferredMemory(args, mode, sessionId, ask, source) {
   const skipped = () => ({ action: "memory_unchanged", note: `Learning is off. Nothing was saved.${ask}` });
   if (mode() === "off") return skipped();
   const safety = checkMemorySafety(args);
@@ -801,7 +874,7 @@ function inferredMemory(args, mode, sessionId, ask) {
     }
   }
   const reviewedRevision = original ? memoryRevision(original) : null;
-  const options = { reviewedRevision, learnedFrom: sessionId || undefined, keepPrevious: true };
+  const options = { reviewedRevision, learnedFrom: sessionId || undefined, source, keepPrevious: true };
   memoryToSave(memory, options);
   // Do not hand out a deletion receipt for a replacement. Review the
   // complete pair first and let the ordinary approval keep a restore copy.
@@ -817,7 +890,7 @@ function inferredMemory(args, mode, sessionId, ask) {
   const proposed = { ...memory };
   delete proposed.provenance;
   if (original) proposed.replaces = original.name;
-  const { status } = queueSuggestion({ kind: "memory", memory: proposed, sessionId, expectedMemoryRevision: reviewedRevision ?? undefined },
+  const { status } = queueSuggestion({ kind: "memory", memory: proposed, sessionId, ...(source && { source }), expectedMemoryRevision: reviewedRevision ?? undefined },
     { when: () => mode() !== "off" });
   if (status === "outdated") return skipped();
   if (status === "deferred") throw new Error("The learning review list is full. No memory was saved.");
@@ -841,7 +914,45 @@ function memoryResult(saved, args) {
   return result;
 }
 
-export function memorySaveTool(args = {}, { inference, conversationId, scheduled, headless } = {}) {
+const SIMILAR_CHARS = 300;
+const MAY_CONFLICT = "may_conflict marks memories that may disagree with this one. Both stay saved. ";
+const CONFLICT_STEPS = {
+  chat: "If they really disagree, show the user the old and new facts together and ask which is right, then delete the wrong one. If both hold, say nothing.",
+  unattended: "Do not ask or delete. The pair is listed under Possible conflicts on the Memory page for the user to review.",
+};
+
+// The saved memories closest to the one just saved, so the model can replace
+// the old one, keep both or ask. Found from the words, with no model request.
+function withSimilar(result, saved, unattended) {
+  if (!["memory_created", "memory_updated"].includes(result.action)) return result;
+  let similar;
+  // The save is done. A failure here must not report it as failed.
+  try { similar = similarMemories(saved, listMemories().filter(memory => recallableMemory(memory)), storedFacts); } catch { return result; }
+  if (!similar.length) return result;
+  result.similar = similar.map(({ memory, conflict }) => ({ name: memory.name, description: redactText(memory.description),
+    content: oneLine(redactText(memory.content), SIMILAR_CHARS), ...(conflict && { may_conflict: true }) }));
+  if (similar.some(item => item.conflict)) {
+    result.similar_note = MAY_CONFLICT + CONFLICT_STEPS[unattended ? "unattended" : "chat"];
+  }
+  return result;
+}
+
+const NO_SOURCE = "The source was not recorded. Name a file that is on this computer or a tool that ran in this request.";
+
+export function memorySaveTool(args = {}, context = {}) {
+  const { headless, scheduled, toolCalls, signal } = context;
+  const finish = source => {
+    const result = saveFromTool(args, context, source);
+    const saved = !result.error && readMemory(args.name);
+    if (saved) withSimilar(result, saved, scheduled || headless?.());
+    if (args.source && !source && !result.error && result.action !== "memory_unchanged") result.source_note = NO_SOURCE;
+    return result;
+  };
+  if (args.source === undefined || args.source === "") return finish();
+  return resolveSource(args.source, toolCalls?.(), signal).then(finish, error => ({ error: error.message }));
+}
+
+function saveFromTool(args, { inference, conversationId, scheduled, headless }, source) {
   try {
     const reviewed = memoryReviews.get(args);
     memoryReviews.delete(args);
@@ -849,23 +960,57 @@ export function memorySaveTool(args = {}, { inference, conversationId, scheduled
     if (scheduled && addsTaskProgress(args.content)) {
       return { action: "memory_unchanged", note: "Put progress for this job in task_notes. No memory was saved." };
     }
-    if (inference) return inferredMemory(args, inference, conversationId, howToAsk(headless));
+    if (inference) return inferredMemory(args, inference, conversationId, howToAsk(headless), source);
     const { memory, clearValidThrough } = lastDayChange(args);
-    return memoryResult(saveMemory(memory, { ...reviewed?.check, clearValidThrough }), args);
+    return memoryResult(saveMemory(memory, { ...reviewed?.check, clearValidThrough, source,
+      learnedFrom: CONVERSATION_PATTERN.test(conversationId ?? "") ? conversationId : undefined }), args);
   } catch (error) { return { error: error.message }; }
+}
+
+// Where each memory came from, in one short line, now that it is being read.
+// Without a signal (a direct library call) no file or conversation is checked.
+function withSources(result, signal) {
+  const read = result.memories.filter(memory => !memory.content_truncated && storedMemories.has(memory));
+  const show = (states, conversations) => {
+    for (const memory of read) {
+      const stored = storedMemories.get(memory);
+      const line = sourceLine(stored, { state: states?.get(stored.name), conversation: conversations?.get(stored.learned_from) });
+      if (line) memory.source = line;
+    }
+    return result;
+  };
+  const stored = read.map(memory => storedMemories.get(memory));
+  if (!signal || !stored.some(memory => memory.source_file || memory.learned_from)) return show();
+  return sourceStates(stored, signal).then(states => show(states, savedConversations(stored)));
+}
+
+// The session_read id of each conversation that is still saved for this bot.
+const MAX_SESSION_READS = 200;
+function savedConversations(memories) {
+  const wanted = new Set(memories.map(memory => memory.learned_from).filter(Boolean));
+  const found = new Map();
+  if (!wanted.size) return found;
+  try {
+    const allowed = recallFilter();
+    for (const session of recallCandidates(MAX_SESSION_READS).sessions) {
+      const id = session.conversationId || session.id;
+      if (wanted.has(id) && !found.has(id) && allowed(session)) found.set(id, session.id);
+    }
+  } catch { /* The memory itself was read. */ }
+  return found;
 }
 
 export function memorySearchTool(args = {}, { signal } = {}) {
   if (typeof args.name === "string" && args.name) {
     const memory = listMemories({ forSearch: true }).find(entry => entry.name === args.name);
     if (memory && memoryExpired(memory.valid_through)) return { count: 0, memories: [], note: "That memory expired. Ask for current information." };
-    return memory ? { count: 1, memories: [publicMemory(memory)] } : { count: 0, memories: [], note: `No memory named ${args.name}.` };
+    return memory ? withSources({ count: 1, memories: [publicMemory(memory)] }, signal) : { count: 0, memories: [], note: `No memory named ${args.name}.` };
   }
   if (signal && args.query) return prepareMemorySearch(args.query, signal, { context: args }).then(() => {
     signal.throwIfAborted();
-    return memorySearchResults(args);
+    return withSources(memorySearchResults(args), signal);
   });
-  return memorySearchResults(args);
+  return withSources(memorySearchResults(args), signal);
 }
 
 function memorySearchResults(args) {
@@ -918,6 +1063,7 @@ export const MEMORY_TOOL_DEFINITIONS = [
       observed_at: param.string("Optional actual observation date in UTC ISO milliseconds; not a verification claim."),
       valid_through: param.string("Explicit last local day for a temporary fact (YYYY-MM-DD), or none to remove it. Never infer from age. Asks for confirmation."),
       replaces: param.string("Optional existing name to retire while keeping it inspectable/deletable."),
+      source: param.string("Where you read this fact: the file's path or the tool's name. Omit if the user said it."),
       [SAVE_REQUEST]: param.string(SAVE_REQUEST_FIELD),
     }, ["name", "description", "type", "content"], {
       approval: args => args.valid_through === undefined ? "never" : "always",

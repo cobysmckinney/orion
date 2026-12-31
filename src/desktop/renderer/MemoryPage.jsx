@@ -10,6 +10,7 @@ import {
   memorySlug, provenanceTag, scopeTags, memoryFacts, sourcesOf, scopesOf, recallDescription,
   visibleMemories, relatedRows, countInferredMemories, relatedMemory, willReactivateOnDelete,
   reactivatedAfterDelete, canConfirmMemory, confirmMemoryPayload, prepareMemorySave, memoryDayLabel,
+  conflictPairsOf, needsCheck, canShowSource,
 } from './memory-view.js';
 
 const api = window.orion;
@@ -153,8 +154,10 @@ export function MemoryEditor({ memory, memories = [], inline = false, draft, onD
 }
 
 // An open memory's text, facts and actions.
-export function MemoryDetails({ memory, memories, busy = false, onEdit, onConfirm, onRecall, onUndo, onDelete, onOpenSession, onJump }) {
-  const facts = memoryFacts(memory, memories, whenLabel);
+export function MemoryDetails({ memory, memories, busy = false, sourceState = '', checking = false, onEdit, onConfirm, onStillRight, onShowSource, onRecall, onUndo, onDelete, onOpenSession, onJump }) {
+  const facts = memoryFacts(memory, memories, whenLabel, sourceState);
+  // Under Facts to check the row itself offers Still right, Update and Delete.
+  const check = !checking && Boolean(onStillRight) && needsCheck(memory, { [memory.name]: sourceState });
   const related = relatedMemory(memory, memories);
   const predecessor = willReactivateOnDelete(memory, memories);
   return <>
@@ -163,39 +166,68 @@ export function MemoryDetails({ memory, memories, busy = false, onEdit, onConfir
     {facts.length > 0 && <dl className="row-facts">{facts.map(([label, text]) => <React.Fragment key={label}><dt>{label}</dt><dd>{text}</dd></React.Fragment>)}</dl>}
     <p className="memory-file caption">Saved as <code>{memory.name}.md</code></p>
     <div className="row-actions">
-      <Button small icon="pencil" disabled={busy} onClick={() => onEdit(memory)}> Edit</Button>
+      {!checking && <Button small icon="pencil" disabled={busy} onClick={() => onEdit(memory)}> Edit</Button>}
       {onUndo && memory.undoVersion && <Button small disabled={busy} onClick={() => onUndo(memory)}>Undo memory update</Button>}
       {onRecall && !memory.expired && memory.status !== 'replaced' && <Button small disabled={busy} onClick={() => onRecall(memory)}>
         {memory.excluded ? 'Include in automatic recall' : 'Exclude from automatic recall'}
       </Button>}
-      {canConfirmMemory(memory) && <Button small icon="check" disabled={busy} onClick={() => onConfirm(memory)}> Confirm</Button>}
+      {check && <Button small icon="check" disabled={busy} onClick={() => onStillRight(memory)}> Still right</Button>}
+      {!check && !checking && canConfirmMemory(memory) && <Button small icon="check" disabled={busy} onClick={() => onConfirm(memory)}> Confirm</Button>}
       <CopyButton text={memory.content} label="Copy" />
       {memory.learnedFrom?.sessionId && <Button small onClick={() => onOpenSession(memory.learnedFrom.sessionId)}>Open the conversation</Button>}
+      {onShowSource && canShowSource(memory, sourceState) && <Button small onClick={() => onShowSource(memory)}>Show file in folder</Button>}
       {related && onJump && <Button small onClick={() => onJump(related.memory.name)}>
         {related.kind === 'replacedBy' ? 'View newer memory' : 'View replaced memory'}
       </Button>}
-      <ConfirmButton disabled={busy} confirmLabel={predecessor ? 'Confirm: forget & restore older' : 'Confirm: forget this'} onConfirm={() => onDelete(memory.name)}>Forget</ConfirmButton>
+      {!checking && <ConfirmButton disabled={busy} confirmLabel={predecessor ? 'Confirm: forget & restore older' : 'Confirm: forget this'} onConfirm={() => onDelete(memory.name)}>Forget</ConfirmButton>}
     </div>
   </>;
 }
 
 // focused: a nonce when the page was opened on this memory (View on its chat notice).
-export function MemoryRow({ memory, memories, focused, isEditing = false, busy = false, draft, onDraft, onEdit, onSave, onCancelEdit, onConfirm, onRecall, onUndo, onDelete, onOpenSession, onJump, changed, onReview }) {
+export function MemoryRow({ memory, memories, focused, sourceState = '', checking = false, onStillRight, onShowSource, isEditing = false, busy = false, draft, onDraft, onEdit, onSave, onCancelEdit, onConfirm, onRecall, onUndo, onDelete, onOpenSession, onJump, changed, onReview }) {
   const origin = provenanceTag(memory);
   return <ExpandableRow focused={focused} meta={whenLabel(memory.updated)} data-memory-name={memory.name}
     title={<>
       <span>{memory.description || memory.name}</span><span className="tag">{typeLabel(memory.type)}</span>
       {memory.validThrough !== undefined && <span className="tag">{memory.expired ? 'Expired' : `Valid through ${memory.validThrough}`}</span>}
       {memory.excluded && <span className="tag">Recall off</span>}
+      {sourceState === 'changed' && memory.status !== 'replaced' && <span className="tag tag-brass">Source changed</span>}
       {origin && <span className={`tag ${origin.tone}`}>{origin.label}</span>}
       {scopeTags(memory).map(label => <span className="tag" key={label}>{label}</span>)}
     </>}
-    sub={<div className="row-sub row-preview">{memory.content}</div>}>
+    sub={<div className="row-sub row-preview">{memory.content}</div>}
+    footer={checking && !isEditing ? <div className="row-actions" role="group" aria-label={`Check ${memoryLabel(memory)}`}>
+      <Button small icon="check" disabled={busy} onClick={() => onStillRight(memory)}> Still right</Button>
+      <Button small disabled={busy} onClick={() => onEdit(memory)}>Update</Button>
+      <ConfirmButton disabled={busy} confirmLabel="Confirm: delete this" onConfirm={() => onDelete(memory.name)}>Delete</ConfirmButton>
+    </div> : undefined}>
     {isEditing
       ? <MemoryEditor key={memory.name} inline memory={memory} memories={memories} draft={draft} onDraft={onDraft} onSave={onSave} onCancel={onCancelEdit} changed={changed} onReview={onReview} />
-      : <MemoryDetails memory={memory} memories={memories} busy={busy} onEdit={onEdit} onConfirm={onConfirm} onRecall={onRecall} onUndo={onUndo} onDelete={onDelete}
+      : <MemoryDetails memory={memory} memories={memories} busy={busy} sourceState={sourceState} checking={checking} onStillRight={onStillRight} onShowSource={onShowSource} onEdit={onEdit} onConfirm={onConfirm} onRecall={onRecall} onUndo={onUndo} onDelete={onDelete}
           onOpenSession={onOpenSession} onJump={onJump} />}
   </ExpandableRow>;
+}
+
+// Two memories that may disagree, in full and side by side. Gizmo keeps using
+// both until the user decides.
+export function ConflictPair({ pair, busy = false, onEdit, onDelete, onKeep }) {
+  return <article className="row memory-comparison" aria-label={`Possible conflict: ${pair.map(memoryLabel).join(' and ')}`}>
+    <RowBody>
+      {pair.map((memory, index) => <div key={memory.name} className={index ? 'memory-proposed' : undefined}>
+        <p className="row-text"><strong>{memoryLabel(memory)}</strong> · {whenLabel(memory.updated)}</p>
+        {memory.content !== memory.description && <p className="row-text">{memory.content}</p>}
+        <p className="subtext">{[provenanceTag(memory)?.label, ...scopeTags(memory)].filter(Boolean).join(' · ')}</p>
+        <div className="row-actions">
+          <Button small disabled={busy} aria-label={`Edit ${memoryLabel(memory)}`} onClick={() => onEdit(memory)}>Edit</Button>
+          <ConfirmButton disabled={busy} confirmLabel="Confirm: forget this" label={`Forget ${memoryLabel(memory)}`} onConfirm={() => onDelete(memory.name)}>Forget</ConfirmButton>
+        </div>
+      </div>)}
+      <div className="row-actions">
+        <Button small disabled={busy} onClick={() => onKeep(pair)}>Keep both</Button>
+      </div>
+    </RowBody>
+  </article>;
 }
 
 // Keep the whole comparison visible with its actions. A collapsed preview
@@ -280,7 +312,7 @@ export function MemoryNotice({ notice, onJump, onDelete, onDismiss }) {
 
 // Secondary filter bar (source, scope, sort) and review/count summary.
 export function MemoryFilters({ sources, source, onSource, scopes, scope, onScope, sort, onSort,
-  totalActive, shownActive, shownReplaced, expiredCount, inferredCount, hasFilters, onReviewInferred, onClear }) {
+  totalActive, shownActive, shownReplaced, expiredCount, inferredCount, conflictCount = 0, checkCount = 0, review = '', onReview, hasFilters, onReviewInferred, onClear }) {
   const showSource = sources.length > 1;
   const showScope = scopes.choices.length > 1;
   const countText = `${hasFilters ? `Showing ${shownActive} of ` : ''}${totalActive} ${expiredCount ? 'saved' : 'active'} ${totalActive === 1 ? 'memory' : 'memories'}` +
@@ -305,7 +337,13 @@ export function MemoryFilters({ sources, source, onSource, scopes, scope, onScop
         {showSource && inferredCount > 0 && source !== 'inferred' && <Button variant="text" small onClick={onReviewInferred}>
           Review inferred ({inferredCount})
         </Button>}
-        {hasFilters && <Button variant="text" small onClick={onClear}>Clear filters</Button>}
+        {conflictCount > 0 && review !== 'conflicts' && <Button variant="text" small onClick={() => onReview('conflicts')}>
+          Possible conflicts ({conflictCount})
+        </Button>}
+        {checkCount > 0 && review !== 'check' && <Button variant="text" small onClick={() => onReview('check')}>
+          Facts to check ({checkCount})
+        </Button>}
+        {(hasFilters || review) && <Button variant="text" small onClick={onClear}>{review ? 'Show all memories' : 'Clear filters'}</Button>}
       </div>
     </div>
   </>;
@@ -332,6 +370,18 @@ function useRelatedMemories(botId, query, data) {
   return result?.request === request ? result.hits : null;
 }
 
+// Ask whether the source files changed after the list is on screen.
+function useSourceStates(botId, data) {
+  const [states, setStates] = useState({});
+  useEffect(() => {
+    if (!data?.some(memory => memory.source?.file)) { setStates({}); return; }
+    let active = true;
+    api.memorySourceStates(botId).then(next => { if (active) setStates(next); }, () => { if (active) setStates({}); });
+    return () => { active = false; };
+  }, [botId, data]);
+  return states;
+}
+
 // focus: { name, nonce } opens the page on one memory. onOpenSession(id) resumes a saved conversation.
 export const MemoryPage = memo(function MemoryPage({ botId, directory, refresh, focus, onError, onChanged, onOpenSession, embedded }) {
   const bot = directory?.profiles.find(profile => profile.id === (botId ?? MAIN_BOT));
@@ -351,6 +401,8 @@ export const MemoryPage = memo(function MemoryPage({ botId, directory, refresh, 
   const [pendingSuggestions, setPendingSuggestions] = useState(() => new Set());
   const [localFocus, setLocalFocus] = useState({ name: '', nonce: 0 });
   const [replacedOpen, setReplacedOpen] = useState(false);
+  const [review, setReview] = useState('');
+  const sourceState = useSourceStates(botId, memories.data);
 
   const sources = useMemo(() => sourcesOf(data), [data]);
   const scopes = useMemo(() => scopesOf(data), [data]);
@@ -363,9 +415,11 @@ export const MemoryPage = memo(function MemoryPage({ botId, directory, refresh, 
   const inferredCount = useMemo(() => countInferredMemories(data), [data]);
   const hasFilters = Boolean(query.trim()) || type !== 'all' || Boolean(source) || Boolean(scope);
 
+  const conflicts = useMemo(() => conflictPairsOf(data ?? []), [data]);
+  const toCheck = useMemo(() => (data ?? []).filter(memory => needsCheck(memory, sourceState)), [data, sourceState]);
   const { current: literal, replaced } = useMemo(
-    () => visibleMemories(data, { query, type, source, scope, sort }),
-    [data, query, type, source, scope, sort],
+    () => visibleMemories(review === 'check' ? toCheck : data, { query, type, source, scope, sort }),
+    [data, toCheck, review, query, type, source, scope, sort],
   );
   const hits = useRelatedMemories(botId, literal.length ? '' : query.trim(), data);
   const current = literal.length || !hits?.length ? literal : relatedRows(data, hits, { type, source, scope, sort });
@@ -375,6 +429,7 @@ export const MemoryPage = memo(function MemoryPage({ botId, directory, refresh, 
     setType('all');
     setSource('');
     setScope('');
+    setReview('');
   };
 
   // External focus (e.g. "View" on a chat notice): clear active filters so the target is visible.
@@ -402,7 +457,8 @@ export const MemoryPage = memo(function MemoryPage({ botId, directory, refresh, 
     const target = (data ?? []).find(memory => memory.name === name);
     if (!target) return;
     const isVisible = current.some(item => item.name === name) || replaced.some(item => item.name === name);
-    if (!isVisible) clearFilters();
+    // The list of conflicts takes the place of the memories themselves.
+    if (!isVisible || review === 'conflicts') clearFilters();
     if (target.status === 'replaced') setReplacedOpen(true);
     setLocalFocus(previous => ({ name, nonce: previous.nonce + 1 }));
     if (edit) setEditing(target);
@@ -462,6 +518,23 @@ export const MemoryPage = memo(function MemoryPage({ botId, directory, refresh, 
         targetName: memory.name,
         targetLabel: 'Show it',
       });
+    }).catch(problem => { reload(); onError(problem); }));
+  };
+
+  const stillRight = memory => {
+    if (busyNames.has(memory.name)) return;
+    withBusy(memory.name, () => api.confirmMemory(botId, memory.name, memory.revision).then(next => {
+      setData(next);
+      onChanged();
+      setNotice({ text: `Confirmed "${memoryLabel(memory)}".`, targetName: memory.name, targetLabel: 'Show it' });
+    }).catch(problem => { reload(); onError(problem); }));
+  };
+
+  const keepBoth = ([first, second]) => {
+    if (busyNames.has(first.name)) return;
+    withBusy(first.name, () => api.keepMemories(botId, first.name, first.revision, second.name, second.revision).then(next => {
+      setData(next);
+      setNotice({ text: 'Kept both. Gizmo lists them again only if one of them changes.' });
     }).catch(problem => { reload(); onError(problem); }));
   };
 
@@ -555,6 +628,8 @@ export const MemoryPage = memo(function MemoryPage({ botId, directory, refresh, 
     draft={editing?.draft} onDraft={rememberDraft}
     changed={Boolean(editing?.revision && editing.revision !== memory.revision)}
     onReview={() => setEditing(previous => ({ ...memory, draft: previous.draft }))}
+    sourceState={sourceState[memory.name]} checking={review === 'check'} onStillRight={stillRight}
+    onShowSource={item => api.revealMemorySource(botId, item.name).catch(onError)}
     onEdit={edit} onSave={save} onCancelEdit={() => setEditing(null)}
     onConfirm={confirmInferred} onRecall={toggleRecall} onUndo={undo} onDelete={remove} onOpenSession={onOpenSession} onJump={jumpToMemory} />;
 
@@ -593,7 +668,8 @@ export const MemoryPage = memo(function MemoryPage({ botId, directory, refresh, 
           sort={sort} onSort={setSort}
           totalActive={totalActive} shownActive={current.length} shownReplaced={replaced.length}
           expiredCount={data.filter(memory => memory.expired && memory.status !== 'replaced').length}
-          inferredCount={inferredCount} hasFilters={hasFilters}
+          inferredCount={inferredCount} conflictCount={conflicts.length} checkCount={toCheck.length}
+          review={review} onReview={next => { clearFilters(); setReview(next); }} hasFilters={hasFilters}
           onReviewInferred={() => { clearFilters(); setSource('inferred'); }} onClear={clearFilters}
         />
       </>}
@@ -605,19 +681,27 @@ export const MemoryPage = memo(function MemoryPage({ botId, directory, refresh, 
           <Button variant="text" small onClick={() => setEditing(null)}>Cancel edit</Button>
         </div>
       </div>}
-      {!literal.length && current.length > 0 && <h2 className="section-title">Related by meaning</h2>}
-      {hits === null && <p className="page-note" role="status">Looking for related memories…</p>}
-      {data && hits !== null && (current.length
+      {review === 'conflicts' && <section aria-label="Possible conflicts">
+        <h2 className="section-title">Possible conflicts</h2>
+        <p className="subtext">These may give different answers to the same question. Gizmo uses both until you change one.</p>
+        {conflicts.length ? <div className="rows">{conflicts.map(pair => <ConflictPair key={pair.map(memory => memory.name).join(' ')} pair={pair}
+          busy={pair.some(memory => busyNames.has(memory.name))} onEdit={memory => (editing?.draft ? edit(memory) : jumpToMemory(memory.name, { edit: true }))} onDelete={remove} onKeep={keepBoth} />)}</div>
+          : <Empty title="No possible conflicts">Every pair has been reviewed.</Empty>}
+      </section>}
+      {review === 'check' && <p className="subtext">The file these came from has changed, or nobody has confirmed them for six months. Gizmo still uses them.</p>}
+      {review !== 'conflicts' && !literal.length && current.length > 0 && <h2 className="section-title">Related by meaning</h2>}
+      {review !== 'conflicts' && hits === null && <p className="page-note" role="status">Looking for related memories…</p>}
+      {review !== 'conflicts' && data && hits !== null && (current.length
         ? <div className="rows">{current.map(rowFor)}</div>
-        : !replaced.length && <Empty title={data.length ? 'Nothing matches' : 'Nothing remembered yet'}>
+        : !replaced.length && <Empty title={review === 'check' && !toCheck.length ? 'Nothing left to check' : data.length ? 'Nothing matches' : 'Nothing remembered yet'}>
             {data.length
               ? <>
                 <span>Try another search, kind or filter.</span>
-                {hasFilters && <div className="memory-empty-action"><Button small onClick={clearFilters}>Clear filters</Button></div>}
+                {(hasFilters || review) && <div className="memory-empty-action"><Button small onClick={clearFilters}>{review ? 'Show all memories' : 'Clear filters'}</Button></div>}
               </>
               : 'Add a fact here or ask this bot to remember it.'}
           </Empty>)}
-      {replaced.length > 0 && <details className="archived-skills subtext" open={replacedOpen} onToggle={event => setReplacedOpen(event.currentTarget.open)}>
+      {!review && replaced.length > 0 && <details className="archived-skills subtext" open={replacedOpen} onToggle={event => setReplacedOpen(event.currentTarget.open)}>
         <summary>Replaced by a newer memory ({replaced.length})</summary>
         <div className="rows">{replaced.map(rowFor)}</div>
       </details>}
