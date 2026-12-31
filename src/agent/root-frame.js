@@ -12,6 +12,8 @@ import { randomUUID } from "node:crypto";
 import { isReadOnlyTool } from "../tool-definitions.js";
 import { noteDirection, userRequestedToolSave, userStatedDraft } from "../learning/corrections.js";
 import { readNotebook } from "../bots.js";
+import { botKnowledge } from "../bot-knowledge.js";
+import { startingTools } from "../starting-tools.js";
 import { mayMean, quotesRequest, takesBack, takeSaveRequest } from "../learning/save-request.js";
 import { authoredSkillName, followSkillRequest } from "../learning/skill-request.js";
 import { learningGuard, readLearningConfig } from "../learning/state.js";
@@ -157,7 +159,8 @@ export function installRootFrame(ctx) {
   // bridge can deliver their tools without changing the cached history.
   function loadMessageTools(turn, message, userText) {
     const added = turn.toolset.activateGroups(featureRequiredGroups(ctx.featureStates, { userText,
-      request: ctx.dependencies.scheduledPrompt ?? userText, access: ctx.featureAccess(), usedGroups: ctx.dependencies.usedToolGroups }));
+      request: ctx.dependencies.scheduledPrompt ?? userText, access: ctx.featureAccess(),
+      startingGroups: startingTools(botKnowledge().id), usedGroups: ctx.dependencies.usedToolGroups }));
     if (added.length) message.tool_groups = added;
   }
 

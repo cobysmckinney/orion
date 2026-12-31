@@ -7,6 +7,7 @@ import { BotAvatar, BotBadge, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor } from './AvatarPicker.jsx';
 import { BotEditor, DeleteBotDialog, TaskEditor } from './BotEditor.jsx';
 import { FolderSettings } from './FolderSettings.jsx';
+import { StartingTools } from './StartingTools.jsx';
 import { MemoryPage } from './MemoryPage.jsx';
 import { Trackers } from './Trackers.jsx';
 import { SkillsPage } from './SkillsPage.jsx';
@@ -21,11 +22,12 @@ import { orion, botChatAfterSave, FOLDER_SETTINGS, libraryOwnerProps } from './b
 
 const api = window.orion;
 
-function BotDetails({ bot, section, profile, skills, memory, trackers, onComputer, onEditTask, children }) {
+function BotDetails({ bot, section, profile, skills, memory, trackers, refresh, onComputer, onEditTask, children }) {
   const [tab, setTab] = useState(section);
   const [visited, setVisited] = useState([section]);
   const primary = bot.id === orion.id;
-  const sections = { profile: 'Profile', tasks: 'Tasks', memory: 'Memory', skills: 'Skills', trackers: 'Trackers', computer: FOLDER_SETTINGS };
+  const sections = { profile: 'Profile', tasks: 'Tasks', memory: 'Memory', skills: 'Skills', trackers: 'Trackers',
+    ...(!primary && { tools: 'Starting tools' }), computer: FOLDER_SETTINGS };
   function select(next) {
     setTab(next);
     if (!visited.includes(next)) setVisited([...visited, next]);
@@ -47,6 +49,7 @@ function BotDetails({ bot, section, profile, skills, memory, trackers, onCompute
     {visited.includes('skills') && <div hidden={tab !== 'skills'}>{skills}</div>}
     {visited.includes('memory') && <div hidden={tab !== 'memory'}>{memory}</div>}
     {visited.includes('trackers') && <div hidden={tab !== 'trackers'}>{trackers}</div>}
+    {visited.includes('tools') && <div hidden={tab !== 'tools'}><StartingTools api={api} bot={bot} refresh={refresh} /></div>}
     <div hidden={tab !== 'computer'}><FolderSettings api={api} bot={bot} active={tab === 'computer'} onSave={onComputer} /></div>
     {tab === 'tasks' && <>
       {children}
@@ -190,7 +193,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onS
           onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => onEdit(target, 'delete')} onInstructionsChanged={bots.reload} />;
     if (target === 'new' || ['duplicate', 'appearance'].includes(section)) return form;
     const library = libraryOwnerProps(profile.id, onLibraryChanged);
-    return <BotDetails key={profile.id} bot={profile} section={section} profile={form} onComputer={act} onEditTask={editTask}
+    return <BotDetails key={profile.id} bot={profile} section={section} profile={form} refresh={refresh} onComputer={act} onEditTask={editTask}
       skills={<SkillsPage embedded owner={profile} {...library} refresh={refresh} onError={onError} onCompose={onCompose} />}
       memory={<MemoryPage embedded {...library} directory={bots} refresh={refresh} onError={onError} onOpenSession={onOpenSession} />}
       trackers={<Trackers api={api} botId={library.botId} refresh={refresh} />}>

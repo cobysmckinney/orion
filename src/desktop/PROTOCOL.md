@@ -1436,6 +1436,8 @@ in main.
 | `bots.taskSources(botId, taskId = null, includeFolder = false)` | `task-sources` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `taskId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) (default `null`); `includeFolder`: a boolean (default `false`) | Invalid task. |
 | `bots.openFolder(id, taskId = null)` | `bot-folder` | `id`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `taskId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) (default `null`) | Invalid bot. |
 | `bots.action(id, action, payload = null)` | `bot-action` | `id`: text; `action`: text | Invalid bot action. |
+| `bots.startingTools(id)` | `bot-starting-tools` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
+| `bots.setStartingTool(id, group, on)` | `bot-starting-tool-set` | `id`: a bot id (`/^[a-f0-9]{8}$/`); `group`: text of at most 32 characters, not blank; `on`: a boolean | Invalid starting tool. |
 | `bots.notebookHistory(id)` | `bot-notebook-history` | `id`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
 | `bots.instructionHistory(id)` | `bot-instruction-history` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
 | `bots.restoreInstructions(id, version, revision, undo)` | `bot-restore-instructions` | `id`: a bot id (`/^[a-f0-9]{8}$/`); `version`: a safe integer, at least 1; `revision`: text of at most 64 characters, not blank; `undo`: a boolean | Invalid instruction revision. |

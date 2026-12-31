@@ -208,6 +208,17 @@ Select the avatar beside the bot’s name above its messages. This works for Giz
 
 For still faces, turn off **Animate bot avatars** in Settings, General, Appearance. Gizmo also follows your computer’s reduced motion preference.
 
+## Starting tools
+
+Gizmo loads most tools when a request needs them, which takes the bot a step. A bot that always works in your mail or writes documents can have those tools ready from its first step. Right-click the bot, choose **Bot settings**, open **Starting tools** and turn on the groups it always needs. All of them start off. They load in the bot’s chats and in its scheduled tasks, whatever language you write in.
+
+- Each choice makes every request of the bot larger. The settings show roughly how many tokens each group adds, measured from the tools themselves. Choose only what the bot uses nearly every time.
+- A choice gives no permission. Your approval rules, connected accounts and the accounts this bot may use apply as before.
+- If you disconnect an account, exclude it for this bot, turn off a Lab or an administrator blocks a tool, the bot skips that group without an error. Your choice stays saved and works again when the group does. Some groups can only be used in chats, and the settings say so.
+- A change counts from the next message or run. A conversation keeps the tools it has already loaded.
+
+Gizmo itself has no starting tools. A copy made with **Use as a template** starts without them.
+
 ## Folder and browser profile
 
 Right-click a bot and choose **Folder and browser profile**. Both settings apply to this device and its user account. New specialists start with a separate folder and profile. Existing bots keep their settings until you change them.

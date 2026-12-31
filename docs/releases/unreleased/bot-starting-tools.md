@@ -1,0 +1,1 @@
+A bot can now have the tools it always needs ready from its first step, in chats and scheduled tasks. Open Bot settings, Starting tools and turn on groups such as Microsoft 365 or documents. Each one shows roughly how much it adds to every request. All of them start off. They give no new permission: your accounts and approval rules apply as before.
