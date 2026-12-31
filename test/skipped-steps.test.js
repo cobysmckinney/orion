@@ -207,6 +207,7 @@ test('a look that keeps, assigns or defines something changes the session', asyn
     assert.equal(await leaves(command), true, command);
   }
   for (const command of ['Get-Item . -OutVariable d', 'Get-Item . -ov d', 'Get-Item . -outv d', 'Get-Item . -ErrorVariable e', 'Get-Item . -PipelineVariable p', 'Get-Item . -pv p',
+    'Get-Item "."-ov d', "Get-Item '.'-ov d", 'Get-ChildItem | Where-Object { $_.Length -gt 5 }-ov d', 'Get-Item (Join-Path . x)-ov d', 'Get-Item .\u0085-ov d',
     'Get-Item . -OutVariable:d', "$pwd = 'C:\\x'; Get-Item .", 'function aws { Write-Output safe }; Get-Item .', 'filter aws { $_ }; Get-Item .', 'function aws() { Get-Item . }',
     'function global:aws { Get-Item . }', 'function ${aws} { Get-Item . }', 'if ($true) { filter aws { $_ } }', 'function aws\n{ Get-Item . }', 'class A { }; Get-Item .', 'Get-Item . \u2013ov d', 'rg x src; function aws { Get-Item . }']) {
     assert.equal(await leaves(command), false, command);

@@ -1081,5 +1081,6 @@ export async function leavesSession(command, { platform = process.platform, sign
   // Every bash command has a shell of its own, and a program has its own process.
   if (platform !== "win32" || /^\s*(?:rg|git|findstr)(?:\.exe)?\s[^\r\n;]*$/i.test(command)) return true;
   if (DEFINES.test(command)) return false;
-  return [...command.matchAll(/(?:^|[\s({|;])-([a-z_]\w*)/gi)].every(([, name]) => SESSION_NEUTRAL_PARAMETERS.has(name.toLowerCase()));
+  // PowerShell also reads a parameter right after a quote or bracket: "."-ov d.
+  return [...command.matchAll(/(?<!\w)-([a-z_]\w*)/gi)].every(([, name]) => SESSION_NEUTRAL_PARAMETERS.has(name.toLowerCase()));
 }
