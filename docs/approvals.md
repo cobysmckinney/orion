@@ -14,6 +14,12 @@ With the Lab [STIG checklists](desktop.md#stig-checklists) on, `checklist_update
 
 In desktop chats, a bot asks before [inviting another bot](bots-and-schedules.md#invite-bots-to-a-message). Choose **Always allow… → Always allow for all bots** to let any lead or guest share the current message and board posts with other bots automatically. Returning guests can also receive their own previous contribution and original shared request. After a successful reply, this saves **Bot invitations** (`ask_bot` with operation `invite`) in **Settings → Permissions**. Remove it there to restore prompts. A general Allow rule for a tool or for all tools doesn’t enable automatic invitations.
 
+## What an approval does not limit
+
+An approval decides whether a command runs. It does not limit what the command can do once it runs: an allowed command, and every program it starts, can read and change everything your account can. Gizmo has no sandbox for `run_shell` or custom tools.
+
+For work you don't trust, such as unknown scripts or downloaded code, use a separate Windows account or a virtual machine. To keep a bot away from commands altogether, add a **Block** rule for `run_shell` in **Settings → Permissions**.
+
 ## What an approval says
 
 An approval leads with what will happen, in plain words that Gizmo's code writes from the call and the risk checks, never the model:

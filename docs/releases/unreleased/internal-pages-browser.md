@@ -1,0 +1,1 @@
+When a bot tries to read an internal web page the simple way, which only works for public pages, it is now pointed to Gizmo's browser, where you can also sign in. It still can't read internal addresses without the browser.
