@@ -180,6 +180,7 @@ export const STAYS = Object.freeze([
   { say: "locks, background-process records, the open-chat list, the tour state, and this computer's window, text size, tray and startup choices",
     paths: ["scheduler.lock", "scheduler-daemon.lock", "scheduler-sign-in.json", "run", "background", "desktop", "desktop-chats.json", "desktop-restart.json",
       "desktop-tour.json", "desktop-tray.json", "desktop-window.json", "desktop-zoom.json"] },
+  { say: "which browser profiles clear their sign-ins when Gizmo quits: turn it on again in the Browser panel's options", paths: ["browser-clear-on-quit.json"] },
   { say: "what earlier imports replaced, and damaged files that were set aside", paths: [] },
 ].map(Object.freeze));
 const NOT_MOVED = Object.freeze(STAYS.map(({ say }) => say));

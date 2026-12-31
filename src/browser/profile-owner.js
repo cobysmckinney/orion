@@ -97,6 +97,15 @@ export function releaseProfile(profilePath, { pid = process.pid, startedAt = PRO
   changeIfOwned(profileOwnerPath(profilePath), pid, startedAt, path => rmSync(path, { force: true }));
 }
 
+// Runs work (synchronous) while no other process may open the profile, and
+// gives the claim back unless this process keeps it. Undefined, without
+// running it, when another process has the profile.
+export function borrowProfile(profilePath, work) {
+  if (!heldProfiles.has(profilePath) && !claimProfile(profilePath)) return undefined;
+  try { return work(); }
+  finally { if (!heldProfiles.has(profilePath)) releaseProfile(profilePath); }
+}
+
 // Chromium keeps a profile until the process exits, even if its browser
 // manager was disposed. One timer and exit hook own just the paths.
 const heldProfiles = new Set();

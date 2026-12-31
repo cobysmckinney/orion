@@ -20,6 +20,7 @@
     "test": "node scripts/run-tests.js",
     "test:desktop": "node scripts/desktop-fixture.js test/desktop-smoke.js",
     "test:desktop:kill": "node test/desktop-kill-smoke.js",
+    "test:desktop:sign-ins": "node test/desktop-sign-ins-smoke.js",
     "test:a11y": "node scripts/desktop-fixture.js test/accessibility-smoke.js",
     "design:review": "node scripts/desktop-fixture.js design/review.js",
     "eval": "node eval/run.js",

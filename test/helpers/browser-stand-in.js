@@ -99,7 +99,8 @@ export async function standInBrowser() {
     setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {},
     on: (name, handler) => sessionEvents.on(name, handler), off: (name, handler) => sessionEvents.off(name, handler),
     webRequest: { onBeforeRequest() {} },
-    clearStorageData: async () => { cleared.push("storage"); }, clearCache: async () => { cleared.push("cache"); },
+    clearStorageData: async (options) => { cleared.push(options?.storages?.join() ?? "storage"); }, clearCache: async () => { cleared.push("cache"); },
+    closeAllConnections: async () => {}, clearAuthCache: async () => { cleared.push("auth"); }, cookies: { get: async () => [], flushStore: async () => { cleared.push("flush"); } },
   };
   const created = [];
   const menus = [];

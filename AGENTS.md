@@ -80,6 +80,13 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   them or let the browser tool answer, never send one without asking, and
   never give the model a certificate's details. The card's PIN is asked by
   the operating system in its own window and never passes through Gizmo.
+  A profile can clear its website sign-ins at quit (#1607; off by default,
+  src/desktop/browser-clearing.js). Every quit goes through browser.quit():
+  before-quit waits for it once (src/desktop/quit-teardown.js), except while
+  the system signs out. It only counts the cookies left, never looks at one.
+  No process relies on it: with the setting on, the
+  profile's files are set aside before Chromium first opens it. Open a
+  profile only through src/desktop/browser-profiles.js.
 - Artifacts are documents Gizmo creates as real files and shows beside the
   chat. The `artifacts` feature (src/features/artifacts.js) writes HTML pages,
   PDFs and PowerPoint files with the modules in src/artifacts/, in any Gizmo

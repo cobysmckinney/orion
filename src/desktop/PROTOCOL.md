@@ -553,6 +553,8 @@ a different bot's browser.
 | `tryTeaching(tabId, sessionId)` | `true` | Start a separate task in the same chat for the saved skill, with normal approvals. The user keeps the tab. |
 | `handBack(tabId, note = '')` | boolean | Ends a take-over. `note` is an optional plain line of at most 500 characters. A waiting operation gets it in `taken_over` (`{ by, handed_back, paused_ms, note? }`). Otherwise `chats.handBackNote` delivers it to this tab’s chat. A running task reads it before its next step (a `follow-up` event, as `updateTask`). An idle chat queues up to five notes (`follow-up` with `next: true`) for the user’s next message. A rejected note leaves the take-over and draft open. Notes never reach diagnostics. Returns `false` when the tab is not taken over. |
 | `clearData(chatId?, ownBrowser?)` | `true` | Clears the selected browser profile's site data, cache, history and timelines, then reloads its tabs. Other profiles are unaffected. |
+| `clearOnQuit(chatId?)` | `{ ownBrowser, on, pending, lost }` | `on`: the setting, one per profile and off by default. `pending`: data that should be cleared is still on the disk; it goes before that browser next opens. Asking first deletes what a run that was killed left, unless another Gizmo process has the browser. `lost`: it is on because the saved choices could not be read, and the user has not chosen since. |
+| `setClearOnQuit(on, chatId?, ownBrowser)` | `clearOnQuit()` result | Changes the setting for the profile in view, and so for every bot that shares it. Clears nothing by itself, except what a run that was killed left behind when it is turned off. |
 | `history(query = '', limit = 50, chatId?)` | `Visit[]` | Pages visited in the active browser profile (#848, `src/browser/visits.js`, `~/.orion/browser-visits.json` for the shared profile or `visits.json` beside a bot's profile), newest first, one entry a page, with every word of `query` (at most 200 characters) in the title or address; `limit` 1 to 200. Built from navigation events in the chats' tabs (not a run's), never from the profile's stored site data; kept 90 days. For the Library and the address bar's suggestions only: the browser tool cannot read it and diagnostics never get it. |
 | `clearHistory(chatId?, ownBrowser?)` | `true` | Forgets visited pages and timelines for the active profile, including recently closed tabs. Site sign-ins stay. |
 | `timeline(chatId?)` | `TimelineEntry[]` | The chat in view's browsing, newest first (at most 60, in memory only; it goes with the chat and with `clearData`/`clearHistory`). |
@@ -1347,6 +1349,8 @@ in main.
 | `browser.tryTeaching(tabId, sessionId)` | `browser:try-teaching` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`); `sessionId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) | Invalid teaching session. |
 | `browser.handBack(tabId, note = '')` | `browser:hand-back` | `tabId`: a tab id (`/^t[1-9][0-9]{0,5}$/`); `note`: text of at most 500 characters (default `''`) | Invalid note. |
 | `browser.clearData(chatId?, ownBrowser?)` | `browser:clear-data` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) (optional); `ownBrowser`: a boolean (optional) | Invalid browser profile. |
+| `browser.clearOnQuit(chatId?)` | `browser:clear-on-quit` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) (optional) | |
+| `browser.setClearOnQuit(on, chatId?, ownBrowser)` | `browser:set-clear-on-quit` | `on`: a boolean; `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) (optional); `ownBrowser`: a boolean | Invalid browser setting. |
 | `browser.history(query = '', limit = 50, chatId?)` | `browser:history` | `query`: text of at most 200 characters (default `''`); `limit`: a safe integer, from 1 to 200 (default `50`); `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) (optional) | Invalid history request. |
 | `browser.clearHistory(chatId?, ownBrowser?)` | `browser:history-clear` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) (optional); `ownBrowser`: a boolean (optional) | Invalid browser profile. |
 | `browser.timeline(chatId?)` | `browser:timeline` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) (optional) | |
@@ -1482,6 +1486,7 @@ in main.
 | `setTextSize(size)` | `text-size:set` | `size`: `'small'`, `'default'`, `'large'` or `'larger'` | Choose a text size. |
 | `usageReport(period)` | `usage-report` | `period`: `'24h'`, `'7d'`, `'30d'` or `'90d'` | Invalid period. |
 | `diagnostics()` | `diagnostics` | none | |
+| `browserFolderAccess()` | `browser-folder-access` | none | |
 | `reportRendererError(report)` | `renderer-error` | `report`: `{ kind, area, name, frames, components }`: kind `component`, `script` or `rejection`, area `/^[a-z][a-z-]{0,29}$/`, a name of at most 40 characters, at most 25 frames and components of at most 200 characters each | Invalid error report. |
 | `debugPack(name, view)` | `debug-pack` | `name`: text of at most 240 characters; `view`: `'contents'` or `'file'` | Invalid debug pack. |
 | `uncleanExit.notice()` | `unclean-exit` | none | |

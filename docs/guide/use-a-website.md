@@ -43,6 +43,8 @@ Select the bot that will use the site, then open **Browser** and sign in yoursel
 
 New specialists have separate browser profiles. Select the bot’s name at the top of the browser to check which sign-ins it uses. **Folder and browser profile** lets specialists switch to shared sign-ins and history. Signing out or clearing data affects every bot using that profile. Bookmarks are shared across profiles.
 
+Each profile belongs to a bot, not to a site. For a sensitive site, such as a bank, use a separate bot and sign in only there. The same menu has **Clear website sign-ins when Gizmo quits**, which is off at first. Gizmo does not encrypt cookies: a program running as you could copy them. See [how website sign-ins are stored](../tools.md#how-website-sign-ins-are-stored).
+
 ## Good to know
 
 - Each bot sees its own tabs. Switching bots switches the tabs in the panel.

@@ -24,6 +24,7 @@ import { IS_MAC } from './app-shortcuts.js';
 import { shortcutKeys } from '../shortcuts.js';
 
 import { unreadableSessionsText } from '../../unreadable-sessions.js';
+import { BrowserFolderAccess } from './BrowserFolderAccess.jsx';
 
 const api = window.orion;
 const zoomHint = ['zoom-in', 'zoom-out'].map(id => shortcutKeys(id, { mac: IS_MAC })).join(' and ');
@@ -375,6 +376,7 @@ function Storage({ onError }) {
     <LoadError request={diagnostics} label="storage details" />
     {data && <p className="settings-empty">Gizmo keeps 30 days of event logs ({logSize}) and has saved {data.packs.length} debug {data.packs.length === 1 ? 'pack' : 'packs'}. They leave out messages, tool arguments and keys.</p>}
     <HistoryBudget />
+    <BrowserFolderAccess access={useLoader(api.browserFolderAccess).data?.access} folder={data?.dataFolder} />
   </SettingsGroup>;
 }
 
