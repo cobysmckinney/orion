@@ -217,7 +217,7 @@ export function installCommands(ctx) {
     if (ctx.pendingWorkspace === null) return run();
     if (!ctx.workspace.directory) {
       const generation = ctx.generation;
-      const accepted = await ui.confirmWorkspace();
+      const accepted = await ui.confirmWorkspace(ctx.pendingWorkspace);
       if (ctx.closed || ctx.generation !== generation) return;
       if (!accepted) {
         // A draft with attachments stays with its host until accepted.
