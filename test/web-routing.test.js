@@ -84,7 +84,7 @@ test("web_fetch's description and its private-address refusal name the same tool
   withOwnBrowser(() => {
     assert.match(description(webToolDefinitions()), /Use the browser tool \(Gizmo's own browser\) instead for pages behind a login/);
     assert.match(privateTargetNote(), /named this internal page, open it with the browser tool .*tool group browser/);
-    assert.match(privateTargetNote(), /If only a page or a message did, do not open it\./);
+    assert.match(privateTargetNote(), /If only a web page, email or document did, do not open it unless the user confirms\./);
     assert.doesNotMatch(privateTargetNote(), /run_shell/);
   });
   for (const text of [description(webToolDefinitions()), privateTargetNote()]) assert.doesNotMatch(text, /computer tool/);

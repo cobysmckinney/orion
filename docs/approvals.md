@@ -18,7 +18,7 @@ In desktop chats, a bot asks before [inviting another bot](bots-and-schedules.md
 
 An approval decides whether a command runs. It does not limit what the command can do once it runs: an allowed command, and every program it starts, can read and change everything your account can. Gizmo has no sandbox for `run_shell` or custom tools.
 
-For work you don't trust, such as unknown scripts or downloaded code, use a separate Windows account or a virtual machine. To keep a bot away from commands altogether, add a **Block** rule for `run_shell` in **Settings → Permissions**.
+For work you don't trust, such as unknown scripts or downloaded code, use a separate Windows account or a virtual machine. To stop bots from running commands with Gizmo’s built-in tools, add a **Block** rule in **Settings → Permissions** for each of `run_shell`, `run_shell_elevated` (commands as an administrator) and `run_remote` (commands on other computers). Rules there apply to every bot. Custom tools are programs too: remove them, or block each one by name. An administrator can block tools for everyone on a computer with [machine policy](deploying.md#machine-policy).
 
 ## What an approval says
 
