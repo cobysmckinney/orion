@@ -142,13 +142,18 @@ test("a step that failed and then worked in another way is not the cause", () =>
 test("a failed command is settled only by the same command or program", () => {
   const run = (command, result = { exit_code: 0, stdout: "" }) => [{ name: "run_shell", args: { command } }, result];
   const failed = { timed_out: true, error: "x" }, cause = [{ cause: "timed_out", tool: "run_shell" }];
-  for (const [first, then] of [["backup.cmd", "backup.cmd"], ["backup.cmd --all", "BACKUP.cmd --quick"], ['& "C:\\Tools dir\\backup.cmd" x', "C:\\other\\backup.cmd"],
+  for (const [first, then] of [["backup.cmd", "backup.cmd"], ["backup.cmd --all", "BACKUP.cmd --quick"], ['& "C:\\Tools dir\\backup.cmd" x', '"c:/tools dir/Backup.cmd"'], ["pwsh -File C:\\a\\run.ps1", "& C:\\a\\run.ps1 -Quick"], ["./sync.sh", "bash sync.sh"],
     ["python3 /opt/sync.py --all", "python3 -u /opt/sync.py"], ["cd /srv && make all", "cd /srv && make all"]]) {
     assert.deepEqual(seen([run(first, failed), run(then)]), [], `${first} -> ${then}`);
   }
-  for (const [first, then] of [["backup.cmd", "echo hi"], ["python3 sync.py", "python3 --version"], ["cd /srv && make all", "cd /srv && ls"], ["bash -c 'make all'", "bash -c 'true'"]]) {
+  for (const [first, then] of [["backup.cmd", "echo hi"], ["python3 sync.py", "python3 --version"], ["cd /srv && make all", "cd /srv && ls"], ["bash -c 'make all'", "bash -c 'true'"],
+    // A script of the same name in another folder is another script.
+    ["C:\\a\\run.ps1", "C:\\b\\run.ps1"], ["pwsh -File C:\\a\\run.ps1", "pwsh -File C:\\b\\run.ps1"], ["python3 /opt/a/sync.py", "python3 /opt/b/sync.py"]]) {
     assert.deepEqual(seen([run(first, failed), run(then)]), cause, `${first} -> ${then}`);
   }
+  const inFolder = (cwd, result) => [{ name: "run_shell", args: { command: "bash sync.sh", cwd } }, result];
+  assert.deepEqual(seen([inFolder("/srv/a", failed), inFolder("/srv/b", { exit_code: 0 })]), cause);
+  assert.deepEqual(seen([inFolder("/srv/a", failed), inFolder("/srv/a", { exit_code: 0 })]), []);
 });
 
 test("a refused step is settled only when the same action succeeds later", () => {
@@ -188,11 +193,6 @@ test("an ordinary page whose address mentions a sign-in is not one that asks for
     [{ cause: "sign_in_needed", site: "docs.example.invalid" }]);
 });
 
-test("a page that asks for a sign-in names the site that was asked for, never the page", () => {
-  const url = "https://portal.example.invalid/reports/42?token=hidden";
-  const signIn = "https://login.identity.example.invalid/oauth2/authorize?x=1";
-  const cause = [{ cause: "sign_in_needed", site: "portal.example.invalid" }];
-  assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url: signIn, tab: "t1" }),
 test("a short page on an accounts host is a sign-in page only when it looks like one", () => {
   const url = "https://accounts.example.invalid/invoices/7", tab = "t1", cause = [{ cause: "sign_in_needed", site: "accounts.example.invalid" }];
   const invoice = "Invoice 7. Hosting, one month. 12.00 EUR. ".repeat(50).slice(0, 1_500);
@@ -205,6 +205,11 @@ test("a short page on an accounts host is a sign-in page only when it looks like
   assert.deepEqual(seen([opened, outline('[e1] textbox "Email or phone"\n[e2] button "Next"')]), cause);
 });
 
+test("a page that asks for a sign-in names the site that was asked for, never the page", () => {
+  const url = "https://portal.example.invalid/reports/42?token=hidden";
+  const signIn = "https://login.identity.example.invalid/oauth2/authorize?x=1";
+  const cause = [{ cause: "sign_in_needed", site: "portal.example.invalid" }];
+  assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url: signIn, tab: "t1" }),
     browse({ operation: "show", tab: "t1" }, { error: "nobody", not_executed: true, tab: "t1" })]), cause);
   assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url, tab: "t1", certificate_request: { site: "portal.example.invalid" } })]), cause);
   // The single sign-on finished by itself.

@@ -67,16 +67,28 @@ function causeOf(tool, result) {
 // Someone or a rule said no to this very action.
 const isRefusal = result => Boolean(result.approval_status || result.denied);
 
-const SCRIPT = /\.(?:ps1|cmd|bat|sh|py|m?js|cjs|rb|pl)$/;
-const INTERPRETER = /^(?:cmd|powershell|pwsh|(?:ba|z|da)?sh|py|python[\d.]*|node|ruby|perl)(?:\.exe)?$/;
+const SCRIPT = /\.(?:ps1|cmd|bat|sh|py|m?js|cjs|rb|pl)$/i;
+const INTERPRETER = /^(?:cmd|powershell|pwsh|(?:ba|z|da)?sh|py|python[\d.]*|node|ruby|perl)(?:\.exe)?$/i;
+
+const WINDOWS_NAME = /\\|^[a-z]:|\.(?:ps1|cmd|bat|exe)$/i;
+
+// A word of a command as a name: whole, as the same name in another folder is
+// another program. Upper and lower case differ only on Linux.
+function commandName(word) {
+  const name = word.replaceAll("\\", "/").replace(/^(?:\.\/+)+/, "");
+  return process.platform === "linux" && !WINDOWS_NAME.test(word) ? name : name.toLowerCase();
+}
 
 // What a command runs: its program, or the script an interpreter was given.
 // A line of several commands, or one that names neither, is only itself.
-function commandKey(command) {
+function commandKey({ command, cwd }) {
   const text = command.trim().replace(/^&\s*/, "").replace(/\d?>&\d/g, "");
-  const [program, ...rest] = (text.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(word => word.replace(/^["']|["']$/g, "").split(/[\\/]/).at(-1).toLowerCase());
-  const runs = !program || /[\n;|&]/.test(text) ? null : INTERPRETER.test(program) ? rest.find(word => SCRIPT.test(word)) : program;
-  return runs ? `runs:${runs}` : `command:${command.trim()}`;
+  const [program, ...rest] = (text.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(word => commandName(word.replace(/^["']|["']$/g, "")));
+  const runs = !program || /[\n;|&]/.test(text) ? null : INTERPRETER.test(program.split("/").at(-1)) ? rest.find(word => SCRIPT.test(word)) : program;
+  if (!runs) return `command:${command.trim()}`;
+  // A script named without its folder is the one in the folder it ran in.
+  const folder = SCRIPT.test(runs) && !/^(?:\/|~|[a-z]:)/i.test(runs) && typeof cwd === "string" ? fileKey(cwd) : "";
+  return `runs:${folder}:${runs}`;
 }
 
 // The whole path: a file of the same name in another folder is another file.
@@ -167,7 +179,7 @@ export function observeCauses() {
     // The same file may be read by another tool.
     const path = FILE_TOOLS.has(name) && (args.path || result.path);
     const key = typeof path === "string" && path ? fileKey(path)
-      : name === "run_shell" && typeof args.command === "string" ? commandKey(args.command) : target.action;
+      : name === "run_shell" && typeof args.command === "string" ? commandKey(args) : target.action;
     return note(causeOf(tool, result), [key], target);
   }
 
