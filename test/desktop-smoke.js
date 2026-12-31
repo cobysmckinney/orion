@@ -690,7 +690,10 @@ const askFor = (...rules) => writeFileSync(join(fixture, '.edith/approvals.json'
 // These are fixture settings, never inherited live credentials.
 for (const key of ['API_DIALECT', 'API_URL', 'API_KEY', 'MODEL', 'CONFIRM_TOOLS', 'MODEL_RUNTIME']) delete process.env[key];
 let lastWait = '';
-const timeout = setTimeout(() => { console.error(`Desktop smoke test timed out${lastWait ? ` waiting for: ${lastWait}` : ''}`); app.exit(1); }, 180000);
+// Ends a run that hangs. The longest mode takes about 155 s on a CI runner, so
+// this leaves room for a slow one; one step still fails after 10 s (until).
+const RUN_LIMIT_S = 300;
+const timeout = setTimeout(() => { console.error(`Desktop smoke test passed its limit of ${RUN_LIMIT_S} s${lastWait ? `, last waiting for: ${lastWait}` : ''}`); app.exit(1); }, RUN_LIMIT_S * 1000);
 let result = 1;
 try {
   if (process.argv.includes('--continuity')) holdDropReplies(ipcMain);
