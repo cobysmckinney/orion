@@ -3,7 +3,7 @@
 // host of the page it was done on, never a control's name, which is the
 // page's own text, nor what was typed. Every frame's steps are noted as they
 // finish, so a subagent's count, and so do those a compaction dropped.
-import { looksLikeSignIn } from "./sign-in-page.js";
+import { hasSignInPath, looksLikeSignIn } from "./sign-in-page.js";
 import { failedToolState, toolResultState } from "./tool-results.js";
 import { stopsForUser } from "./step-causes.js";
 
@@ -38,11 +38,12 @@ export function createBrowserSteps(earlier = []) {
   // What a step showed about the changes on its site, its own included. A
   // site can ask for the user before it does what it was told, so a change
   // that led to a sign-in, or whose site asked for one next, may not have
-  // been taken. from: the site the step was done on.
+  // been taken. from: the site the step was done on, which may have its
+  // sign-in at an address of its own (/login).
   function follow(tab, from, url, change, asksUser) {
     const site = hostOf(url), atSignIn = looksLikeSignIn(url);
     if (change) open.push({ tab, change });
-    if (asksUser || (atSignIn && site !== from)) {
+    if (asksUser || (atSignIn && (site !== from || hasSignInPath(url)))) {
       for (const item of open) if (item.change.site === from) item.change.uncertain = true;
     } else if (site && !atSignIn) open = open.filter(item => item.tab !== tab || item.change === change);
     sites.set(tab, site || from);

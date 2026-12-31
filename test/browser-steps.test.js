@@ -25,6 +25,8 @@ test("a change that ends at a sign-in is uncertain, and named by the site it was
   assert.deepEqual(lines([open(PORTAL), act("click", page(PORTAL, { certificate_request: { site: "portal.example" } }))]), ["click on portal.example?"]);
   assert.deepEqual(lines([open(PORTAL), act("click", page(PORTAL)), act("show", { not_executed: true, error: "nobody", tab: "t1", needs_user: { site: "portal.example" } }, { wait: true })]),
     ["click on portal.example?"]);
+  // The site's own sign-in, although the run then found a page that needs none.
+  assert.deepEqual(lines([open(PORTAL), act("click", page("https://portal.example/login")), open("https://portal.example/"), open(PORTAL, page("https://portal.example/login"))]), ["click on portal.example?"]);
   // In a window the click opened.
   for (const url of [SIGN_IN, "about:blank"]) {
     assert.deepEqual(lines([open(PORTAL), act("click", page(PORTAL, { opened_tabs: [{ tab: "t2", url }] })), [{ operation: "snapshot", tab: "t2" }, { ok: true, tab: "t2", url: SIGN_IN, content: "Sign in" }]]),
