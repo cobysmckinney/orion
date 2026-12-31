@@ -9,13 +9,13 @@
 // the document in the approval. Before anything is written, the document is
 // read back with the strict readers extract_document uses; a file they would
 // refuse or read differently is never saved.
-import { lstatSync, readFileSync, existsSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { basename, dirname, extname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { canonicalPath, resolveAbsPath, describeProtection } from "../paths.js";
 import { fileRevision } from "../file-writes.js";
 import { createWorkerQueue } from "../worker-queue.js";
-import { destinationRefusal, rememberDestination, replaceableFile, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
+import { destinationRefusal, existingFile, rememberDestination, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
 import { parseDocx } from "../docx-extraction.js";
 import { MAX_ITEMS, MAX_ITEM_CHARS } from "../ooxml-package.js";
 import { parseXlsx } from "../xlsx-extraction.js";
@@ -119,19 +119,6 @@ function readBackXlsx(bytes, cells, check) {
   return { cells: cells.length };
 }
 
-// What is at the destination now: null, or where and how to replace it.
-function existingTarget(path, format, overwrite) {
-  let entry;
-  try { entry = lstatSync(path); } catch (error) { if (error.code !== "ENOENT") throw error; }
-  if (!entry) {
-    if (!existsSync(dirname(path))) throw new Error(`The folder ${dirname(path)} does not exist. Create it with make_directory first.`);
-    return null;
-  }
-  if (!overwrite) throw new Error(`${path} already exists. Pass overwrite: true only if the user asked to replace it; otherwise choose another name.`);
-  return replaceableFile(path, { protectionOf: describeProtection, isKind: (writePath) => FORMATS[extname(writePath).toLowerCase()] === format,
-    extension: `.${format}`, refuse: (message) => { throw new Error(message); } });
-}
-
 // Recheck the destination without rebuilding the document.
 function plan(args = {}) {
   if (typeof args.path !== "string" || !args.path.trim()) throw new Error(`${TOOL} needs a path ending in .docx or .xlsx.`);
@@ -143,7 +130,8 @@ function plan(args = {}) {
   if (args.overwrite !== undefined && typeof args.overwrite !== "boolean") throw new Error("overwrite must be true or false.");
   const protection = describeProtection(path);
   if (protection) throw new Error(protection);
-  const existing = existingTarget(path, format, args.overwrite === true);
+  const existing = existingFile(path, { overwrite: args.overwrite === true, protectionOf: describeProtection,
+    isKind: (writePath) => FORMATS[extname(writePath).toLowerCase()] === format, extension: `.${format}` });
   return { path, format, existing };
 }
 

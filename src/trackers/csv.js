@@ -61,12 +61,17 @@ function csvCell(value, number = false) {
   return /[",\r\n]/.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell;
 }
 
+// header: column names; rows: text cells; isNumber(i): a column of decimals.
+export function csvText(header, rows, isNumber = () => false) {
+  const lines = rows.map(cells => cells.map((value, i) => csvCell(value, isNumber(i))).join(","));
+  return [header.map(name => csvCell(name)).join(","), ...lines, ""].join("\r\n");
+}
+
 export async function saveCsv(table, path, signal) {
   const target = exportTarget(table, path);
-  const header = table.columns.map(column => csvCell(column.name)).join(",");
-  const lines = table.rows.map(row => row.cells.map((value, i) => csvCell(value, table.columns[i].type === "number")).join(","));
+  const text = csvText(table.columns.map(column => column.name), table.rows.map(row => row.cells), i => table.columns[i].type === "number");
   try {
-    await writeDocumentBytes(target, [header, ...lines, ""].join("\r\n"), null, signal);
+    await writeDocumentBytes(target, text, null, signal);
   } catch (error) {
     signal?.throwIfAborted();
     const message = writeFailureMessage(error, { path: target, replacing: false });
