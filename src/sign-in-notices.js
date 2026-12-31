@@ -39,6 +39,13 @@ const saveMarks = change => store.updateAsync(saved => {
 
 const without = (marks, ids) => Object.fromEntries(Object.entries(marks).filter(([id]) => !ids.includes(id)));
 
+// The clock was set back since these were marked: they count from now.
+async function correctDates(now) {
+  const ahead = marks => Object.entries(marks).filter(([, mark]) => mark.at > now + SENDING_MS);
+  if (!ahead(marksOf(store.read())).length) return;
+  await saveMarks(marks => ({ ...marks, ...Object.fromEntries(ahead(marks).map(([id, mark]) => [id, { ...mark, at: now }])) }));
+}
+
 // The problems nobody was told about, now marked as being reported. A mark
 // that cannot be saved holds nothing back: twice is better than never.
 async function claim(problems, now) {
@@ -48,6 +55,7 @@ async function claim(problems, now) {
     return mark?.cause !== cause || (!mark.sent && now - mark.at >= SENDING_MS);
   };
   try {
+    await correctDates(now);
     if (!problems.some(isNew(marksOf(store.read())))) return [];
     await saveMarks(marks => {
       fresh = problems.filter(isNew(marks));
@@ -87,7 +95,9 @@ export async function signInsReported(problems, { now = Date.now() } = {}) {
 // Sign-ins confirmed to work: Map of account id -> when (ms).
 export async function signInsWork(confirmed) {
   const settled = marks => Object.keys(marks).filter(id => confirmed.get(id) >= marks[id].at);
+  if (!confirmed.size) return;
   try {
+    await correctDates(Date.now());
     if (!settled(marksOf(store.read())).length) return;
     await saveMarks(marks => {
       const ids = settled(marks);

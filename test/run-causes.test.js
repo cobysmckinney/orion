@@ -432,6 +432,24 @@ test("a sign-in that worked early in a run does not clear a problem found after 
   assert.equal(again, 0, "the mark is newer than the step");
 });
 
+test("a mark dated in the future counts from now", async () => {
+  const problem = [{ account: "microsoft", cause: "sign_in_expired" }];
+  const day = 24 * 60 * 60_000, later = Date.now() + day;
+  // Told while the clock was a day ahead; the sign-in works again since.
+  assert.equal(await reportSignIns(problem, async () => {}, { now: later }), true);
+  await signInsWork(new Map([["microsoft", Date.now() - 1_000]]));
+  assert.equal(await reportSignIns(problem, async () => {}), false, "it worked before the mark, as far as anyone knows");
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await signInsWork(new Map([["microsoft", Date.now()]]));
+  assert.equal(await reportSignIns(problem, async () => {}), true);
+  // One whose sender ended does not hold the notice back until then either.
+  removeTree(CONFIG_DIR);
+  void reportSignIns(problem, () => new Promise(() => {}), { now: later });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(await reportSignIns(problem, async () => {}, { now: later - day }), false);
+  assert.equal(await reportSignIns(problem, async () => {}, { now: later - day + 3 * 60_000 }), true);
+});
+
 test("every unattended run that finds a sign-in expired leads to one notice that says so", async () => {
   const runs = [create({ name: "Recurring" }), create({ name: "Once", schedule: "at 2099-01-01 09:00" }), createBot({ name: "On demand", mission: "Check the mail.", workspace })];
   for (const job of runs) {
