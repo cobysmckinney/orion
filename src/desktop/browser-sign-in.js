@@ -14,10 +14,12 @@ export const MAX_SIGN_IN_TRIES = 3;
 // Loads that one prompt may answer (a page's images from the same place).
 const MAX_JOINED = 100;
 
-// tabOf(id): the live tab showing the page with that webContents id, or null.
+// liveTabs(): the tabs with a page.
 // asked(tab): a tab has its first request. changed(): the panel is redrawn.
-export function createSignInRequests({ app, tabOf, asked, changed, record }) {
+export function createSignInRequests({ app, liveTabs, asked, changed, record }) {
   let nextRequest = 1;
+  // The tab showing the page with that webContents id.
+  const tabOf = (id) => (id === undefined ? undefined : liveTabs().find((tab) => tab.view.webContents.id === id));
 
   function settle(loads, ...credentials) {
     for (const { callback } of loads) {
@@ -53,10 +55,14 @@ export function createSignInRequests({ app, tabOf, asked, changed, record }) {
   app.on("login", onLogin);
 
   // A load ended without an answer (its frame or image was removed, or it was
-  // aborted): the prompt goes with the last load it was for.
+  // aborted): the prompt goes with the last load it was for. Electron no longer
+  // knows the page of a frame that is gone: then every tab waiting at that
+  // address is meant, as a request cancelled in vain only has to be made again.
   function loadGone({ webContentsId, url }) {
-    const tab = tabOf(webContentsId);
-    const request = tab?.signInRequests.find(({ loads }) => loads.some((load) => load.url === url));
+    for (const tab of webContentsId === undefined ? liveTabs() : [tabOf(webContentsId)]) if (tab) endLoad(tab, url);
+  }
+  function endLoad(tab, url) {
+    const request = tab.signInRequests.find(({ loads }) => loads.some((load) => load.url === url));
     if (!request) return;
     settle(request.loads.splice(request.loads.findIndex((load) => load.url === url), 1));
     if (request.loads.length) return;

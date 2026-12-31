@@ -32,6 +32,7 @@ import { desktopFixtureFolder, useDesktopFixture } from '../scripts/desktop-fixt
 import { dirname, join } from 'node:path';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 
 const REPLY = '## Ready\n\nA **clean** reply with [the docs](https://example.com/docs) and [bad](javascript:alert(1)).\n\n- First item\n- Second item\n\n' +
   '| Name | Count |\n| --- | ---: |\n| alpha | 1 |\n| beta | 2 |\n\n```js\nconst ready = true;\n```\n\n<img src=x onerror=alert(1)>';
@@ -1568,6 +1569,71 @@ try {
   // Compare the actual Electron sessions without reading a site's data.
   // Changing the computer must retire the old tabs, keep the draft and
   // restore the same folder and browser when switching back.
+  // Possible conflicts and Facts to check, through the real page and IPC.
+  async function checkMemoryReviews() {
+    const source = join(fixture, 'servers.csv');
+    writeFileSync(source, 'scanner,SCAN02\n');
+    const hash = createHash('sha256').update('scanner,SCAN01\n').digest('hex');
+    const text = 'Read from the server list.';
+    const wording = createHash('sha256').update(text).digest('hex').slice(0, 16);
+    const stated = ['type: fact', 'updated: ' + new Date().toISOString(), 'provenance: user-explicit'];
+    memoryFixture('scan-server', ['description: The compliance scanner runs on SCAN01', ...stated,
+      `source_file: ${JSON.stringify(source)}`, `source_hash: ${hash}`, 'source_at: 2026-09-10T10:00:00.000Z', `source_text: ${wording}`], text);
+    memoryFixture('scanner-host', ['description: The compliance scanner runs on SCAN02', ...stated], 'Said in the weekly review.');
+    await clickBot('#place-back');
+    await openPlace('memory');
+    const page = 'main[aria-label=Memory]';
+    const press = (within, label) => js(`[...document.querySelectorAll('${page} ${within} button')].find(button => button.textContent.trim() === '${label}').click()`);
+    await until(`document.querySelector('${page} .memory-status-actions')?.textContent.includes('Facts to check (1)')`);
+    await press('.memory-status-actions', 'Possible conflicts (1)');
+    const pair = page + ' [aria-label="Possible conflicts"] article';
+    await until(`document.querySelectorAll('${pair}').length === 1`);
+    assert.match(await js(`document.querySelector('${pair}').textContent`), /SCAN01[\s\S]*SCAN02|SCAN02[\s\S]*SCAN01/);
+    await js(`document.querySelector('${pair}').scrollIntoView({ block: 'center' })`);
+    await shot('memory-conflicts');
+    // Edit opens that memory's editor in the list; cancelling leaves the pair.
+    await press('[aria-label="Possible conflicts"]', 'Edit');
+    await until(`!!document.querySelector('${page} .memory-inline-editor') && !document.querySelector('${pair}')`);
+    await press('.memory-inline-editor', 'Cancel');
+    await press('.memory-status-actions', 'Possible conflicts (1)');
+    await until(`document.querySelectorAll('${pair}').length === 1`);
+    // The pair goes at once, and comes back when it could not be saved. A
+    // comparison that fails is not a list without conflicts.
+    const { forBot, keepMemoriesFromDesktop, memoryConflictsView } = await import('../src/desktop/data.js');
+    const answerWith = (channel, action) => { ipcMain.removeHandler(channel); ipcMain.handle(channel, (_event, ...args) => action(...args)); };
+    const list = `document.querySelector('${page} [aria-label="Possible conflicts"]').textContent`;
+    const saving = Promise.withResolvers();
+    answerWith('orion:memory-keep-both', () => saving.promise);
+    await press('[aria-label="Possible conflicts"]', 'Keep both');
+    await until(`!document.querySelector('${pair}')`);
+    saving.reject(new Error('The disk is full.'));
+    await until(`document.querySelectorAll('${pair}').length === 1`);
+    await until("document.querySelector('.toast[role=alert]')?.textContent.includes('The disk is full.')");
+    await js("document.querySelector('.toast[role=alert] button[aria-label=Dismiss]').click()");
+    await until("!document.querySelector('.toast')");
+    answerWith('orion:memory-keep-both', forBot(keepMemoriesFromDesktop));
+    await until(`![...document.querySelectorAll('${pair} button')].some(button => button.disabled)`);
+    answerWith('orion:memory-conflicts', () => { throw new Error('The comparison stopped.'); });
+    await press('[aria-label="Possible conflicts"]', 'Keep both');
+    await until(`${list}.includes('Couldn’t compare the memories')`);
+    assert.doesNotMatch(await js(list), /Every pair has been reviewed/);
+    answerWith('orion:memory-conflicts', forBot(memoryConflictsView));
+    await press('[aria-label="Possible conflicts"]', 'Try again');
+    await until(`${list}.includes('No possible conflicts')`);
+    await press('.memory-status-actions', 'Facts to check (1)');
+    const fact = page + ' [data-memory-name="scan-server"]';
+    await until(`document.querySelector('${fact} .row-title')?.textContent.includes('Source changed')`);
+    // The row opened for editing above stays open here.
+    if (await js(`document.querySelector('${fact} .row-head').getAttribute('aria-expanded') !== 'true'`)) await clickBot(`${fact} .row-head`);
+    await until(`document.querySelector('${fact} .row-facts')?.textContent.includes('servers.csv · Source changed')`);
+    await js(`document.querySelector('${fact}').scrollIntoView({ block: 'center' })`);
+    await shot('memory-facts-to-check');
+    await js(`[...document.querySelectorAll('${fact} button')].find(button => button.textContent.trim() === 'Still right').click()`);
+    await until(`document.querySelector('${page}').textContent.includes('Nothing left to check')`);
+    assert.deepEqual(await js('window.orion.memorySourceStates(null)'), { 'scan-server': 'same' });
+    for (const name of ['scan-server', 'scanner-host']) await js(`window.orion.deleteMemory(null, '${name}').then(() => true)`);
+  }
+
   async function checkMemoryReview(id, saved, before) {
     const { withBotKnowledge } = await import('../src/bot-knowledge.js');
     const { queueSuggestion } = await import('../src/learning/state.js');
@@ -5819,6 +5885,7 @@ try {
   await clickBot(tea + ' button[type=submit]');
   await until(`document.querySelector('${tea} .row-title').textContent.includes('Valid through 2099-03-12')`);
   assert.ok(await js("orion.memories(null).then(rows => rows.some(row => row.name === 'prefers-tea' && !row.expired && row.validThrough === '2099-03-12'))"));
+  await checkMemoryReviews();
   // Four current memories, including the newly accepted suggestion. The
   // earlier version is retained but is no longer a separate active memory.
   await clickBot('#place-back');

@@ -153,7 +153,7 @@ function suggest(change, allowed) {
 // reflection never saw (see resolveTarget), or of one learned with /learn, is
 // always queued for review.
 // Returns a result with a notice text, or { status: "rejected"|"skipped"|"deferred", reasons }.
-export function applyProposal(proposal, { mode, readMode = () => mode, policy, sessionId = "", skills = [], seenSkills = null,
+export function applyProposal(proposal, { mode, readMode = () => mode, policy, sessionId = "", source, skills = [], seenSkills = null,
   priorMemoryNames, reviewedMemories, expectedMemoryRevision, clearValidThrough = false, reviewed = false }) {
   if (!proposal || proposal.action === "none") return { status: "skipped", reasons: ["none"] };
   const skipped = () => ({ status: "skipped", reasons: ["off"] });
@@ -178,7 +178,7 @@ export function applyProposal(proposal, { mode, readMode = () => mode, policy, s
     try {
       // A guess, with the conversation it was taken from.
       saved = saveMemory({ ...target.memory, provenance: "inferred" },
-        { learnedFrom: sessionId || undefined, reviewedRevision: target.revision ?? null, keepPrevious: true, clearValidThrough,
+        { learnedFrom: sessionId || undefined, source, reviewedRevision: target.revision ?? null, keepPrevious: true, clearValidThrough,
           checkBeforeSave() { if (allowed() !== "auto") throw new Error("Learning preference changed."); } });
     } catch (error) {
       if (allowed() !== "auto") return propose();
@@ -246,7 +246,7 @@ function applySuggestion(suggestion, revision, validThrough) {
       return refused("memory", "stale", "This comparison is out of date. Review the latest copy on the Memory page.");
     }
     const memory = validThrough === undefined ? suggestion.memory : { ...suggestion.memory, valid_through: validThrough || undefined };
-    return applyProposal({ action: "save_memory", memory }, { mode: "auto", reviewed: true, sessionId: suggestion.sessionId, clearValidThrough: validThrough === "",
+    return applyProposal({ action: "save_memory", memory }, { mode: "auto", reviewed: true, sessionId: suggestion.sessionId, source: suggestion.source, clearValidThrough: validThrough === "",
       // Older suggestions may only have the revision shown on the page.
       expectedMemoryRevision: suggestion.expectedMemoryRevision ?? revision });
   }

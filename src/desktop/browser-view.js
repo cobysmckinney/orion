@@ -441,7 +441,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // --- HTTP and proxy sign-in (src/desktop/browser-sign-in.js) --------------
 
   const signIns = createSignInRequests({ app, record: recordDiagnostic, changed: () => { if (!disposed) publish(); },
-    tabOf: (id) => (id === undefined ? null : [...tabs.values()].find((tab) => livePage(tab) && tab.view.webContents.id === id) ?? null),
+    liveTabs: () => [...tabs.values()].filter((tab) => livePage(tab)),
     asked: (tab) => needsUser(tab, "sign-in") });
 
   // What a load was waiting for the user to answer goes with that load.

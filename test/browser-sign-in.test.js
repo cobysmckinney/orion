@@ -274,6 +274,12 @@ test("a prompt goes when the frame or image that asked is gone", { skip }, () =>
   ended("onErrorOccurred", tab.contents, b);
   assert.equal(tab.shown(), null);
   assert.deepEqual(asked.map(({ answers }) => answers), [[[]], [[]]]);
+  // Electron does not name the page of a frame that is already gone.
+  challenge(tab.contents, { url: a, details: frame });
+  ended("onErrorOccurred", { id: undefined }, b);
+  assert.ok(tab.shown());
+  ended("onErrorOccurred", { id: undefined }, a);
+  assert.equal(tab.shown(), null);
 }));
 
 // Any frame can ask. With the keyboard moved, the rest of a password typed in
@@ -323,6 +329,8 @@ test("closing Gizmo cancels what still waits", { skip }, async () => {
   await withBrowser("closing", async (browser) => {
     const tab = await openTab(browser, "https://closing.example/last");
     asked = challenge(tab.contents, { url: "https://closing.example/last" });
+    // Chromium can report the page gone only after the tabs are.
+    tab.contents.close = () => {};
   });
   assert.deepEqual(asked.answers, [[]]);
 });

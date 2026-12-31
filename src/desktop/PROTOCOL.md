@@ -471,7 +471,17 @@ accessing files. `skills(botId)` includes the built-in skills and that
 bot's personal skills. `memories(botId)`, `saveMemory(botId, fields)` and
 `deleteMemory(botId, name, revision?)` return that bot's memories, newest first:
 `{ name, description, type, updated, content, provenance, project, application,
-observedAt, validThrough?, expired?, status, replaces, replacedBy, learnedFrom, revision, undoVersion? }`.
+observedAt, validThrough?, expired?, status, replaces, replacedBy, learnedFrom, revision, undoVersion?, source?, confirmedAt?, conflictsWith?, recheck? }`.
+`source` is `{ file, at }` or `{ tool, at }`: where the fact was read, never its
+content. `memorySourceStates(botId)` answers `{ [name]: state }` for those with a
+file, off the main thread: `same`, `changed`, `missing` (not on this computer) or
+`unchecked` (too large or unreadable). Ask after showing the list.
+`revealMemorySource(botId, name)` shows that file in its folder; main takes the
+path from the memory. `conflictsWith` names active memories in the same scope
+that may disagree. `keepMemories(botId, name, revision, otherName, otherRevision)`
+stops listing a pair until either text changes. `recheck` marks a fact about a
+system or version that nobody confirmed for 180 days. `confirmMemory(botId,
+name, revision)` records that it is still right. Both return the memories.
 `validThrough` is the inclusive last local day (YYYY-MM-DD). A save omitting
 it keeps any existing date. An empty string clears it. Expiry does not alter
 replacement links or the user's automatic recall preference. `provenance` is
@@ -1393,6 +1403,11 @@ in main.
 | `relatedMemories(botId, query)` | `memory-related` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `query`: text of at most 512 characters, not blank | Invalid memory query. |
 | `saveMemory(botId, fields)` | `memory-save` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `fields`: an object | Invalid memory. |
 | `setMemoryRecall(botId, name, revision, enabled)` | `memory-recall` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters; `revision`: text of 64 to 64 characters; `enabled`: a boolean | Invalid memory preference. |
+| `memoryConflicts(botId)` | `memory-conflicts` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
+| `memorySourceStates(botId)` | `memory-sources` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
+| `revealMemorySource(botId, name)` | `memory-source-reveal` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters | Invalid memory. |
+| `confirmMemory(botId, name, revision)` | `memory-confirm` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters; `revision`: text of 64 to 64 characters | Invalid memory. |
+| `keepMemories(botId, name, revision, otherName, otherRevision)` | `memory-keep-both` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters; `revision`: text of 64 to 64 characters; `otherName`: text of 1 to 64 characters; `otherRevision`: text of 64 to 64 characters | Invalid memories. |
 | `deleteMemory(botId, name, revision?)` | `memory-delete` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters; `revision`: text of 64 to 64 characters (optional) | Invalid memory. |
 | `undoMemory(botId, name, version)` | `memory-undo` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text; `version`: a safe integer | Invalid memory. |
 | `skills(botId)` | `skills` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |

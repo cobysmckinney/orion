@@ -538,6 +538,8 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     useModel: guarded(useModel),
     memories: guarded(botId => botId ? [] : data.memories),
     trackers: { list: value(() => []) },
+    memoryConflicts: guarded(() => ({ pairs: [], more: false })),
+    memorySourceStates: guarded(() => ({})),
     relatedMemories: guarded(() => []), // The demo has no local embedding model.
     schedule: value(() => ({ ...data.schedule, background })),
     taskHistory: { view: value(() => ({ revision: null })), reset: refuse },
@@ -632,7 +634,7 @@ export const DEMO_REFUSES = Object.freeze([
   ...['show', 'reload', 'review', 'stage', 'saveComparison', 'refreshComparison', 'saveAs', 'open', 'reveal'].map(name => `artifacts.${name}`),
   'saveSettings', 'setLab', 'saveProvider', 'deleteProvider', 'enableProvider', 'setModelWindow', 'setBalancing', 'setQuotaFallback', 'refreshProviderCatalogs',
   'addPermission', 'removePermission', 'removeScopedPermission', 'movePermission', 'subagents.save', 'subagents.create', 'subagents.remove',
-  'saveMemory', 'deleteMemory', 'undoMemory', 'setMemoryRecall',
+  'saveMemory', 'deleteMemory', 'undoMemory', 'setMemoryRecall', 'confirmMemory', 'keepMemories', 'revealMemorySource',
   ...['read', 'choose', 'create', 'change', 'exportCsv'].map(name => `trackers.${name}`),
   ...['undo', 'restore', 'archive', 'unarchive', 'decide', 'source', 'edit', 'pstackCatalog', 'pstackPreview', 'pstackInstall',
     'forgetLegacyRoles', 'forgetGroupDuties', 'manageProcedure'].map(name => `learning.${name}`),

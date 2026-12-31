@@ -1367,7 +1367,8 @@ for (const mode of ["native", "bridge"]) {
 }
 
 test("@All fits a full bridge batch even when each control character expands into a JSON escape",
-  async t => longBroadcast(t, 16, { mode: "bridge", fill: "\u0001" }));
+  // The fixed prompt and the workspace path, longer on Windows, take part of it.
+  async t => longBroadcast(t, 16, { mode: "bridge", fill: "\u0001", limit: 49_198 + 600 }));
 
 for (const mode of ["native", "bridge"]) {
   for (const tight of [true, false]) {
