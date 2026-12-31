@@ -14,6 +14,7 @@ import './app-directory.css';
 import './place-dialog.css';
 import './bot-panel.css';
 import './trackers.css';
+import './shared-results.css';
 import './bot-groups.css';
 import { watchTyping } from './focus-policy.js';
 

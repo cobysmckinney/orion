@@ -30,7 +30,10 @@
 //                                     returns elevated: true marks one call the same way).
 //                approval: "always"   every call asks (no Always allow); only a deny
 //                                     rule wins. "never": allowed unless a rule or a
-//                                     risk finding says otherwise. Or (args) => one
+//                                     risk finding says otherwise. "granted": the user
+//                                     allowed it in the tool's own settings, so it runs
+//                                     unattended too, unless a rule asks or denies, or
+//                                     the administrator requires approval. Or (args) => one
 //                                     of those or nothing, for a tool whose operations
 //                                     differ (the browser's bookmark never asks).
 //                approvalDetail(args, context) → { approval_text, risk? } | null: the
@@ -70,7 +73,7 @@
 //                notebook), so they never leave a task with an unverified action.
 //   readOnly:   names of its tools that never change anything (may run in parallel)
 //   handlers:    { toolName: (args, context) => result } where context has
-//                { signal, state, featureStates, agentId, ui, headless, allows, prompt, holdDeadline, subagent, chatId, replyId, model };
+//                { signal, state, featureStates, agentId, ui, headless, allows, access, prompt, holdDeadline, subagent, chatId, replyId, model };
 //                state is this chat's feature state, featureStates every
 //                feature's state, ui the chat's UI (for secure prompts),
 //                headless() is true in scheduled runs, subagent is true when
@@ -82,6 +85,7 @@
 //                ui prompt method directly); holdDeadline() holds the
 //                deadline while a call waits on the user outside a ui
 //                prompt (a browser hand-off) and returns its release;
+//                access is what requiredGroups gets below;
 //                chatId is the desktop chat the call is for (assigned by
 //                the host; null outside the desktop), for state kept per
 //                chat such as the browser's tabs. replyId is the host's
@@ -145,7 +149,8 @@
 //                bounded time, before its agent quits (settleFeatureStates); a chat
 //                that closes does not wait, and disposeState cancels the work.
 //   turnNotes(state, turn):    { title: text } added to GIZMO TURN CONTEXT, optional;
-//                turn is { userText, skills } (the current message, the chat's skills).
+//                turn is { userText, skills, access } (the current message, the
+//                chat's skills, and access as for requiredGroups).
 //                Turn notes go at the end of the request, never in its cached prefix.
 //   memoryNotes(state, turn):  recall notes for { userText, skills, memories, onRecall }.
 //                Runs again after a task update or a change to saved memories.
@@ -201,7 +206,9 @@
 //                browser's tools for a website task). request is the same, or a
 //                scheduled task's instruction without the text around it. A group for an account
 //                loads only when it is connected and this bot may use it:
-//                access is { headless(), allows(name, args), offers(name) }.
+//                access is { headless(), allows(name, args), offers(name), run }.
+//                run is { task, started } in a scheduled run, set by the host:
+//                the task's (or bot's) id and the run's start. Otherwise null.
 //                Loading a group grants nothing. Every call is still checked.
 //   groupReady(state, access): optional. false when the feature's group cannot
 //                be used now (no connected account), so it is not loaded
@@ -289,6 +296,7 @@ import gizmoOpen from "./gizmo-open.js";
 import gizmoChange from "./gizmo-change.js";
 import conversations from "./conversations.js";
 import stigChecklists from "./stig-checklists.js";
+import sharedResults from "./shared-results.js";
 import { loadWindowsAdminPack } from "./windows-admin.js";
 import { declareInteractiveWebRoute } from "../web-routing.js";
 import { declareToolPresentations } from "../tool-presentation.js";
@@ -305,7 +313,7 @@ const admin = await loadWindowsAdminPack();
 // is first: its "batch" group keeps its place at the top of the catalog.
 // New features go last, so the tools before them keep their place.
 const ALL_FEATURES = [batchLedger, shellSession, admin.scriptCheck, admin.health, admin.windowsEvents, learning,
-  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps, optionalSkills, feedback, trackers, gizmo, gizmoOpen, gizmoChange, conversations, stigChecklists].filter(Boolean);
+  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps, optionalSkills, feedback, trackers, gizmo, gizmoOpen, gizmoChange, conversations, stigChecklists, sharedResults].filter(Boolean);
 
 // Whether a feature declaration supports a platform (see `platforms` above).
 export function supportsPlatform(feature, platform = process.platform) {
@@ -546,11 +554,11 @@ export function groupUsable(id, access, { states = {}, features = activeFeatures
 // Handlers bound to one agent's feature state. extras: { ui, headless, taskId,
 // callModel, prompt, holdDeadline } where taskId() returns the active task's id (or null) at call time
 // and prompt is the agent's promptSerially (src/agent/agent-state.js).
-export function bindFeatureHandlers(states, agentId, { ui = null, headless = () => false, allows, callModel, model, taskId = () => null, prompt = (show) => show(), holdDeadline = () => () => {} } = {}) {
+export function bindFeatureHandlers(states, agentId, { ui = null, headless = () => false, allows, access, callModel, model, taskId = () => null, prompt = (show) => show(), holdDeadline = () => () => {} } = {}) {
   const bound = {};
   for (const feature of FEATURES) {
     for (const [name, handler] of Object.entries(feature.handlers ?? {})) {
-      bound[name] = (args, context = {}) => handler(args, { ...context, state: states[feature.name], featureStates: states, agentId, ui, headless, allows, callModel, model, prompt, holdDeadline, taskId: taskId() });
+      bound[name] = (args, context = {}) => handler(args, { ...context, state: states[feature.name], featureStates: states, agentId, ui, headless, allows, access, callModel, model, prompt, holdDeadline, taskId: taskId() });
     }
   }
   return bound;

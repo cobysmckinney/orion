@@ -32,8 +32,11 @@ import { readScheduledResult } from "../task-results.js";
 import { assessEvent, watchEvent, watchEventDefinition } from "../event-tool.js";
 import { eventLabel, isEventTask } from "../event-task.js";
 import { RUNS_KEPT_PER_JOB } from "../run-report-text.js";
-import { readJobs, SCHEDULE_TOOL_DEFINITIONS, scheduleTaskTool, listScheduledTasksTool, cancelScheduledTaskTool, updateScheduledTaskTool, jobModeFromChat, newJobApproval, assessTaskTiming } from "../schedule.js";
+import { findJob, readJobs, SCHEDULE_TOOL_DEFINITIONS, scheduleTaskTool, listScheduledTasksTool, cancelScheduledTaskTool, checkCancellation, updateScheduledTaskTool, jobModeFromChat, newJobApproval, assessTaskTiming } from "../schedule.js";
 import { removeScheduledJob } from "../scheduler.js";
+import { sharingLoss } from "../shared-result-limits.js";
+import { publishedBy, sharingCheck } from "../shared-results.js";
+import { visibleLine } from "../visible-text.js";
 import { botChatField } from "./session-fields.js";
 import { toolDefinition as definition, param } from "./tool-definition.js";
 
@@ -51,6 +54,7 @@ const suggestionNotice = "Ask your AI provider to read the saved instructions an
 // Approval and execution receive the same call's argument object. Keep
 // the review there only, out of history and out of the model's control.
 const deletionReviews = new WeakMap();
+const cancelReviews = new WeakMap();
 const notebookReviews = new WeakMap();
 
 const definitions = [
@@ -124,10 +128,12 @@ const definitions = [
     approval: "always",
     approvalDetail: args => {
       const bot = requireBot(args.id);
-      const check = botRemovalCheck(bot);
+      const shared = publishedBy()(bot.id);
+      const check = botRemovalCheck(bot, undefined, undefined, sharingCheck(bot.id, shared.map(({ id }) => id)));
       const count = check();
+      const loss = sharingLoss(shared);
       deletionReviews.set(args, check);
-      return { approval_text: `Delete ${bot.name} and its ${count} scheduled ${count === 1 ? "task" : "tasks"}? Its notebook, personal skills, memories, trackers and run records will also be removed. Saved messages stay on disk.` };
+      return { approval_text: `Delete ${visibleLine(bot.name, MAX_NAME_CHARS)} and its ${count} scheduled ${count === 1 ? "task" : "tasks"}? Its notebook, personal skills, memories, trackers and run records will also be removed. Saved messages stay on disk.${loss && `\n\n${loss}`}` };
     },
   }),
 ];
@@ -137,6 +143,22 @@ definitions[0].approvalDetail = (args = {}, context) => {
     templateSpecialty(args.mission) || (args.suggest_specialty === true ? suggestionNotice : "");
   return newJobApproval({ name: args.name, schedule: args.schedule, instruction: args.mission, specialty }, context);
 };
+// Deleting a task that publishes takes its shared results from other bots, so
+// the user always confirms it. Any other task follows the approval rules.
+const cancelTask = {
+  approval: args => (publishedBy()(args.id).length ? "always" : undefined),
+  approvalDetail: args => {
+    const shared = publishedBy()(args.id);
+    cancelReviews.set(args, sharingCheck(args.id, shared.map(({ id }) => id)));
+    const name = visibleLine(findJob(args.id)?.name, MAX_NAME_CHARS) || args.id;
+    return shared.length ? { approval_text: `Delete the scheduled task ${name}?\n\n${sharingLoss(shared)}` } : null;
+  },
+};
+// A task this bot cannot delete is refused before the user is asked.
+function assessCancellation({ id } = {}, owner) {
+  try { checkCancellation(id, findJob(id), owner); return null; }
+  catch (error) { return { invalid: true, blocked: { error: error.message, not_executed: true } }; }
+}
 // Subagents never create, change, run or delete bots (src/features/index.js).
 for (const entry of definitions) if (entry.function.name !== "bot_list" && entry.function.name !== "bot_get") entry.subagents = false;
 
@@ -315,7 +337,12 @@ const handlers = {
 handlers.schedule_task = scheduleTaskTool;
 handlers.watch_event = watchEvent;
 handlers.update_scheduled_task = (args, context) => updateScheduledTaskTool(args, context.state?.botId);
-handlers.cancel_scheduled_task = (args, context) => cancelScheduledTaskTool(args, removeScheduledJob, context.state?.botId);
+handlers.cancel_scheduled_task = (args, context) => {
+  // Without a prompt no shared result was named, so there must be none.
+  const checkSharing = cancelReviews.get(args) ?? sharingCheck(args.id, []);
+  cancelReviews.delete(args);
+  return cancelScheduledTaskTool(args, removeScheduledJob, context.state?.botId, checkSharing);
+};
 
 // Defense in depth: the dispatcher already assessed the call.
 for (const name of UNATTENDED_REFUSED) {
@@ -460,12 +487,13 @@ export default {
     about: "Create and change bots, scheduled tasks and event triggers, and read their results.",
   },
   // One-off scheduled tasks share the bots' schedule store and tool group.
-  definitions: [...definitions, ...SCHEDULE_TOOL_DEFINITIONS],
+  definitions: [...definitions, ...SCHEDULE_TOOL_DEFINITIONS.map(entry => entry.function.name === "cancel_scheduled_task" ? { ...entry, ...cancelTask } : entry)],
   readOnly: ["bot_list", "bot_get", "list_scheduled_tasks", "read_scheduled_result"],
   handlers: { ...handlers, list_scheduled_tasks: listScheduledTasksTool, read_scheduled_result: readScheduledResult },
   assess: Object.fromEntries(UNATTENDED_REFUSED.map(name => [name, (args, options) =>
     assessUnattended(name, args, options) ?? (name === "watch_event" ? assessEvent(args)
-      : name === "schedule_task" || name === "update_scheduled_task" ? assessTaskTiming(args, name === "update_scheduled_task") : null)])),
+      : name === "schedule_task" || name === "update_scheduled_task" ? assessTaskTiming(args, name === "update_scheduled_task")
+      : name === "cancel_scheduled_task" ? assessCancellation(args, options?.featureStates?.bots?.botId) : null)])),
   context: botsContext,
   guidance: "For scheduled results use list_scheduled_tasks and read_scheduled_result. For this bot use schedule_task for times, watch_event for new files, mail, Linear status changes or task results. Confirm what to do. " +
     "Use bot_create for a separate specialist. For requested standing instructions use bot_get, then bot_notebook with the full updated notebook.",

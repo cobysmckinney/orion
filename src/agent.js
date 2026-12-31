@@ -114,6 +114,7 @@ function connectDiagnostics(ctx) {
 //   scheduledJob            the scheduled task or bot an unattended run is for:
 //                           its recovery checkpoints are marked with it, so
 //                           History treats them like the run's saved session
+//   scheduledStarted        when that run started, as an ISO time
 //   scheduledPrompt         the original assignment for fact retrieval,
 //                           without notebook, chat, task history or run instructions
 //   usedToolGroups          tool groups the task's earlier runs used, loaded

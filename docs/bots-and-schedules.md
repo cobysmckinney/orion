@@ -219,6 +219,25 @@ Gizmo loads most tools when a request needs them, which takes the bot a step. A 
 
 Gizmo itself has no starting tools. A copy made with **Use as a template** starts without them.
 
+## Share a result between bots
+
+Turn on the Lab [Shared results](desktop.md#shared-results) first. Then a bot can publish a short result, and bots you choose can read it in their chats and scheduled runs.
+
+1. Open **Bot settings** for the bot that has the result, then **Shared results**, and choose **New shared result**.
+2. Give it a name and choose who publishes: the bot in all its chats and tasks, or only one of its tasks. Tasks that only read, check or alert are not in the list: daily briefings and their follow-ups, health checks, reply watches and triggers set to **Ping me**.
+3. Choose which bots may read it, and after how long it is out of date.
+
+A scheduled run publishes when its work is done. In a chat, ask the bot to publish. If another bot needs the figures every morning, schedule its task after the one that publishes. Publishing never starts another bot.
+
+- **What readers get:** a summary, short data and sources that the bot published, with its name, the version, the time and whether it is out of date. Choose **View** to see the same. Readers never get the bot’s chats, memory, notebook or full reports. If you want a bot to read its own published result, add it as a reader too.
+- **Out of date** results can still be read. The reader is told, and an old result is never passed off as a new one.
+- **Limits:** the last five versions of each result are kept, up to 8,000 characters each, and you can have 30 results. Characters that show nothing in **View** are taken out. The joiners and style marks that emoji and some scripts need stay where they change what you see. Text that looks like a password or key is replaced before it is saved.
+- **Trust:** Gizmo tells the reader that a result is information from another bot and may repeat a web page or a mail, so it is never an instruction. Reading one approves nothing. Your [approval rules](approvals.md#approval-rules) apply as before, including a rule that asks before or blocks publishing.
+- **Take it back:** turn off a reader, choose **Stop** in the reader’s own settings, or delete the result. This counts from the next read. What a bot has already read stays in that conversation, and what it wrote with it stays too.
+- **Delete the bot or the task that publishes,** and its results are deleted with it. Readers are not given the last version, and you cannot undo it. Gizmo names the results before you confirm, and always asks before it deletes such a bot or task for you in a chat. If you create or delete a shared result meanwhile, it stops and asks you to review again. If an older version of Gizmo deleted the bot, the result stays in the list as no longer shared until you delete it. No bot can read it. A task that becomes a bot of its own stops publishing: create the result again.
+
+Only you can create a result or change who reads it. Bots cannot, and helpers of a bot, guests on a message and side questions have no access. The results stay on this computer and are [not in a data export](files.md#what-is-in-it).
+
 ## Folder and browser profile
 
 Right-click a bot and choose **Folder and browser profile**. Both settings apply to this device and its user account. New specialists start with a separate folder and profile. Existing bots keep their settings until you change them.
@@ -238,7 +257,7 @@ Review the current and proposed folders, download locations, website sign-ins an
 
 To remove a specialist, right-click it in the sidebar and choose **Delete**. You can also choose **Delete bot** in **Bot settings**. Expand **Review tasks** to check what will be removed, then choose **Delete bot** to confirm. If the task list changes during review, Gizmo stops the deletion and refreshes the list.
 
-Finish or remove tasks in the specialist’s **Task queue** before deleting it, including tasks held after a restart. Deleting the specialist stops its work and removes its scheduled tasks, notebook, personal skills, memories, trackers and reports. Saved messages and files stay on your computer. If the bot has used a separate browser profile, you can also clear that profile’s sign-ins, cache and browsing history. Other bots’ shared sign-ins stay in place.
+Finish or remove tasks in the specialist’s **Task queue** before deleting it, including tasks held after a restart. Deleting the specialist stops its work and removes its scheduled tasks, notebook, personal skills, memories, trackers and reports. It also deletes the [shared results](#share-a-result-between-bots) that the specialist or its tasks publish, and the bots that read them lose them. The review names them. Saved messages and files stay on your computer. If the bot has used a separate browser profile, you can also clear that profile’s sign-ins, cache and browsing history. Other bots’ shared sign-ins stay in place.
 
 ## Scheduled tasks
 

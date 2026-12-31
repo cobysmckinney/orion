@@ -41,4 +41,7 @@ export const LABS = Object.freeze([
   { id: "stig-checklists", name: "STIG checklists",
     description: "Lets Gizmo read and update STIG checklists, sending what it reads to your AI provider.",
     issue: 1612, since: "27.3", review: "2027-03-31" },
+  { id: "shared-results", name: "Shared results",
+    description: "Lets a bot or task you choose publish a result that other bots you choose can read.",
+    issue: 1605, since: "27.3", review: "2027-03-31" },
 ]);
