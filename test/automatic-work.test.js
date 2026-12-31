@@ -736,6 +736,22 @@ for (const outcome of ["Interrupted", "Crashed", "Timed out"]) {
   });
 }
 
+test("a memory names the run it was saved in only while the bot may recall that run (#1615, #1549)", async t => {
+  const { withBotKnowledge } = await import("../src/bot-knowledge.js");
+  const { memorySearchTool, saveMemory } = await import("../src/memory.js");
+  const { listSessions } = await import("../src/sessions.js");
+  const bot = make({ mission: "Summarize the quarterly budget notes." });
+  const id = await silentRun(t, bot, "Interrupted", missionFor(bot));
+  const { conversationId } = listSessions().find(entry => entry.id === id);
+  const source = () => withBotKnowledge(bot.id, async () =>
+    (await memorySearchTool({ name: "budget-server" }, { signal: new AbortController().signal })).memories[0].source);
+  withBotKnowledge(bot.id, () => saveMemory({ name: "budget-server", description: "Budget server", type: "fact", content: "It is FIN01.", provenance: "inferred" },
+    { learnedFrom: conversationId || id }));
+  assert.equal(await source(), "conversation " + id);
+  updateBot(bot.id, { mission: "Only list the action items." });
+  assert.equal(await source(), undefined);
+});
+
 test("a session saved before it named its automatic run needs a run record that permits it (#1549)", async () => {
   const { saveSession } = await import("../src/sessions.js");
   const { bot, key, save } = await finishedRun(0);

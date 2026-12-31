@@ -28,15 +28,39 @@ This works best with short English phrases. Queries containing numbers or longer
 
 Retrieval runs locally using a small model included with Gizmo. It makes no additional model request and writes no index to disk. As with the memory index, the excerpts selected for a chat go to your configured chat model. See [the design comparison](memory-recall.md) for the tradeoffs.
 
-A memory can replace another: an entry stays hidden while the one that replaced it exists, however long the chain. Deleting the current end of a chain makes the entry it replaced current again, and `memory_delete` says so; deleting an entry from the middle keeps the older ones hidden. Memories that contradict a new observation are not invalidated automatically.
+A memory can replace another: an entry stays hidden while the one that replaced it exists, however long the chain. Deleting the current end of a chain makes the entry it replaced current again, and `memory_delete` says so; deleting an entry from the middle keeps the older ones hidden.
 
-The desktop Memory page marks each memory "You told Gizmo" or "Gizmo inferred", shows the project or application it applies to, and keeps replaced memories in a folded list. A memory the learning loop saved records the conversation it came from (`learned_from` in its file), which the page can open, and its chat notice has Undo. What you type or edit on the page is saved as your own statement.
+The desktop Memory page marks each memory "You told Gizmo" or "Gizmo inferred", shows the project or application it applies to, and keeps replaced memories in a folded list. A memory saved in a chat or scheduled run, or by the learning loop, records the conversation it came from (`learned_from` in its file), which the page can open. The learning loop’s chat notice has Undo. What you type or edit on the page is saved as your own statement.
 
 When Gizmo suggests replacing a memory, compare the full current and proposed text under **Pending changes** on **Memory** or on the bot’s **Skills** page. Choose **Replace memory** or **Reject**. Even in Auto, the original stays active until you approve. The replacement keeps the project and application limits of the original. If it changed in the meantime, Gizmo leaves the newer copy alone.
 
 Open the updated memory and choose **Undo memory update** to restore the previous version while the update is still current. An update under the same name keeps one prior copy in the file’s header, outside recall. Editing or forgetting the memory removes that copy. A replacement under a new name leaves the original in the replaced list.
 
 Choose **Review inferred** to check what Gizmo learned. Filter by source or scope, sort by date or summary, and expand an entry to confirm, correct, copy or forget it. Editing keeps the original file name, scope and replacement links. If another window changes a memory while you are editing, review the newer copy before saving. When forgetting a memory restores an older one, the notice lets you review or forget that entry too.
+
+### Possible conflicts
+
+When Gizmo saves a memory, it looks for active memories of the same bot, project and app that seem to give another answer, such as “The compliance scanner runs on SCAN01” and “… runs on SCAN02”. It returns up to three close memories with the save. In a chat, Gizmo then shows you both facts and asks which is right, if they really disagree. A scheduled run keeps both and asks nothing.
+
+**Possible conflicts** on the Memory page lists the pairs in full, 100 at a time, and says when there are more. Edit or forget one, or choose **Keep both**. A pair you keep comes back, there or in a chat, only if one of the two changes. Gizmo never deletes, hides or merges a memory because it looks similar to another, and it keeps using both until you decide.
+
+The comparison uses the words alone. It runs on this computer and makes no extra model request. It prefers to miss a conflict over warning about two facts that agree. Facts about different environments, such as a production and a reporting database, are not compared; a fact that names none counts as production. Expect a wrong pair now and then, and some conflicts that are missed. In an independent check with 19 ordinary notes and 8 real conflicts, it found 6 and paired none wrongly. The [conflict tests](../test/memory-conflicts.test.js) use 239 made-up memories by the author of the rules, where it does better than you should expect.
+
+### Where a memory came from
+
+Each memory saved in a chat or scheduled run records its conversation. For a fact that Gizmo read in a file, it also records the file’s path and a SHA-256 digest. For a fact from a command or another tool, it records the tool’s name and the time. It never records file text, the command or its output. Gizmo names the source itself, so treat it as a pointer, not as proof. New wording without a source drops the old one.
+
+The Memory page shows the source of an open memory, with **Open the conversation** and **Show file in folder** while they exist. **Source changed** marks a memory whose file no longer has the same content. A file that is not at its recorded place reads “Not on this computer”: it was moved or deleted, or the memory came from another computer. A different file at the same path there reads as changed.
+
+Gizmo records and checks only regular files on this computer’s own fixed disks. It never contacts another computer to check a source, so it leaves out network shares, mapped network drives, removable drives, disks mounted in a folder and links that lead to one. It also leaves out a file in a folder that a Block or Ask rule for every tool or for `memory_save` covers, also through a link. A memory can still name such a path, from an import or an earlier rule. It then reads “Not checked”, like a file over 32 MB and a cloud file that is not downloaded. A file under 512 bytes in a cloud folder such as OneDrive also reads “Not checked” on Windows and macOS when it takes up no space of its own on the disk, because it can’t be told apart from one that is not downloaded. Another cloud drive’s file that small is recognized on Windows only if it is marked offline.
+
+Files are read only when you open the Memory page, when you choose **Still right**, or when Gizmo saves or reads that memory. Gizmo then sees one short line with the source. The memory index does not hold it, and diagnostics never include the path.
+
+An export for another computer (Settings, Data, or `gizmo export`) includes these records: the paths and digests of source files, tool names and conversation ids. Keep that in mind before you share its folder.
+
+### Facts to check
+
+**Facts to check** lists the memories whose file changed, and facts about systems and versions that nobody has confirmed for 180 days. Choose **Still right**, **Update** or **Delete**. Preferences, facts about you and facts with a last day are not listed for their age. Age alone never hides or expires a memory, and Gizmo sends no reminders about it.
 
 ## Plans and notes
 

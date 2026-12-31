@@ -1108,6 +1108,11 @@ function installDataHandlers(scheduler) {
   handle('memory-save', data.forBot(data.saveMemoryFromDesktop));
   handle('memory-recall', data.forBot(data.recallFromDesktop));
   handle('memory-delete', data.forBot((name, revision) => data.deleteMemoryFromDesktop(name, undefined, revision)));
+  handle('memory-conflicts', data.forBot(data.memoryConflictsView));
+  handle('memory-sources', data.forBot(data.memorySourceStates));
+  handle('memory-source-reveal', data.forBot(async name => { shell.showItemInFolder(await data.memorySourceFile(name)); return true; }));
+  handle('memory-confirm', data.forBot(data.confirmMemoryFromDesktop));
+  handle('memory-keep-both', data.forBot(data.keepMemoriesFromDesktop));
   handle('memory-undo', data.forBot(data.undoLearnedMemoryFromDesktop));
   async function chooseEventFolder() {
     const { canceled, filePaths } = await dialog.showOpenDialog(window, {
