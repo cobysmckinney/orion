@@ -81,7 +81,8 @@ Before broad deployment, use a managed test computer and a disposable account wi
 | --- | --- |
 | Fresh install and upgrade | An ordinary user can launch the approved runtime. The version reported to deployment tools agrees with the active release. Existing chats and settings survive an upgrade. |
 | Restrictions | A blocked tool stays unavailable. A required approval still appears with Auto and an allow rule. An unattended call is refused. Removing a restriction takes effect after restart. |
-| Browser sign-in | On a domain-joined computer, a listed site signs in with Kerberos or NTLM. A site that is not listed, a subdomain and a redirect to one ask for a name and password. Record separately whether security keys, Windows Hello and device-based conditional access work. |
+| Windows sign-in | On a domain-joined computer, open sites that use Kerberos and sites that use NTLM, with hosts that are and are not on the allowed list, directly and through the company proxy. Only listed hosts get the Windows sign-in; the proxy itself may get it too, as in Edge. Any other host, also a subdomain or one a listed site redirects to, asks for a name and password. |
+| Browser sign-in | Record separately whether security keys, Windows Hello and device-based conditional access work. |
 | Microsoft 365 | Use a test tenant to check the configured cloud and permissions. Verify the recipient list and file before any share and confirm that denying it leaves the item private. |
 | Recovery | Stop an in-progress task, reopen the app and inspect uncertain effects before continuing. Exercise signed rollback and verify the older build can open the same data. |
 | Support | Verify accessibility with the assistive technologies in use, review local diagnostic contents and confirm how to collect a report with the user's consent. |
