@@ -51,7 +51,7 @@ export function learnStandards(source) {
 const PROBLEM_TEXT = {
   secret: "it contains what looks like a password, key or token. Remove it and say where the user keeps it instead",
   orion_settings: "it refers to Gizmo's own settings or permission files, which a skill may not change",
-  metadata_block: "it contains a skill metadata block, which /learn skills do not use",
+  metadata_block: "it contains a skill metadata block, which saved skills do not use",
   control_characters: "it holds control characters (such as terminal color codes). Remove them",
 };
 

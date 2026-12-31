@@ -74,6 +74,15 @@ export function declareCommandTools(definitions = []) {
   }
 }
 
+// Arguments that are paths in one tool only (pathArguments on its
+// definition), beside PATH_FIELDS. Declared by src/features/index.js for
+// Gizmo's own tools: a custom tool's definition is never asked, and no
+// declaration takes a field out of the general lists.
+const PATH_ARGUMENTS = new Map();
+export function declarePathArguments(definitions = []) {
+  for (const { pathArguments, function: tool } of definitions) if (pathArguments) PATH_ARGUMENTS.set(tool.name, pathArguments);
+}
+
 // What a call that asks will do, in plain words (src/approval-effect.js):
 // { kind, title, what, where, undo, undoable, count? }, or null for a tool
 // Gizmo cannot describe, which keeps its usual approval text. detail: the
@@ -83,7 +92,7 @@ export function approvalEffect(tool, { detail, risk, shell, workspace, location 
 }
 export { modelReason };
 
-const PATH_FIELDS = ["path", "filename", "source", "destination", "cwd"];
+const PATH_FIELDS = ["path", "filename", "source", "destination", "cwd", "output_path"];
 const RULE_FIELDS = new Set(["tool", "decision", "command", "path", "operation", "cwd", "scripts", "note"]);
 // Allow rules read from the file. Deny and ask rules are not limited: leaving
 // one out could only let more through.
@@ -113,11 +122,11 @@ function readStoredApprovals(path) {
     const kept = incident.kept ? ` The file is kept as ${incident.kept}.` : "";
     warnings.unshift(`approvals.json could not be read (${problem ?? "damaged"}). ${using}${kept}`);
   }
-  if (recovering) warnings.push("Tools are blocked. Review the recovery rule in Settings, Rules.");
+  if (recovering) warnings.push("Tools are blocked. Review the recovery rule in Settings, Permissions.");
   if (invalid) {
     // Keep every original entry editable, including the broken one. A valid
     // allow must never win simply because a block could not be compiled.
-    warnings.push("Tools are blocked until you fix or remove the invalid rules in Settings, Rules.");
+    warnings.push("Tools are blocked until you fix or remove the invalid rules in Settings, Permissions.");
     return { data, intact, warnings, rules: [blockAll()] };
   }
   return { data, intact, warnings, rules };
@@ -234,7 +243,7 @@ export function parseRules(value) {
   if (problems.length > MAX_RULE_WARNINGS) warnings.push(`approvals.json: ${problems.length - MAX_RULE_WARNINGS} more rules ignored for problems like these.`);
   if (allowRules > MAX_ALLOW_RULES) {
     warnings.push(`approvals.json has ${allowRules} allow rules; only the first ${MAX_ALLOW_RULES} are read, so the last ${allowRules - MAX_ALLOW_RULES} are ignored `
-      + "and what they allowed asks again. Block and ask rules are all read. Remove allow rules you no longer need in Settings, Rules.");
+      + "and what they allowed asks again. Block and ask rules are all read. Remove allow rules you no longer need in Settings, Permissions.");
   }
   return { rules, warnings, invalid: problems.length > 0 };
 }
@@ -277,16 +286,31 @@ export function approvalRulesUnchanged(snapshot, path = APPROVALS_PATH) {
 // guards its folder against these too.
 const GUARDED_FILE_FIELDS = [...PATH_FIELDS, "body_file", "attachment_file", "files"];
 
+// memory_save's source is a path the model only mentions, or a tool's name.
+// It may be on a network share, which resolving it here would contact before
+// anyone decides (src/local-file.js), so it is compared as it is written.
+// The file it leads to is held against the same rules once it is known to be
+// on this computer (guardedFolders).
+function writtenPath(path, workspace) {
+  const written = toSlashes(resolve(resolveInFolder(path, workspace)));
+  return process.platform === "win32" ? written.toLowerCase() : written;
+}
+
 // Resolve the paths once per decision. Blocks and asks also guard files a
 // call only reads; an allow rule must not start covering those calls.
-function toolPaths(args, workspace) {
-  const named = [], guarded = [];
-  for (const field of GUARDED_FILE_FIELDS) {
+function toolPaths(tool, workspace) {
+  const { name } = tool, args = tool.args ?? {};
+  const named = [], guarded = [], declared = PATH_ARGUMENTS.get(name) ?? [];
+  for (const field of [...GUARDED_FILE_FIELDS, ...declared]) {
     const value = args[field];
     for (const path of Array.isArray(value) ? value : [value]) {
       if (typeof path !== "string" || !path) continue;
+      if (name === "memory_save" && field === "source") {
+        if (/[\\/.]/.test(path)) guarded.push(writtenPath(path, workspace));
+        continue;
+      }
       const canonical = toSlashes(canonicalPath(resolveInFolder(path, workspace)));
-      if (PATH_FIELDS.includes(field) && !Array.isArray(value)) named.push(canonical);
+      if ((PATH_FIELDS.includes(field) || declared.includes(field)) && !Array.isArray(value)) named.push(canonical);
       guarded.push(canonical);
     }
   }
@@ -306,7 +330,7 @@ function callScope(tool, { workspace = workspaceDirectory(), location } = {}) {
   let scripts;
   let paths;
   const scope = {
-    paths: () => paths ??= toolPaths(args, workspace),
+    paths: () => paths ??= toolPaths(tool ?? {}, workspace),
     // The canonical folder a shell command runs in; null for any other call
     // and when the folder is not known.
     folder: () => (folder ??= { value: shell && !unknown ? toSlashes(canonicalPath(shellCommandCwd(args, workspace, location))) : null }).value,
@@ -350,6 +374,15 @@ export function ruleMatches(rule, tool, scope = callScope(tool)) {
   return scopeMatches(rule, tool, scope);
 }
 
+// The folders a tool may not look into without the user: the path of every
+// Block or Ask rule for it, and everything when all its paths are blocked.
+// For a check by text where the file a path leads to is known only later.
+export function guardedFolders(name) {
+  return loadApprovalRules().rules.filter(({ decision, tool, command, operation, cwd, scripts, path }) =>
+    decision !== "allow" && (tool === "*" || tool === name) && !command && !operation && cwd === undefined && scripts === undefined &&
+    (path || decision === "deny")).map(rule => rule.path ?? /^/);
+}
+
 // A narrower grant can answer the prompt that created it. A different
 // Ask rule (for example a new one at the top) must get its own decision.
 export function promptRuleId(rules, tool, location) {
@@ -357,6 +390,16 @@ export function promptRuleId(rules, tool, location) {
   const match = rules.find(rule => ruleMatches(rule, tool, scope));
   return match?.decision === "ask"
     ? ruleId([match.tool, match.commandText, match.cwd, match.path?.source, match.operation]) : null;
+}
+
+// Whether an Ask or Block rule was added since a choice to remember was
+// offered. An "Always allow" rule goes above it, and can cover more than the
+// call on the card, so the new rule need not match that call to matter.
+export function addsRestriction(before, after) {
+  const id = rule => ruleId([rule.decision, rule.tool, rule.commandText, rule.cwd, rule.path?.source, rule.operation]);
+  const restrictions = rules => rules.filter(rule => rule.decision !== "allow").map(id);
+  const known = new Set(restrictions(before));
+  return restrictions(after).some(rule => !known.has(rule));
 }
 
 // Recheck the reviewed scope at the last dispatch boundary. In particular
@@ -535,14 +578,14 @@ function literalGlob(path) {
 // The chat's folder and everything below it when every path the call names
 // is there; else the one path it names. workspace: the chat's folder.
 function pathAlwaysAllowRule(tool, workspace) {
-  const { named: paths } = toolPaths(tool.args ?? {}, workspace);
+  const { named: paths } = toolPaths(tool, workspace);
   if (!paths.length) throw new Error("the call names no path.");
   const folder = toSlashes(canonicalPath(workspace));
   if (!broadFolder(folder) && paths.every((path) => insideFolder(path, folder))) {
     return { tool: tool.name, path: `${literalGlob(folder)}/**`, decision: "allow" };
   }
   if (paths.length === 1) return { tool: tool.name, path: literalGlob(paths[0]), decision: "allow" };
-  throw new Error("it reaches outside the working folder, and one rule cannot name both paths. A rule for more can be added in Settings, Rules.");
+  throw new Error("it reaches outside the working folder, and one rule cannot name both paths. A rule for more can be added in Settings, Permissions.");
 }
 
 // The narrowest useful rule for "always allow": one exact shell command in
@@ -640,7 +683,7 @@ function addingRule(rule) {
     // The new rule goes first; one allow rule more than are read would push the
     // last one out of effect.
     if (rule.decision === "allow" && kept.filter((existing) => existing?.decision === "allow").length >= MAX_ALLOW_RULES) {
-      throw new Error(`approvals.json already has ${MAX_ALLOW_RULES} allow rules, the most that are read. Remove ones you no longer need in Settings, Rules.`);
+      throw new Error(`approvals.json already has ${MAX_ALLOW_RULES} allow rules, the most that are read. Remove ones you no longer need in Settings, Permissions.`);
     }
     return [rule, ...kept];
   };

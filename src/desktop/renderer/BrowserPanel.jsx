@@ -5,7 +5,7 @@ import { useStage } from './use-stage.js';
 import { tabLabel, addressOf, securityOf, downloadLabel, hostOf, certificateDetail, defaultCertificate, bookmarkDetail, filterBookmarks, canBookmark,
   loadFailure, findStatus, neighborTab, groupedTabs, MIN_TAB_WIDTH, TAB_STRIP_BUTTONS_WIDTH, TAB_GROUP_LABELS_WIDTH, statusOf, LOAD_STAGE_WIDTH, bookmarkFolders, bookmarkFilters, bookmarksIn,
   importSummary, downloadDetail, downloadPercent, didYouMean, failureKind, activityText, tabTooltip, waitedFor, siteLetter, canTakeOver, MAX_HAND_BACK_NOTE_CHARS,
-  LIBRARY_SECTIONS, visitsOf, timelineOf, timelineText, byDay, dayLabel, clockTime, suggestionRows, SUGGESTION_GROUPS, addressAtRest, addressParts } from './browser-panel-view.js';
+  LIBRARY_SECTIONS, visitsOf, timelineOf, timelineText, byDay, dayLabel, clockTime, suggestionRows, chosenRow, SUGGESTION_GROUPS, addressAtRest, addressParts } from './browser-panel-view.js';
 import { useFields, useSubmission } from './EditorForm.jsx';
 import { SuggestionInput } from './SuggestionInput.jsx';
 import { mayTakeFocus, usePromptFocus } from './focus-policy.js';
@@ -438,16 +438,17 @@ function ImportBookmarks({ onError }) {
 // One row of the Library or the suggestions: a lead (the site's letter or
 // an icon), a title with the line under it saying where it leads, and what
 // is at its end (a button of its own, beside the row's).
-function Row({ id, lead, title, detail, end, selected, option, onOpen, onHover, label }) {
+function Row({ id, lead, title, detail, end, selected, option, onOpen, label }) {
   const body = <>
     {lead}
     <span className="browser-row-text vstack"><span className="browser-row-title">{title}</span>{detail && <small>{detail}</small>}</span>
   </>;
   if (option) {
     // An address bar suggestion: the field keeps the keyboard (mousedown
-    // does not take it), the click picks.
+    // does not take it), the click picks. The pointer only highlights a
+    // row: one can appear under it, and Enter must not open that one.
     return <li id={id} role="option" aria-selected={selected} className={`browser-row hstack${selected ? ' selected' : ''}`}
-      onMouseDown={event => event.preventDefault()} onMouseEnter={onHover} onClick={onOpen}>{body}{end && <span className="browser-row-end inline-row caption">{end}</span>}</li>;
+      onMouseDown={event => event.preventDefault()} onClick={onOpen}>{body}{end && <span className="browser-row-end inline-row caption">{end}</span>}</li>;
   }
   return <li className={`browser-row hstack${selected ? ' selected' : ''}`}>
     <button type="button" className="browser-row-open hstack" title={label} onClick={onOpen}>{body}</button>
@@ -460,7 +461,7 @@ const SiteLead = ({ url }) => <span className="browser-site-letter" aria-hidden=
 // What the address bar found for the text typed, in the page's place (the
 // page is out of view meanwhile): this chat's tabs, bookmarks, visited
 // pages, a web search, and asking Gizmo, which only fills the message box.
-function Suggestions({ rows, choice, onChoose, onPick }) {
+function Suggestions({ rows, choice, onPick }) {
   const { botName, botId } = useContext(BrowserBot);
   let heading = '';
   return <div id="browser-suggest" className="browser-library vstack browser-suggestions" role="region" aria-label="Suggestions">
@@ -471,7 +472,7 @@ function Suggestions({ rows, choice, onChoose, onPick }) {
         heading = group;
         const parts = row.url ? addressParts(row.url) : null;
         const where = parts ? `${parts.host}${parts.rest}` : '';
-        const props = { id: `browser-suggestion-${index}`, option: true, selected: index === choice, onHover: () => onChoose(index), onOpen: () => onPick(row) };
+        const props = { id: `browser-suggestion-${index}`, option: true, selected: index === choice, onOpen: () => onPick(row) };
         let item;
         if (row.kind === 'tab') item = <Row {...props} lead={<SiteLead url={row.url} />} title={row.title} detail={`${where}${row.byAgent ? ` · Opened by ${botName}` : ''}`} end={<>Switch <Icon name="arrow" size={13} /></>} />;
         else if (row.kind === 'bookmark') item = <Row {...props} lead={<SiteLead url={row.url} />} title={row.title} detail={[hostOf(row.url), row.note].filter(Boolean).join(' · ')} end={row.byAgent ? <span className="tag">Bot</span> : null} />;
@@ -491,8 +492,10 @@ function historyKey(chatId, { ownBrowser, historyRevision }, query) {
   return JSON.stringify([chatId, ownBrowser, historyRevision, query]);
 }
 
+// The visits, or null while they are not known: before the first reply, or
+// while the profile they belong to is still being checked.
 function useVisits(chatId, bot, query, limit, delay) {
-  return useLoader(() => query === null || bot.ownBrowser == null ? [] : api.browser.history(query, limit, chatId).then(visitsOf),
+  return useLoader(() => query === null || bot.ownBrowser == null ? null : api.browser.history(query, limit, chatId).then(visitsOf),
     null, historyKey(chatId, bot, query), query ? delay : 0);
 }
 
@@ -540,6 +543,7 @@ function LibraryHistory({ chatId, query, onDone, onError }) {
   const clear = () => api.browser.clearHistory(chatId, ownBrowser).then(historyCleared, onError);
   return <>
     {error && <p role="alert" className="load-error">{error}</p>}
+    {ownBrowser == null && <p role="status" className="browser-bookmarks-note">Checking profile…</p>}
     {visits && (visits.length ? byDay(visits).map(group => <React.Fragment key={group.day}>
       <h3 className="browser-group">{group.day}</h3>
       <ul className="browser-rows">{group.items.map(visit => <Row key={visit.url} lead={<SiteLead url={visit.url} />} label={visit.url} title={visit.title}
@@ -757,10 +761,10 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
   const [historyRevision, historyCleared] = useReducer(value => value + 1, 0);
   const bot = useMemo(() => ({ ...head, historyRevision, historyCleared }), [head, historyRevision]);
   // What is typed in the address bar (null: it is not being edited), and the
-  // suggestion ↑ and ↓ chose.
+  // suggestion ↑ and ↓ chose, by its key (null: none).
   const [typed, setTyped] = useState(null);
-  const [choice, setChoice] = useState(-1);
-  const onTyped = value => { setTyped(value); setChoice(-1); };
+  const [chosenKey, setChosenKey] = useState(null);
+  const onTyped = value => { setTyped(value); setChosenKey(null); };
   const searching = typed?.trim() ?? '';
   const { data: visits } = useVisits(view.chatId, bot, searching || null, 20, 120);
   // The bookmark the star's editor shows (its id), or null.
@@ -844,6 +848,9 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
     }
   };
   const rows = searching ? suggestionRows(searching, { tabs: view.tabs.filter(item => item.id !== tab?.id), bookmarks, visits: visits ?? [] }) : [];
+  const choice = chosenRow(rows, chosenKey);
+  // A choice that left the list does not come back with its row.
+  useEffect(() => { if (chosenKey !== null && choice < 0) setChosenKey(null); }, [chosenKey, choice]);
   // The suggestions, and the Library, take the page's place: it is out of view meanwhile.
   const suggesting = rows.length > 0;
   const start = !tab || (!addressOf(tab) && !tab.loading && !tab.canGoBack && !tab.canGoForward &&
@@ -876,8 +883,8 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
   const edited = editing ? bookmarks.find(bookmark => bookmark.id === editing) ?? null : null;
   const downloading = view.downloads.some(download => download.state === 'progressing');
   const address = <AddressBar chatId={view.chatId} tab={tab} field={addressField} home={home} onNavigate={revealPage} reset={addressReset}
-    suggestions={rows} choice={choice} onTyped={onTyped} onChoose={setChoice} onPick={pick} onError={onError} />;
-  const results = suggesting ? <Suggestions rows={rows} choice={choice} onChoose={setChoice} onPick={pick} /> : null;
+    suggestions={rows} choice={choice} onTyped={onTyped} onChoose={index => setChosenKey(rows[index]?.key ?? null)} onPick={pick} onError={onError} />;
+  const results = suggesting ? <Suggestions rows={rows} choice={choice} onPick={pick} /> : null;
   const profile = head.ownBrowser == null ? 'Checking profile…' : head.ownBrowser ? 'Separate sign-ins' : 'Shared sign-ins';
   return <BrowserBot.Provider value={bot}><section id="browser-panel" className="browser-panel vstack" role={head.solo ? 'main' : undefined} aria-label={`Browser for ${head.botName}`} onKeyDown={onPanelKey}>
     {head.solo && <h1 className="sr-only">Browser for {head.botName}</h1>}

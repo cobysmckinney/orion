@@ -2,7 +2,7 @@
 
 <!-- help: administrators -->
 
-Run `gizmo data-folder` to find the folder on this computer. A new installation stores its settings, schedules and conversations in `~/.orion` (on Windows, `%USERPROFILE%\.orion`). Open Settings, Data and transfer to check space usage. Uninstalling keeps these files unless you ask to remove them. See [Moving to another computer](installing.md#moving-to-another-computer) for export and import.
+Run `gizmo data-folder` to find the folder on this computer. A new installation stores its settings, schedules and conversations in `~/.orion` (on Windows, `%USERPROFILE%\.orion`). Open Settings, Data to check space usage. Uninstalling keeps these files unless you ask to remove them. See [Moving to another computer](installing.md#moving-to-another-computer) for export and import.
 
 ## Data folders on upgrade
 
@@ -32,11 +32,12 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `memory/` | Gizmo’s memories, one Markdown file each. |
 | `skills/` | Gizmo’s personal and learned skills. The `.history` folder keeps earlier versions and `.archive` holds retired skills. |
 | `learning/` | Gizmo’s suggestions, undo records and skill usage counts, plus the daily review count for all bots. |
-| `learning/teamwork.json` | [Earlier agreements](bots-and-schedules.md#earlier-agreements) and counts preserved for older versions. You can inspect or forget them in Data and transfer. |
+| `learning/teamwork.json` | [Earlier agreements](bots-and-schedules.md#earlier-agreements) and counts preserved for older versions. You can inspect or forget them in Settings, Data. |
 | `learning/group-duties.json` | [Group duties and reviewed workflows](bots-and-schedules.md#assign-duties-to-a-group) for this lead, with membership and profile revisions, source reply identifiers and choices about repeat suggestions. |
 | `tools/` | Custom JavaScript tools; see [Tools](tools.md#custom-tools). |
 | `subagents/` | Personal subagents and `settings.json`; see [Skills and subagents](skills-and-subagents.md#subagents). |
 | `schedule.json`, `schedule-runs/`, `scheduler.lock` | Scheduled tasks, bots, recurring task history, run reports, review decisions and the runner lock. Treat exports containing these as private. |
+| `sign-in-notices.json` | Which expired or missing sign-ins you have already been told about, by account type, so each is reported once. Not in a data export. |
 | `reviewed-runs.json` | Which task results you reviewed, and short records of older issues whose reports are gone. A data export includes it with the reports. |
 | `run/` | On macOS and Linux, the sockets of the scheduler's leases: one is connectable only while the process holding it runs. On Windows they are named pipes and leave no files. |
 | `bots/<id>.md`, `<id>.previous.md`, `<id>.history` | Standing instructions, the previous notebook and up to 30 versions. Gizmo uses `main` in place of a specialist id. |
@@ -48,6 +49,7 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `artifacts/` | Documents Gizmo created as artifacts when no other place was given. Gizmo never removes them; delete what you no longer need. |
 | `browser/` | Gizmo’s browser profile and separate bot profiles under `bots/`. Each keeps its own cookies, site data and cache. **Clear browsing data** in Browser clears the selected profile. The contents stay out of tool results and debug packs. |
 | `bookmarks.json` | The pages saved for later in Gizmo's browser, by you or by Gizmo: addresses, titles and notes. "Clear browsing data" leaves it. |
+| `labs.json` | Which [Labs](desktop.md#labs) you turned on or off. |
 | `attachments/` | Copies of attached files, by day (removed after 90 days). |
 | `apps/` | Connected app names, account labels, permissions, check times and secure storage references. On Windows this also holds encrypted sign-in data. Excluded from data transfers. |
 | `downloads/` | Documents `web_fetch` and Microsoft 365 saved for `extract_document`. |

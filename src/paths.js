@@ -57,20 +57,27 @@ function realPath(value) {
   return realpathSync.native(value);
 }
 
-export function canonicalPath(value) {
-  let result;
+function resolvedPath(value) {
   try {
-    result = localPathOfShare(realPath(value));
+    return localPathOfShare(realPath(value));
   } catch {
     // Resolve the nearest existing parent too: new files below a directory
     // symlink or short-name directory must receive the same protection as
     // existing targets.
     const absolute = _resolve(value);
     const parent = dirname(absolute);
-    result = parent === absolute ? absolute : join(canonicalPath(parent), basename(absolute));
+    return parent === absolute ? absolute : join(resolvedPath(parent), basename(absolute));
   }
+}
+
+export function canonicalPath(value) {
+  const result = resolvedPath(value);
   return process.platform === "win32" ? result.toLowerCase() : result;
 }
+
+// The name canonicalPath's file has on disk, in its own case, to show to the
+// user. Never compare it.
+export const canonicalName = (value) => basename(resolvedPath(value));
 
 // --- Network paths that lead back to this computer ---------------------------
 //

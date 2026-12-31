@@ -318,3 +318,12 @@ test("a cancelled search gives the slot back, and publication rechecks deleted s
   writeIndex(stale, sessionKeyHolds);
   assert.doesNotMatch(readFileSync(INDEX_PATH, "utf8"), /tulip/);
 });
+
+test("a message with a long name after a credential word does not stop every later search", { timeout: 25_000 }, async () => {
+  const saved = saveSession(chat("Orchid sky"));
+  saveSession(chat("Why does connect({ apiKey: myApplicationConfigurationServiceClient.current }) fail?"));
+  for (let round = 0; round < 2; round++) {
+    const found = await session_search({ query: "orchid" }, { signal: new AbortController().signal });
+    assert.equal(found.results?.[0].session_id, saved.id, found.error);
+  }
+});

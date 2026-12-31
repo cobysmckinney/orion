@@ -8,6 +8,21 @@ const BASH = { shell: "bash", workspace: "/home/me/project", cwd: "/home/me/proj
 const CMD = { ...WIN, shell: "cmd" };
 const encode = (text) => Buffer.from(text, "utf16le").toString("base64");
 
+const OCR = "[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()";
+// Reads the text of a saved picture, as Windows PowerShell 5.1 has to write it.
+const OCR_ON_A_FILE = `Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics,ContentType=WindowsRuntime]
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 })[0]
+function Await($op, $type) { $task = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $task.Wait(-1) | Out-Null; $task.Result }
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync("$PWD\\screenshot.png")) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+(Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])).Lines | ForEach-Object { $_.Text }`;
+
 // [command, options, expected categories (each must be present)]
 const RISKY = [
   // destructive file operations
@@ -226,13 +241,53 @@ const RISKY = [
   ["AutoHotkey.exe script.ahk", WIN, ["desktop_takeover"]],
   ["xdotool type hello", BASH, ["desktop_takeover"]],
   ["osascript -e 'tell application \"System Events\" to keystroke \"a\"'", BASH, ["desktop_takeover"]],
-  // desktop takeover: screen capture and OCR
+  // desktop takeover: screen capture, alone and followed by OCR (#1601)
   ["$g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen(0,0,0,0,$bmp.Size)", WIN, ["desktop_takeover"]],
-  ["[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()", WIN, ["desktop_takeover"]],
+  [`$g.CopyFromScreen(0,0,0,0,$bmp.Size); $bmp.Save('shot.png'); ${OCR}`, WIN, ["desktop_takeover"]],
+  ["$g.('Copy'+'FromScreen')(0,0,0,0,$s)", WIN, ["desktop_takeover"]],
+  ["[System.Drawing.Graphics].GetMethod('CopyFromScreen').Invoke($g, $a)", WIN, ["desktop_takeover"]],
+  ["[Windows.Graphics.Capture.GraphicsCapturePicker,Windows.Graphics.Capture,ContentType=WindowsRuntime]", WIN, ["desktop_takeover"]],
+  ["[GraphicsCaptureSession]::IsSupported()", WIN, ["desktop_takeover"]],
+  ["$output.DuplicateOutput($device)", WIN, ["desktop_takeover"]],
+  ["$b = [System.Windows.Forms.Screen]::AllScreens[0].Bounds; $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height", WIN, ["desktop_takeover"]],
+  // Python libraries, ffmpeg and Steps Recorder, alone and followed by OCR.
+  ...[
+    "python -c \"from PIL import ImageGrab; ImageGrab.grab().save('s.png')\"",
+    "python -c \"from PIL.ImageGrab import grab; grab().save('s.png')\"",
+    "python -c \"import mss; mss.mss().shot(output='s.png')\"",
+    "py -3 -c \"from mss import mss; mss().shot()\"",
+    "@'\nimport os, mss as m\nm.mss().shot()\n'@ | python -",
+    "python -m mss",
+    "python -c \"import pyautogui; pyautogui.screenshot('s.png')\"",
+    "python -c \"import pyautogui as pg; pg.screenshot('s.png')\"",
+    "ffmpeg -f gdigrab -framerate 1 -i desktop -frames:v 1 s.png",
+    "& 'C:\\ffmpeg\\bin\\ffmpeg.exe' -y -f gdigrab -i title=Notes s.mp4",
+    "ffmpeg -f lavfi -i ddagrab=0,hwdownload,format=bgra -frames:v 1 s.png",
+    "ffmpeg -filter_complex \"[0:v]null;ddagrab=output_idx=1[v]\" -map \"[v]\" s.mp4",
+    "psr.exe /start /output steps.zip /gui 0",
+  ].flatMap((capture) => [[capture, WIN, ["desktop_takeover"]], [`${capture}; ${OCR}`, WIN, ["desktop_takeover"]]]),
+  ["python3 - <<'EOF'\nimport mss\nwith mss.mss() as s: s.shot()\nEOF", BASH, ["desktop_takeover"]],
+  ["ffmpeg -f x11grab -i :0.0 s.mp4", BASH, ["desktop_takeover"]],
+  // OCR beside a call whose name the command does not show.
+  [`$m = 'Copy'+'From'; $m += 'Screen'; $g.$m(0,0,0,0,$s); ${OCR}`, WIN, ["desktop_takeover"]],
+  [`$g.('Copy{0}Screen' -f 'From').Invoke(0,0,0,0,$s); ${OCR}`, WIN, ["desktop_takeover"]],
+  [`$g.(-join('Copy','From','Screen')).Invoke(0,0,0,0,$s); ${OCR}`, WIN, ["desktop_takeover"]],
+  [`[System.Drawing.Graphics].InvokeMember($m, 'InvokeMethod', $null, $g, $a); ${OCR}`, WIN, ["desktop_takeover"]],
   ["screencapture -x shot.png", BASH, ["desktop_takeover"]],
 ];
 
 const SAFE = [
+  // OCR reads a picture; it captures nothing (#1601).
+  [OCR, WIN], [OCR_ON_A_FILE, WIN],
+  // Names that only look like a screen capture.
+  ["Select-String -Path *.py -Pattern ImageGrab", WIN], ["python -c \"from PIL import Image; Image.open('grab.png').show\"", WIN],
+  ["python -c \"from PIL import ImageGrab; print(ImageGrab.grabclipboard())\"", WIN],
+  ["Get-Content mss.txt", WIN], ["git commit -m 'Import MSS readings'", WIN], ["git commit -m \"import mss\"", BASH],
+  ["python -c \"import mssql; print(mssql.connect())\"", WIN], ["python -c \"mss = 4; print(mss)\"", WIN], ["python -m mssql_tool", WIN],
+  ["python -m pip show mss pyautogui", WIN], ["python -c \"import pyautogui; print(pyautogui.size())\"", WIN],
+  ["ffmpeg -i gdigrab.mp4 -frames:v 1 s.png", WIN], ["ffmpeg -i ddagrab.mp4 s.png", WIN], ["ffmpeg -h filter=ddagrab", WIN],
+  ["ffmpeg -filters | findstr ddagrab", WIN], ["ffmpeg -devices | findstr gdigrab", WIN], ["ffmpeg -i in.mp4 -f mp4 out.mp4", WIN],
+  ["psr.exe /stop", WIN], ["Get-Command psr.exe", WIN],
   // The Gizmo folders the model is told to use.
   ["Get-ChildItem $HOME\\.edith\\downloads", WIN], ["Get-Content $HOME\\.edith\\attachments\\notes.txt", WIN],
   ["ls ~/.edith/outputs/", BASH], ["Copy-Item report.html $HOME\\.edith\\artifacts\\report.html", WIN],

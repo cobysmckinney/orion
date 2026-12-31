@@ -8,16 +8,21 @@ import { sameWatch, headerText, InboxUnavailable } from "./reply-watch.js";
 import { AppProblem } from "./apps/request.js";
 import { checkEventOptions, eventLabel, isEventTask, mailSource, MAX_BATCH, MAX_INBOX_MESSAGES } from "./event-task.js";
 import { BotComputerChanged, eventSnapshot, verifyTarget } from "./event-sources.js";
-import { LinearWatchProblem } from "./apps/linear-watch.js";
+import { LinearUnavailable, LinearWatchProblem } from "./apps/linear-watch.js";
 import { MAX_FILES, outputStamp, sameFileInputs } from "./event-files.js";
 import { workspaceIdentity } from "./document-readiness.js";
-import { schedulingGuard, schedulingState } from "./config.js";
+import { schedulingGuard, schedulingRevision, schedulingState } from "./config.js";
 import { checkingEvent, INTERRUPTED_STATUS } from "./scheduler-lock.js";
 import { isSuccess } from "./outcomes.js";
 import { MIN_INTERVAL_MINUTES } from "./schedule-spec.js";
 
 const QUIET = { outcome: "Finished", quiet: true };
 const MAIL_MEMORY = 500;
+// How many failed checks in a row pause a trigger.
+const MAX_FAILURES = 3;
+// How many unchanged checks an empty file gets before it waits like any
+// other file: for a change in the folder or the rule's interval.
+const EMPTY_CHECKS = 3;
 const MIN_GAP = MIN_INTERVAL_MINUTES * 60_000;
 const clock = deps => (deps.now ?? Date.now)();
 
@@ -52,6 +57,7 @@ async function baseline(config, botId, deps, initial = false) {
   const event = { ...config, started, checked: started };
   delete event.seen;
   delete event.pendingFiles;
+  delete event.emptyChecks;
   delete event.gap;
   delete event.failures;
   const verify = jobs => {
@@ -79,12 +85,22 @@ export async function armEventTask(definition, deps = {}) {
 
 const changed = () => new Error("The trigger or its matches changed. Review the schedule again.");
 
-// Only a complete cursor and a deliberate pause can authorize catch-up.
-// An interrupted action or a recovered watch always needs a fresh start.
+// Every failed Linear check left the saved status alone and claimed nothing.
+// Other gaps can also follow one or two failures, but never this many.
+const pausedByOutage = ({ enabled, event }) => !enabled && event.source === "linear" && Boolean(event.gap) && event.failures >= MAX_FAILURES;
+
+// Only a complete cursor and a deliberate pause or an outage can authorize
+// catch-up. An interrupted action or a recovered watch always needs a fresh start.
 function canReview(job, deps) {
-  return !job.recovered_paused && !job.event.gap &&
+  if (job.recovered_paused || !validCursor(job, clock(deps))) return false;
+  return pausedByOutage(job) || (!job.event.gap &&
     (job.enabled || job.disabled_reason === "paused") && (job.last_status !== "running" || checkingEvent(job)) &&
-    job.last_status !== INTERRUPTED_STATUS && validCursor(job, clock(deps));
+    job.last_status !== INTERRUPTED_STATUS);
+}
+
+// Keep the cursor for the next check. An earlier outage is over.
+function keptCursor({ gap, failures, ...event }) {
+  return event;
 }
 
 function waitingItems(job, rows) {
@@ -93,8 +109,24 @@ function waitingItems(job, rows) {
 }
 
 // Compare file identities in this process only. A name alone could refer
-// to a different file by the time the dialog closes.
-const describeFile = (_, stat) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs];
+// to a different file by the time the dialog closes. A new file can reuse
+// the number of a deleted one, but not the time it was created. On Windows
+// it is the other way round: numbers are not reused, and a copy ends by
+// setting the original's creation time.
+const describeFile = (_, { dev, ino, birthtimeNs, size, mtimeNs, ctimeNs }) =>
+  ({ file: (process.platform === "win32" ? [dev, ino] : [dev, ino, birthtimeNs]).join(":"), size, times: [mtimeNs, ctimeNs] });
+
+// A reviewed file can still be copying. Windows sets the full size first and
+// then changes only the times, so any change to the same file is accepted
+// unless it got smaller. A file overwritten in place counts as the same one.
+// It still has to stay unchanged for two checks after the resume.
+function sameWaiting(reviewed, current) {
+  return reviewed.length === current.length && reviewed.every((row, index) => {
+    const now = current[index];
+    return isDeepStrictEqual(row, now) || Boolean(row.details && row.stamp === now.stamp &&
+      row.details.file === now.details?.file && now.details.size >= row.details.size);
+  });
+}
 
 async function resumeSnapshot(job, deps, phase) {
   const { event, ownerBotId = null } = job;
@@ -123,7 +155,7 @@ async function resumeSnapshot(job, deps, phase) {
       return { rows: null };
     }
     const { rows, version } = snapshot;
-    return { ready: event, rows, verify: jobs => {
+    return { ready: keptCursor(event), rows, verify: jobs => {
       const target = verify(jobs);
       if (event.source === "task" && (target.last_run_at ?? null) !== version) throw changed();
     } };
@@ -172,7 +204,7 @@ export async function eventBaselines(triggers, options, current) {
     const approved = include.get(job.id);
     const { ready, verify, rows } = await resumeSnapshot(job, deps, approved ? "confirm" : "skip");
     if (approved) {
-      if (!isDeepStrictEqual(waitingItems(job, rows), approved)) throw changed();
+      if (!sameWaiting(approved, waitingItems(job, rows))) throw changed();
       if (ready.source === "file") {
         // The ordinary two stable checks and cooldown still apply.
         const seen = new Set(job.event.seen);
@@ -196,7 +228,7 @@ export async function resumeEventTask(job, deps = {}) {
   const state = schedulingState();
   const unchanged = schedulingGuard(state);
   const plan = !state.enabled && canReview(job, deps)
-    ? { ready: job.event, verify: jobs => verifyTarget(job.event, job.ownerBotId ?? null, jobs, deps) }
+    ? { ready: keptCursor(job.event), verify: jobs => verifyTarget(job.event, job.ownerBotId ?? null, jobs, deps) }
     : (await eventBaselines([job], deps, unchanged))?.get(job.id);
   if (!plan) return job;
   const { ready, verify, approved } = plan;
@@ -225,6 +257,7 @@ export function eventView(job, jobs) {
   return { source, action, minutes, label, sender, filter, condition, checked, lastMatch, gap,
     ...(source === "file" && Array.isArray(job.event.pendingFiles) && { waiting: job.event.pendingFiles.length }),
     ...(source === "linear" && { issue: job.event.issue, status: job.event.status }),
+    ...(pausedByOutage(job) && { outage: true }),
     ...(job.enabled && job.event.failures && { retrying: true }) };
 }
 
@@ -256,13 +289,16 @@ function validCursor(job, at) {
 
 const tooSoon = (event, at) => event?.action === "run" && event.lastMatch <= at && at - event.lastMatch < MIN_GAP;
 
+// Copies still arriving are looked at again on the scheduler's next tick.
+const settling = event => Boolean(event.pendingFiles?.length) && !(event.emptyChecks >= EMPTY_CHECKS);
+
 export function eventReady(job, jobs, signals, now) {
   const event = job.event;
   if (!job.enabled || !isEventTask(job) || !event || tooSoon(event, now)) return false;
   // A startup delay in the previous child can put its match just inside
   // the cooldown. Leave even a due poll intact until the next tick.
   if (Date.parse(job.next_run_at) <= now) return true;
-  if (event.source === "file") return Boolean(event.pendingFiles?.length || signals.changed(job.id));
+  if (event.source === "file") return settling(event) || Boolean(signals.changed(job.id));
   if (event.source !== "task") return false;
   const task = jobs.find(item => item.id === event.binding?.id);
   return !task || (task.last_status !== "running" && (task.last_run_at ?? null) !== event.version);
@@ -277,15 +313,32 @@ function pendingRevisions({ files, next }) {
   return [...(next.pendingFiles ?? []), ...files.map(row => row.revision)];
 }
 
+// A file still pending with the revision of the previous check is empty.
+// Every other one became ready. Count only checks that saw nothing else.
+function countEmptyChecks(event, pendingFiles) {
+  const previous = new Set(event.pendingFiles);
+  if (!pendingFiles.length || !pendingFiles.every(revision => previous.has(revision))) return {};
+  return { emptyChecks: Math.min((event.emptyChecks ?? 0) + 1, EMPTY_CHECKS) };
+}
+
+// A copy that has settled is waiting here for its folder, not to be filled.
+function withPending({ emptyChecks, ...event }, pendingFiles) {
+  return { ...event, pendingFiles };
+}
+
 // Undo only the claim. Keep observations of other copies from this scan
 // and the previous cooldown. Changed files must settle again.
 function unclaimedFiles(event, batch) {
   const { files, next } = batch;
   const names = new Set(files.map(row => row.stamp));
   const { lastMatch, ...scan } = next;
-  return { ...scan, seen: next.seen.filter(stamp => !names.has(stamp)),
-    pendingFiles: pendingRevisions(batch),
+  return { ...withPending(scan, pendingRevisions(batch)), seen: next.seen.filter(stamp => !names.has(stamp)),
     ...(event.lastMatch !== undefined && { lastMatch: event.lastMatch }) };
+}
+
+function failedCheck(event, gap) {
+  const failures = (event.failures ?? 0) + 1;
+  return failures < MAX_FAILURES ? { items: [], next: { ...event, failures } } : { gap, failures };
 }
 
 async function detect(job, at, deps, stillScheduled) {
@@ -304,19 +357,20 @@ async function detect(job, at, deps, stillScheduled) {
     const stamps = rows.map(row => row.stamp);
     // A message moved away and back can still be in the overlap window.
     const seen = mailSource(event.source) ? [...new Set([...event.seen, ...stamps])].slice(-MAIL_MEMORY) : stamps;
-    const { failures, pendingFiles: previousFiles, ...ready } = event;
+    const { failures, pendingFiles: previousFiles, emptyChecks, ...ready } = event;
     const files = event.source === "file" && event.action === "run" && items.length ? matches : null;
     return { items, files, next: { ...ready, seen, ...(version !== undefined && { version }), checked: at, gap: null,
-      ...(pendingFiles.length && { pendingFiles }),
+      ...(pendingFiles.length && { pendingFiles }), ...countEmptyChecks(event, pendingFiles),
       ...(items.length && { lastMatch: at }) } };
   } catch (error) {
     if (missingFolder(event, error)) return waitForFolder(event);
     // Sleep and short network outages shouldn't disarm a standing trigger.
     // Keep the original window. The next scheduled check must cover it all.
     if (mailSource(event.source) && (error instanceof InboxUnavailable || error?.name === "TimeoutError")) {
-      const failures = (event.failures ?? 0) + 1;
-      if (failures < 3) return { items: [], next: { ...event, failures } };
-      return { gap: "The inbox was unavailable for three checks. Check for missed messages before resuming." };
+      return failedCheck(event, "The inbox was unavailable for three checks. Check for missed messages before resuming.");
+    }
+    if (error instanceof LinearUnavailable) {
+      return failedCheck(event, "Linear could not be reached for three checks. Review missed items when you resume.");
     }
     return { gap: problemFor(event.source, error) };
   }
@@ -354,13 +408,17 @@ function eventContext(event, items) {
     JSON.stringify(detail);
 }
 
-function pausedTrigger(entry, gap) {
-  return { ...entry, enabled: false, next_run_at: null, watch_revision: randomUUID(), event: { ...entry.event, gap } };
+function pausedTrigger(entry, gap, failures) {
+  return { ...entry, enabled: false, next_run_at: null, watch_revision: randomUUID(),
+    event: { ...entry.event, gap, ...(failures && { failures }) } };
 }
 
 export async function checkEventTask(job, deps = {}) {
   const at = clock(deps);
-  const stillScheduled = schedulingGuard();
+  const revision = schedulingRevision();
+  const stillScheduled = schedulingGuard({ enabled: true, revision });
+  // Paused since this check began, and not resumed in between.
+  const pausedSince = schedulingGuard({ enabled: false, revision });
   if (!job.enabled || !stillScheduled() || !sameTrigger(findJob(job.id), job) || tooSoon(job.event, at)) return QUIET;
   let batch = await detect(job, at, deps, stillScheduled);
   let committed, destination;
@@ -370,7 +428,7 @@ export async function checkEventTask(job, deps = {}) {
     try { target = verifyTarget(job.event, job.ownerBotId ?? null, jobs, deps); }
     catch (error) {
       if (missingFolder(job.event, error)) batch = waitForFolder(job.event);
-      else batch.gap = problemFor(job.event.source, error);
+      else batch = { gap: problemFor(job.event.source, error) };
     }
     // The source can be available while the task's working folder is not.
     // Leave the cursor and read-only marker intact so a later check can
@@ -379,14 +437,14 @@ export async function checkEventTask(job, deps = {}) {
       const missing = jobWorkspaceMissing(entry, jobs);
       if (batch.files) {
         destination = !missing && workspaceIdentity(job.workspace);
-        if (!destination) batch = waitForFolder({ ...job.event, pendingFiles: pendingRevisions(batch) });
+        if (!destination) batch = waitForFolder(withPending(job.event, pendingRevisions(batch)));
       } else if (missing) return entry;
     }
     // Drop the read-only marker in the same write that claims the batch.
     // A crash after this point can leave an action or notification pending.
     const { event_check, ...claimed } = entry;
     const named = event => event.source === "task" && target ? { ...event, label: target.name } : event;
-    committed = batch.gap ? pausedTrigger({ ...claimed, event: named(job.event) }, batch.gap)
+    committed = batch.gap ? pausedTrigger({ ...claimed, event: named(job.event) }, batch.gap, batch.failures)
       : { ...(batch.items.length ? claimed : entry), event: named(batch.next) };
     return committed;
   }));
@@ -400,9 +458,13 @@ export async function checkEventTask(job, deps = {}) {
   // A pause, a deletion or a new sign-in during agent startup still
   // prevents the first model request and every tool action it could cause.
   let accessGap;
+  const returnable = Boolean(batch.files) || job.event.source === "linear";
   function beforeSubmit() {
     const jobs = readJobs();
-    if (!stillScheduled() || !sameTrigger(jobs.find(entry => entry.id === job.id), committed)) throw new Error("Trigger changed. No action was taken.");
+    const unchanged = sameTrigger(jobs.find(entry => entry.id === job.id), committed);
+    // Resuming all scheduling asks what to do with the files or the issue.
+    if (unchanged && returnable && pausedSince()) return false;
+    if (!unchanged || !stillScheduled()) throw new Error("Trigger changed. No action was taken.");
     try { verifyTarget(committed.event, committed.ownerBotId ?? null, jobs, deps); }
     catch (error) {
       if (batch.files && missingFolder(job.event, error)) return false;
@@ -415,13 +477,14 @@ export async function checkEventTask(job, deps = {}) {
     }
     return !batch.files || (workspaceIdentity(job.workspace) === destination && sameFileInputs(job.event.binding, batch.files));
   }
-  // Only the scheduler, before submit, can return an unstarted batch.
+  // Only the scheduler, before submit, can return an unstarted batch. A
+  // Linear match goes back by restoring the status saved before the check.
   // Restore the read-only marker with the pending files. Never undo a
-  // newer claim or a pause.
-  async function deferFiles() {
+  // newer claim, an edit or pause of the rule, or a resume.
+  async function returnBatch() {
     await updateJobsAsync(jobs => jobs.map(entry => {
-      if (!sameTrigger(entry, committed) || entry.last_run_at !== committed.last_run_at || !stillScheduled()) return entry;
-      return { ...entry, event: unclaimedFiles(job.event, batch), ...(checkingEvent(job) && { event_check: job.event_check }) };
+      if (!sameTrigger(entry, committed) || entry.last_run_at !== committed.last_run_at || !(stillScheduled() || pausedSince())) return entry;
+      return { ...entry, event: batch.files ? unclaimedFiles(job.event, batch) : keptCursor(job.event), ...(checkingEvent(job) && { event_check: job.event_check }) };
     }));
     return QUIET;
   }
@@ -441,6 +504,7 @@ export async function checkEventTask(job, deps = {}) {
       return { ...entry, event: { ...entry.event, seen } };
     }));
   }
-  return { context: eventContext(job.event, batch.items), report, beforeSubmit, ...(batch.files && { deferFiles }), observe, rememberOutputs,
-    notice: outcome => isSuccess(outcome) ? message + " Task complete." : message + " " + outcome + ". Check the report." };
+  return { context: eventContext(job.event, batch.items), report, beforeSubmit, returnBatch, ...(batch.files && { deferFiles: returnBatch }), observe, rememberOutputs,
+    // cause: why the run was incomplete, when it is known.
+    notice: (outcome, cause) => isSuccess(outcome) ? message + " Task complete." : `${message} ${cause || outcome + "."} Check the report.` };
 }

@@ -125,9 +125,9 @@ runDemo(async window => {
   await type('#settings-search', 'scheduled tasks');
   await capture('search', 'Find a setting', 'Search for scheduled tasks to find the switch that affects every bot.', '.settings-results button');
   await click('.settings-results button');
-  await capture('defaults', 'Behavior', 'Pause all scheduled tasks or change how many requests can run at once.', '#settings-scheduling');
+  await capture('defaults', 'Bots and automation', 'Pause all scheduled tasks or change how many requests can run at once.', '#settings-scheduling');
   await click('#settings-tab-permissions');
-  await capture('rules', 'Rules', 'Review which actions Gizmo should allow, ask about or block.', '#settings-permissions');
+  await capture('rules', 'Permissions', 'Review which actions Gizmo should allow, ask about or block.', '#settings-permissions');
   await click('#place-back');
   await click('#new-bot');
   await type('.creation-dialog .bot-editor input', 'Briefing');

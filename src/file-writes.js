@@ -98,7 +98,7 @@ export function writeExclusiveFile(target, write, mode = 0o600) {
 // reports ERROR_INVALID_FUNCTION, which Node passes on as EISDIR. So every
 // link failure falls back, except the one that says the file already exists.
 
-function installNewFile(temporary, target, content) {
+function installNewFile(temporary, target, content, mode) {
   try {
     // link is an exclusive installation: a concurrently created destination
     // fails with EEXIST, never replacing someone else's file.
@@ -112,7 +112,7 @@ function installNewFile(temporary, target, content) {
     writeExclusiveFile(target, fd => {
       writeFileSync(fd, content, "utf8");
       fsyncSync(fd);
-    }, 0o666 & ~process.umask());
+    }, mode);
   }
 }
 
@@ -125,7 +125,10 @@ function replaceUnchangedFile(temporary, target, previous) {
   renameSync(temporary, target);
 }
 
-export function atomicWriteFile(target, content, previous = null) {
+// sharedAs: the mode of a file whose content this one repeats. Permissions
+// for the group and others that it does not have are left out.
+export function atomicWriteFile(target, content, previous = null, sharedAs = 0o777) {
+  const mode = (previous ? previous.mode & 0o7777 : 0o666 & ~process.umask()) & (sharedAs | ~0o077);
   // Beside the user's own file: a neutral name, so one an interrupted write
   // leaves behind names no program (#768).
   // A legal target can already fill the filesystem's entire component
@@ -145,16 +148,16 @@ export function atomicWriteFile(target, content, previous = null) {
           catch { throw new Error("Cannot preserve file ownership; original file was not changed."); }
         }
       }
-      // chown may clear set-ID bits; restore the mode only after ownership.
-      fchmodSync(fd, previous.mode & 0o7777);
-    } else fchmodSync(fd, 0o666 & ~process.umask());
+    }
+    // chown may clear set-ID bits; restore the mode only after ownership.
+    fchmodSync(fd, mode);
     fsyncSync(fd);
     // An undo receipt must belong to the file we installed. The name may
     // already refer to another save when the caller resumes after an await.
     const identity = previous ? fstatSync(fd, { bigint: true }) : undefined;
     // Some filesystems silently clear permission bits, even when chmod
     // succeeds. Check the replacement while the original is still intact.
-    if (previous && process.platform !== "win32" && (Number(identity.mode) !== previous.mode ||
+    if (previous && process.platform !== "win32" && ((Number(identity.mode) & 0o7777) !== mode ||
         Number(identity.uid) !== previous.uid || Number(identity.gid) !== previous.gid)) {
       throw new Error("Cannot preserve file ownership and permissions. The original file was not changed.");
     }
@@ -167,7 +170,7 @@ export function atomicWriteFile(target, content, previous = null) {
       replaceUnchangedFile(temporary, target, previous);
       return identity; // rename consumed the temporary name
     }
-    installNewFile(temporary, target, content);
+    installNewFile(temporary, target, content, mode);
   } catch (error) {
     // Cleanup failures must not hide the error that is already propagating.
     if (fd !== undefined) try { closeSync(fd); } catch { /* original error below */ }

@@ -31,6 +31,7 @@ import { desktopFixtureFolder, useDesktopFixture } from '../scripts/desktop-fixt
 import { dirname, join } from 'node:path';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 
 const REPLY = '## Ready\n\nA **clean** reply with [the docs](https://example.com/docs) and [bad](javascript:alert(1)).\n\n- First item\n- Second item\n\n' +
   '| Name | Count |\n| --- | ---: |\n| alpha | 1 |\n| beta | 2 |\n\n```js\nconst ready = true;\n```\n\n<img src=x onerror=alert(1)>';
@@ -129,7 +130,7 @@ let smokeOtherTab = 't1';
 let smokePauseTab = 't1';
 // The file the "Write the summary file" reply creates: an absolute path.
 let summaryPath = '';
-let heldExplanation, finishComparison;
+let heldExplanation, finishComparison, tidyChange;
 const COMPARISON = [
   '| Model | Price |', '| --- | ---: |', '| [Birch](https://one.example/birch) | 2 |', '| Alder | 10 |',
   '| [Cedar](https://two.example/cedar) | 2 |', '| Drift | |', '',
@@ -249,6 +250,10 @@ function artifactScript(messages, response) {
     if (!results.has('call_art_ask')) return toolCall(response, 'call_art_ask', 'create_artifact', { type: 'html', title: 'Approval check', html: '<p>content-not-shown-in-approval</p>' });
     return say(response, 'Approved and made.');
   }
+  if (users.some(text => text.includes('Show the page again'))) {
+    if (!results.has('call_art_again')) return toolCall(response, 'call_art_again', 'show_artifact', { path: join(fixture, '.edith/artifacts/Supplier summary.html') });
+    return say(response, `Shown again: ${JSON.parse(results.get('call_art_again')).preview_status}.`);
+  }
   if (users.some(text => text.includes('Revise the page'))) {
     if (!results.has('call_art_revise')) {
       const path = JSON.parse(results.get('call_art_html')).path;
@@ -316,6 +321,10 @@ function fakeProvider(request, response, body, models, fixture) {
     const { url } = JSON.parse(feedback.content);
     return say(response, url ? `[Issue filed](${url})` : 'No issue filed.');
   }
+  const tidied = messages.slice(-3).findLast(message => /^call_tidy/.test(message.tool_call_id));
+  if (tidied?.tool_call_id === 'call_tidy') return say(response, JSON.parse(tidied.content).results?.[0].saved ? 'Tidied.' : 'Not tidied.');
+  if (tidied) return toolCall(response, 'call_tidy', 'conversations_change', { changes: [tidyChange] });
+  if (lastText.includes('Tidy the name of this conversation')) return toolCall(response, 'call_tidy_tools', 'load_tools', { groups: ['change-gizmo'] });
   if (lastText.includes('Compare four display models')) {
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const event = (delta, reason) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: reason }] }) + '\n\n';
@@ -1557,6 +1566,71 @@ try {
   // Compare the actual Electron sessions without reading a site's data.
   // Changing the computer must retire the old tabs, keep the draft and
   // restore the same folder and browser when switching back.
+  // Possible conflicts and Facts to check, through the real page and IPC.
+  async function checkMemoryReviews() {
+    const source = join(fixture, 'servers.csv');
+    writeFileSync(source, 'scanner,SCAN02\n');
+    const hash = createHash('sha256').update('scanner,SCAN01\n').digest('hex');
+    const text = 'Read from the server list.';
+    const wording = createHash('sha256').update(text).digest('hex').slice(0, 16);
+    const stated = ['type: fact', 'updated: ' + new Date().toISOString(), 'provenance: user-explicit'];
+    memoryFixture('scan-server', ['description: The compliance scanner runs on SCAN01', ...stated,
+      `source_file: ${JSON.stringify(source)}`, `source_hash: ${hash}`, 'source_at: 2026-09-10T10:00:00.000Z', `source_text: ${wording}`], text);
+    memoryFixture('scanner-host', ['description: The compliance scanner runs on SCAN02', ...stated], 'Said in the weekly review.');
+    await clickBot('#place-back');
+    await openPlace('memory');
+    const page = 'main[aria-label=Memory]';
+    const press = (within, label) => js(`[...document.querySelectorAll('${page} ${within} button')].find(button => button.textContent.trim() === '${label}').click()`);
+    await until(`document.querySelector('${page} .memory-status-actions')?.textContent.includes('Facts to check (1)')`);
+    await press('.memory-status-actions', 'Possible conflicts (1)');
+    const pair = page + ' [aria-label="Possible conflicts"] article';
+    await until(`document.querySelectorAll('${pair}').length === 1`);
+    assert.match(await js(`document.querySelector('${pair}').textContent`), /SCAN01[\s\S]*SCAN02|SCAN02[\s\S]*SCAN01/);
+    await js(`document.querySelector('${pair}').scrollIntoView({ block: 'center' })`);
+    await shot('memory-conflicts');
+    // Edit opens that memory's editor in the list; cancelling leaves the pair.
+    await press('[aria-label="Possible conflicts"]', 'Edit');
+    await until(`!!document.querySelector('${page} .memory-inline-editor') && !document.querySelector('${pair}')`);
+    await press('.memory-inline-editor', 'Cancel');
+    await press('.memory-status-actions', 'Possible conflicts (1)');
+    await until(`document.querySelectorAll('${pair}').length === 1`);
+    // The pair goes at once, and comes back when it could not be saved. A
+    // comparison that fails is not a list without conflicts.
+    const { forBot, keepMemoriesFromDesktop, memoryConflictsView } = await import('../src/desktop/data.js');
+    const answerWith = (channel, action) => { ipcMain.removeHandler(channel); ipcMain.handle(channel, (_event, ...args) => action(...args)); };
+    const list = `document.querySelector('${page} [aria-label="Possible conflicts"]').textContent`;
+    const saving = Promise.withResolvers();
+    answerWith('orion:memory-keep-both', () => saving.promise);
+    await press('[aria-label="Possible conflicts"]', 'Keep both');
+    await until(`!document.querySelector('${pair}')`);
+    saving.reject(new Error('The disk is full.'));
+    await until(`document.querySelectorAll('${pair}').length === 1`);
+    await until("document.querySelector('.toast[role=alert]')?.textContent.includes('The disk is full.')");
+    await js("document.querySelector('.toast[role=alert] button[aria-label=Dismiss]').click()");
+    await until("!document.querySelector('.toast')");
+    answerWith('orion:memory-keep-both', forBot(keepMemoriesFromDesktop));
+    await until(`![...document.querySelectorAll('${pair} button')].some(button => button.disabled)`);
+    answerWith('orion:memory-conflicts', () => { throw new Error('The comparison stopped.'); });
+    await press('[aria-label="Possible conflicts"]', 'Keep both');
+    await until(`${list}.includes('Couldn’t compare the memories')`);
+    assert.doesNotMatch(await js(list), /Every pair has been reviewed/);
+    answerWith('orion:memory-conflicts', forBot(memoryConflictsView));
+    await press('[aria-label="Possible conflicts"]', 'Try again');
+    await until(`${list}.includes('No possible conflicts')`);
+    await press('.memory-status-actions', 'Facts to check (1)');
+    const fact = page + ' [data-memory-name="scan-server"]';
+    await until(`document.querySelector('${fact} .row-title')?.textContent.includes('Source changed')`);
+    // The row opened for editing above stays open here.
+    if (await js(`document.querySelector('${fact} .row-head').getAttribute('aria-expanded') !== 'true'`)) await clickBot(`${fact} .row-head`);
+    await until(`document.querySelector('${fact} .row-facts')?.textContent.includes('servers.csv · Source changed')`);
+    await js(`document.querySelector('${fact}').scrollIntoView({ block: 'center' })`);
+    await shot('memory-facts-to-check');
+    await js(`[...document.querySelectorAll('${fact} button')].find(button => button.textContent.trim() === 'Still right').click()`);
+    await until(`document.querySelector('${page}').textContent.includes('Nothing left to check')`);
+    assert.deepEqual(await js('window.orion.memorySourceStates(null)'), { 'scan-server': 'same' });
+    for (const name of ['scan-server', 'scanner-host']) await js(`window.orion.deleteMemory(null, '${name}').then(() => true)`);
+  }
+
   async function checkMemoryReview(id, saved, before) {
     const { withBotKnowledge } = await import('../src/bot-knowledge.js');
     const { queueSuggestion } = await import('../src/learning/state.js');
@@ -4157,6 +4231,28 @@ try {
     assert.equal(await js(oldPage + ".querySelector('button') === null"), true);
     await js(earlier + ".querySelector('.reply-tabs button').click()");
 
+    // The file changes outside Gizmo, goes back, and the bot shows it again.
+    // Its version is the same, yet the panel loads it, and keeps a note
+    // being typed (#1555). That reply has its own card.
+    const pagePath = join(fixture, '.edith/artifacts/Supplier summary.html');
+    const pageBytes = readFileSync(pagePath, 'utf8');
+    writeFileSync(pagePath, pageBytes.replace('Supplier summary v2', 'Edited elsewhere'));
+    await selectArtifact("document.getElementById('artifact-reload').click()");
+    await pageUntil("document.getElementById('title')?.textContent === 'Edited elsewhere'");
+    await clickBot('[aria-controls=file-review]');
+    await clickBot('#file-review button[aria-expanded=false]');
+    await fill('#file-review label:first-child textarea', 'Heading');
+    await fill('#file-review label:nth-child(2) textarea', 'Half a thought');
+    writeFileSync(pagePath, pageBytes);
+    await send('Show the page again');
+    await until(`(${answerText}).includes('Shown again: shown.')`, 800);
+    await until(idle);
+    await pageUntil("document.getElementById('title')?.textContent === 'Supplier summary v2'");
+    assert.deepEqual(await js("[...document.querySelectorAll('#file-review textarea')].map(field => field.value)"), ['Heading', 'Half a thought']);
+    assert.match(await js("lastTurn().querySelector('.artifact-card[data-artifact-id=a1] .artifact-card-detail').textContent"), /version 2$/);
+    await clickBot('#file-review button[type=submit]:enabled');
+    await until("document.querySelector('#file-review li p')?.textContent === 'Half a thought'");
+
     // The approval names the document and its file without showing its content.
     askFor({ tool: 'create_artifact' });
     await send('Ask before making it');
@@ -5175,8 +5271,21 @@ try {
   assert.equal(await js("document.getElementById('messages').textContent.includes('What is this task doing?')"), false);
   assert.equal(await js("document.getElementById('stop').hidden"), false);
   await shot('side-question');
+  // A follow-up being typed there is a draft of this chat, so nothing that
+  // spares a draft leaves the page or ends the chat (#1540).
+  const holdsDraft = `window.orion.chats.list().then(view => Boolean(view.chats.find(chat => chat.id === ${JSON.stringify(await selectedChat())}).hasDraft))`;
+  await until(`${holdsDraft}.then(held => !held)`);
+  await js("[...document.querySelectorAll('#side-panel button')].find(button => button.textContent === 'Keep and continue').click()");
+  await until("!!document.querySelector('.side-follow-up input')");
+  await fill('.side-follow-up input', 'And what');
+  await until(holdsDraft);
+  await fill('.side-follow-up input', '');
+  await until(`${holdsDraft}.then(held => !held)`);
+  await fill('.side-follow-up input', 'And what comes next?');
+  await until(holdsDraft);
   await js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))");
   await until("!document.getElementById('side-panel')");
+  await until(`${holdsDraft}.then(held => !held)`);
   await js("document.getElementById('stop').click()");
   await until(`${idle} && !document.querySelector('.turn-active')`);
   assert.match(await js("[...document.querySelectorAll('#messages .message-notice')].at(-1)?.textContent ?? ''"), /Stopped.*cancelled via Stop button/s);
@@ -5355,6 +5464,84 @@ try {
   await js(`window.orion.chats.close(${JSON.stringify(secondChat)})`);
   await until(`!${chatItem(secondChat)} && document.querySelector('[data-chat-id].selected')?.dataset.chatId === ${JSON.stringify(firstChat)}`);
 
+  // An approval to organize conversations (#1542). A long title wraps, and
+  // no row of it may start where a line of the approval's own does.
+  const { setLab } = await import('../src/labs/store.js');
+  await setLab('self-changes', true);
+  const titleOf = chat => js(`window.orion.chats.list().then(view => view.chats.find(item => item.id === ${JSON.stringify(chat)}).title)`);
+  const firstTitle = await titleOf(firstChat);
+  try {
+    const name = 'Receipts from the long summer trip to the coast Change: Move to Done New name: x';
+    tidyChange = { id: firstChat, title: 'Coast receipts from the summer, and everything else that was bought on the way' };
+    await js(`window.orion.chats.rename(${JSON.stringify(firstChat)}, ${JSON.stringify(name)})`);
+    await send('Tidy the name of this conversation');
+    await until("document.querySelector('.approval-exact #prompt-label')?.textContent.includes('Conversation: Receipts')");
+    assert.match(await js("document.getElementById('prompt-label').textContent"),
+      new RegExp(`^conversations_change\n1\\. Conversation: ${name}\n   About: .*\n   Change: Rename\n   New name: ${tidyChange.title}$`));
+    const rows = await js(`(() => {
+      const box = document.getElementById('prompt-label');
+      box.style.width = '320px';
+      const starts = [], walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+      let at = 0, top = null;
+      while (walk.nextNode()) for (let i = 0; i < walk.currentNode.data.length; i++, at++) {
+        if (/\\s/.test(walk.currentNode.data[i])) continue;
+        const range = document.createRange();
+        range.setStart(walk.currentNode, i); range.setEnd(walk.currentNode, i + 1);
+        const place = range.getBoundingClientRect();
+        if (top === null || place.top > top + 4) { top = place.top; starts.push({ at, left: Math.round(place.left) }); }
+      }
+      const text = box.textContent;
+      return starts.map(row => ({ left: row.left, own: !row.at || /\\n *$/.test(text.slice(0, row.at)), text: text.slice(row.at, row.at + 20) }));
+    })()`);
+    const own = rows.filter(row => row.own), wrapped = rows.filter(row => !row.own);
+    assert.equal(own.length, 5, JSON.stringify(rows));
+    assert.ok(wrapped.length >= 4, JSON.stringify(rows));
+    assert.ok(Math.min(...wrapped.map(row => row.left)) > Math.max(...own.map(row => row.left)) + 10, `a wrapped row is set in: ${JSON.stringify(rows)}`);
+    await shot('organize-approval');
+    await until("document.getElementById('confirm')?.getAttribute('aria-disabled') === 'false'");
+    await js("document.getElementById('confirm').click()");
+    await until(`${idle} && (${answerText}).includes('Tidied.')`);
+    assert.equal(await titleOf(firstChat), tidyChange.title);
+  } finally { await setLab('self-changes', false); }
+  await js(`window.orion.chats.rename(${JSON.stringify(firstChat)}, ${JSON.stringify(firstTitle)})`);
+
+  // The model's tool shows a setting (#1540) unless the user has something
+  // unsent here. Moving there and back leaves the message box as it was.
+  const { default: opener } = await import('../src/features/gizmo-open.js');
+  const openSetting = setting => opener.handlers.open_gizmo_settings({ setting }, { chatId: firstChat, headless: () => false });
+  const settled = () => js('new Promise(resolve => setTimeout(resolve, 250))');
+  await fill('#input', 'An unsent message');
+  await settled();
+  assert.match(openSetting('text size').reason, /unsent message/);
+  assert.equal(await js("document.getElementById('input').value"), 'An unsent message');
+  await fill('#input', '');
+  await settled();
+  assert.deepEqual(openSetting('text size'), { opened: true, where: 'Settings, General, Text size' });
+  await until("document.querySelector('#settings-panel-general #text-size')?.contains(document.activeElement)");
+  await settled();
+  assert.equal(openSetting('theme').opened, false, 'another page already covers the chat');
+  // An approved change (#1541) reaches the open page and the window at once.
+  const { gizmoHost } = await import('../src/self/host.js');
+  const chosen = label => `document.querySelector('#settings-panel-general [aria-label="${label}"] [aria-pressed=true]')?.textContent`;
+  const before = window.webContents.getZoomLevel();
+  assert.equal(await gizmoHost().settings.save('text_size', gizmoHost().settings.read('text_size'), 'large'), 'large');
+  await until(`${chosen('Text size')} === 'Large'`);
+  assert.equal(window.webContents.getZoomLevel(), 1);
+  await gizmoHost().settings.save('text_size', 'large', 'default');
+  await until(`${chosen('Text size')} === 'Default'`);
+  assert.equal(window.webContents.getZoomLevel(), before);
+  const theme = gizmoHost().settings.read('theme');
+  await gizmoHost().settings.save('theme', theme, 'dark');
+  await until(`${chosen('Theme')} === 'Dark'`);
+  assert.equal(nativeTheme.themeSource, 'dark');
+  await gizmoHost().settings.save('theme', 'dark', theme);
+  await gizmoHost().settings.save('notifications', gizmoHost().settings.read('notifications'), 'off');
+  await until("document.querySelector('#settings-panel-general [data-setting=NOTIFY_CHATS] input, input[data-setting=NOTIFY_CHATS]')?.checked === false");
+  await gizmoHost().settings.save('notifications', 'off', 'on');
+  assert.ok(gizmoHost().conversations, 'the organizer is registered');
+  await clickBot('#place-back');
+  await until("!!document.getElementById('input')");
+
   // A small display can start in compact Settings. Exercise the section
   // picker, then hide the sidebar to give the keyboard tabs room to appear.
   const settingsSize = window.getSize();
@@ -5377,7 +5564,7 @@ try {
     await js(control + '.focus()');
     await key({ key: name }, control);
   };
-  assert.equal(await js("[...document.querySelectorAll('.settings-tabs [role=tablist]')].map(list => list.querySelectorAll('[role=tab]').length).join()"), '6,4');
+  assert.equal(await js("[...document.querySelectorAll('.settings-tabs [role=tablist]')].map(list => list.querySelectorAll('[role=tab]').length).join()"), '9');
   await tabKey('general', 'ArrowDown');
   await until("document.activeElement?.id === 'settings-tab-models' && !!document.querySelector('#settings-providers')");
   assert.equal(await js("!!document.querySelector('#settings-tab-bots, #settings-tab-usage, #settings-tab-safety')"), false);
@@ -5390,15 +5577,21 @@ try {
   await until(settingsField + ".value === '' && !!document.getElementById('settings-panel-models')");
   await fill(searchSettings, 'token price');
   await key({ key: 'Enter' }, settingsField);
-  await until("document.activeElement?.id === 'settings-prices-title' && document.querySelector('.settings-tabs details').open");
+  await until("document.activeElement?.id === 'settings-prices-title' && document.querySelector('#settings-panel-models .settings-more').open");
   // An earlier installation can still inspect and forget a pair.
   const { CONFIG_DIR } = await import('../src/constants.js');
   oldRoles(CONFIG_DIR, [['main', 'b1b1b1b1']]);
-  await tabKey('model-details', 'ArrowUp');
+  await tabKey('models', 'ArrowDown');
   await until("document.activeElement?.id === 'settings-tab-behavior' && !!document.querySelector('#settings-panel-behavior [data-setting=MAX_WORKING_CHATS]')");
   assert.equal(await js("!!document.querySelector('[data-setting=RECOVERY_ENABLED], [data-setting=CONFIRM_TOOLS], [data-setting=AGENTS_ENABLED]')"), false);
   assert.equal(await js("window.orion.getSettings().then(value => value.recoveryEnabled === false)"), false);
   await shot('settings-behavior');
+  // A setting's Help link opens the manual with the heading it names in view.
+  await clickBot('#settings-automatic-work .settings-link');
+  const helpHeading = "[...document.querySelectorAll('.help-article :is(h2, h3, h4)')].find(node => node.textContent.trim() === 'Choose what happens while Gizmo is idle')";
+  await until(`${helpHeading}?.getBoundingClientRect().top >= 0 && ${helpHeading}.getBoundingClientRect().top < innerHeight / 2 && document.activeElement === ${helpHeading}`);
+  await js("document.getElementById('settings').click()");
+  await until("!!document.querySelector('#settings-panel-behavior #idle-suggestions')");
   assert.equal(await js("window.orion.preferences().then(view => view.automaticChoiceMade)"), false);
   await clickBot('#idle-suggestions');
   await until("window.orion.preferences().then(view => !view.automaticActions && view.automaticFollowUps)");
@@ -5420,12 +5613,13 @@ try {
   assert.deepEqual(await js("window.orion.learning.legacyRoles()"), []);
   await js("document.getElementById('settings-tab-permissions').click()");
   await until("document.getElementById('settings-tab-permissions')?.getAttribute('aria-selected') === 'true'");
-  await js("document.querySelector('.settings-tabs details').open = false");
   await tabKey('permissions', 'ArrowDown');
-  await until("document.activeElement?.id === 'settings-tab-behavior'");
-  await tabKey('behavior', 'ArrowDown');
-  await until("document.getElementById('settings-tab-model-details')?.getAttribute('aria-selected') === 'true'");
-  await until("!!document.querySelector('#settings-panel-model-details [data-setting=COMPACTION]') && !!document.querySelector('#settings-panel-model-details [data-setting~=PRICE_INPUT_PER_MTOK]')");
+  await until("document.activeElement?.id === 'settings-tab-subagents' && !!document.querySelector('#settings-web-search [data-setting=SEARCH_PROVIDER]')");
+  // Message history and prices are folded at the end of AI model.
+  await clickBot('#settings-tab-models');
+  await until("!!document.querySelector('#settings-panel-models .settings-more:not([open]) [data-setting=COMPACTION]') && !!document.querySelector('#settings-panel-models [data-setting~=PRICE_INPUT_PER_MTOK]')");
+  await clickBot('#settings-panel-models .settings-more > summary');
+  await until("document.querySelector('[data-setting=COMPACTION] select').checkVisibility()");
   await clickBot('.place-nav .show-sidebar');
   await until("!!document.getElementById('sidebar')?.offsetWidth");
   await clickBot('#settings-tab-behavior');
@@ -5501,71 +5695,39 @@ try {
   await until("!!document.querySelector('#settings-connection-google .app-permissions')");
   assert.equal(await js("document.querySelector('#settings-connection-google button[type=submit]').disabled"), true);
   await js("document.querySelector('#settings-connection-slack .app-row').click()");
-  await until("!!document.querySelector('#settings-connection-slack input[type=password]')");
-  await js("document.querySelector('#settings-connection-tanium .app-row').click()");
-  const tanium = '#settings-connection-tanium';
-  await until(`!!document.querySelector('${tanium} input[type=password]')`);
-  assert.equal(await js(`document.querySelectorAll('${tanium} input[type=checkbox]:checked').length`), 0);
-  assert.equal(await js(`document.querySelector('${tanium} input[type=radio]:checked').parentElement.textContent.startsWith('All bots')`), true);
-  assert.equal(await js(`document.querySelector('${tanium} select').value`), 'gateway');
-  assert.equal(await js(`document.querySelector('${tanium} option[value=gateway-cac]').disabled`), process.platform !== 'win32');
-  // Exercise the session-only form even on Linux. Stand in for the native
-  // picker and card, keeping the actual renderer, IPC, validation and check.
-  const { TANIUM_APP } = await import('../src/apps/tanium.js');
-  const originalCredential = TANIUM_APP.credential;
-  const certificateCalls = [];
-  try {
-    TANIUM_APP.credential = (input, options) => originalCredential(input, options, async destination => async (address, init) => {
-      certificateCalls.push([address === destination, init.headers.get('session') === 'fixture-token', JSON.parse(init.body)]);
-      return Response.json({ data: { currentUser: { name: 'private-fixture-user' } } });
-    });
-    await fill(tanium + ' select', 'gateway-cac');
-    await until(`document.querySelector('${tanium} button[type=submit]')?.textContent === 'Choose certificate and connect'`);
-    assert.equal(await js(`document.querySelectorAll('${tanium} input[type=checkbox]').length`), 1);
-    assert.equal(await js(`document.querySelector('${tanium} input[type=checkbox]').checked`), false);
-    assert.doesNotMatch(await js(`document.querySelector('${tanium} form').textContent`), /Remember on this computer|Allow scheduled reads/);
-    await js(`document.querySelector('${tanium} input[type=checkbox]').click()`);
-    await fill(tanium + ' input[type=text]', 'tanium.example.invalid');
-    await fill(tanium + ' input[type=password]', 'fixture-token');
-    await js(`document.querySelector('${tanium} form').requestSubmit()`);
-    await until(`document.querySelector('${tanium} .app-connected')?.textContent === 'Connected'`);
-    assert.deepEqual(certificateCalls, [[true, true, { query: 'query { currentUser { name } }' }]]);
-    const connected = await js(`document.querySelector('${tanium}').textContent`);
-    assert.match(connected, /Tanium Gateway \(CAC\)/);
-    assert.match(connected, /cached C2C/i);
-    assert.doesNotMatch(connected, /fixture-token|private-fixture-user|tanium\.example\.invalid|Allow scheduled reads/);
-    await js(`document.querySelector('${tanium} .app-setup .text-button').click()`);
-    await until(`!!document.querySelector('${tanium} .account-review .danger-button')`);
-    await js(`document.querySelector('${tanium} .account-review .danger-button').click()`);
-    await until(`!!document.querySelector('${tanium} form')`);
-  } finally { TANIUM_APP.credential = originalCredential; }
-  await fill(tanium + ' select', 'server');
-  // Invalid before any network call. Neither value should remain after submission.
-  await fill(tanium + ' input[type=text]', 'http://tanium.example.invalid');
-  await fill(tanium + ' input[type=password]', 'fixture-token');
-  await js(`document.querySelector('${tanium} form').requestSubmit()`);
-  await until(`document.querySelector('${tanium}')?.textContent.includes('approved Tanium API hostname')`);
-  assert.equal(await js(`document.querySelector('${tanium} select').value`), 'server');
-  assert.deepEqual(await js(`[...document.querySelectorAll('${tanium} .app-secret input')].map(field => field.value)`), ['', '']);
-  assert.doesNotMatch(await js(`document.querySelector('${tanium}').textContent`), /fixture-token|tanium\.example\.invalid/);
-  // The chosen API passes through the real preload and main checks. Only
-  // the HTTPS reply is a stand-in and this account is never remembered.
-  const beforeTanium = globalThis.fetch;
+  const slack = '#settings-connection-slack';
+  await until(`!!document.querySelector('${slack} input[type=password]')`);
+  const botChoice = text => `[...document.querySelectorAll('${slack} .account-bots label')].find(label => label.textContent.startsWith('${text}')).querySelector('input')`;
+  assert.equal(await js(botChoice('All bots') + '.checked'), true);
+  await js(botChoice('Selected bots') + '.click()');
+  await until(`!!document.querySelector('${slack} .account-choices')`);
+  await js(botChoice('Gizmo') + '.click()');
+  // The token passes through the real preload and main checks. Only the
+  // HTTPS reply is a stand-in and this account is never remembered.
+  const beforeSlack = globalThis.fetch;
   const checks = [];
   try {
     globalThis.fetch = async (url, options) => {
-      if (!String(url).includes('tanium.example.invalid')) return beforeTanium(url, options);
-      checks.push([url, options.method, options.headers.get('session') === 'fixture-token']);
-      return Response.json({ data: { user: { id: 42 } } });
+      if (!String(url).startsWith('https://slack.com/')) return beforeSlack(url, options);
+      checks.push(options.headers.get('Authorization') === 'Bearer fixture-token');
+      return Response.json(checks.length === 1 ? { ok: false, error: 'invalid_auth' } : { ok: true, team_id: 'T1', team: 'Fixture office' });
     };
-    await fill(tanium + ' input[type=text]', 'tanium.example.invalid');
-    await fill(tanium + ' input[type=password]', 'fixture-token');
-    await js(`document.querySelector('${tanium} form').requestSubmit()`);
-    await until(`document.querySelector('${tanium} .app-connected')?.textContent === 'Connected'`);
-    assert.deepEqual(checks, [['https://tanium.example.invalid/api/v2/session/current', 'GET', true]]);
-    assert.doesNotMatch(await js(`document.querySelector('${tanium}').textContent`), /fixture-token|tanium\.example\.invalid|Gateway/);
-    await js("window.orion.connections.apps.disconnect('tanium')");
-  } finally { globalThis.fetch = beforeTanium; }
+    const submit = async () => {
+      await fill(slack + ' input[type=password]', 'fixture-token');
+      await js(`(() => { const remember = [...document.querySelectorAll('${slack} .app-setup label')].find(label => label.textContent.includes('Remember on this computer'))?.querySelector('input'); if (remember?.checked) remember.click(); })()`);
+      await js(`document.querySelector('${slack} form').requestSubmit()`);
+    };
+    await submit();
+    await until(`!!document.querySelector('${slack} form') && !!document.querySelector('${slack} .app-issue')`);
+    assert.equal(await js(`document.querySelector('${slack} input[type=password]').value`), '');
+    assert.deepEqual([await js(botChoice('All bots') + '.checked'), await js(botChoice('Gizmo') + '.checked')], [false, true], 'a refusal keeps the chosen bot (#1547)');
+    await submit();
+    await until(`document.querySelector('${slack} .app-connected')?.textContent === 'Connected'`);
+    assert.deepEqual(checks, [true, true]);
+    assert.deepEqual(await js("window.orion.connections.apps.status().then(view => view.apps.find(app => app.id === 'slack').connection.botIds)"), ['main']);
+    assert.doesNotMatch(await js(`document.querySelector('${slack}').textContent`), /fixture-token/);
+    await js("window.orion.connections.apps.disconnect('slack')");
+  } finally { globalThis.fetch = beforeSlack; }
   await js("document.querySelector('#settings-connection-microsoft .app-row').click()");
   await until("!!document.querySelector('#settings-connection-microsoft .connection-sign-in')");
   assert.equal(await js("document.querySelectorAll('#settings-connection-microsoft select[aria-label=Cloud] option').length"), 3);
@@ -5711,6 +5873,7 @@ try {
   await clickBot(tea + ' button[type=submit]');
   await until(`document.querySelector('${tea} .row-title').textContent.includes('Valid through 2099-03-12')`);
   assert.ok(await js("orion.memories(null).then(rows => rows.some(row => row.name === 'prefers-tea' && !row.expired && row.validThrough === '2099-03-12'))"));
+  await checkMemoryReviews();
   // Four current memories, including the newly accepted suggestion. The
   // earlier version is retained but is no longer a separate active memory.
   await clickBot('#place-back');
@@ -6053,7 +6216,7 @@ try {
   assert.equal(await js("!!document.querySelector('main[aria-label=Skills] .row[data-skill-name=smoke-steps] .skill-id')"), false);
   // One Learning control, in Settings: the page names the mode and links there.
   assert.equal(await js("!!document.querySelector('main[aria-label=Skills] select')"), false);
-  assert.equal(await js("document.querySelector('main[aria-label=Skills] .learning-mode .settings-link')?.textContent"), 'Settings, Behavior');
+  assert.equal(await js("document.querySelector('main[aria-label=Skills] .learning-mode .settings-link')?.textContent"), 'Settings, Bots and automation');
   await shot('skills');
   await fill('main[aria-label=Skills] .search-field input', 'smoke-steps');
   await until("[...document.querySelectorAll('main[aria-label=Skills] .row')].map(row => row.dataset.skillName).join() === 'smoke-steps'");
@@ -6205,8 +6368,8 @@ try {
   await fill('#input', 'An unsent question');
   await until("!document.getElementById('suggest-finish')");
   await js("document.getElementById('settings').click()");
-  await until("!!document.getElementById('settings-tab-behavior')");
-  await js("document.getElementById('settings-tab-behavior').click()");
+  await until("!!document.getElementById('settings-tab-general')");
+  await js("document.getElementById('settings-tab-general').click()");
   await until("document.getElementById('idle-cleanup')?.value === '7'");
   for (const enabled of [false, true]) {
     await js("document.getElementById('suggest-finish-setting').click()");

@@ -11,6 +11,8 @@ import { readSetting } from "./settings-registry.js";
 import { searchKeyFor, missingSearchKeyMessage } from "./search-key.js";
 import { detectBom } from "./binary.js";
 import { requestSignal } from "./request-signal.js";
+import { failureField } from "./run-causes.js";
+import { asksForSignIn, SHORT_PAGE_TEXT } from "./sign-in-page.js";
 import { waitOrAbort } from "./abortable-sleep.js";
 import { readLimited } from "./http-body.js";
 import { assertPublicUrl } from "./web-guard.js";
@@ -595,11 +597,9 @@ function pageResult(base, page, start, maxChars, downloadTruncated, hint = "", q
 // thresholds are estimates; a wrong hint costs one sentence in the result.
 const SCRIPT_PAGE_MIN_HTML = 20_000;
 const SCRIPT_PAGE_MAX_TEXT = 400;
-const SHORT_PAGE_TEXT = 2_000;
 const NOSCRIPT_SCAN_LIMIT = 20;
+const SIGN_IN_PAGE = "This looks like a sign-in page, not the content that was asked for.";
 const NEEDS_JAVASCRIPT = /\b(?:enable|enabling|turn on|activate|requires?|needs?|without)\b[^.]{0,80}\bjavascript\b|\bjavascript\b[^.]{0,80}\b(?:is|must be|to be) (?:required|disabled|enabled|turned on)\b/i;
-const SIGN_IN_HOST = /^(?:login|signin|sso|auth|accounts?)\./i;
-const SIGN_IN_PATH = /\/(?:log[-_]?in|sign[-_]?in|sso|saml2?|adfs\/ls|oauth2?\/(?:v[\d.]+\/)?authori[sz]e)(?:[/.]|$)/i;
 
 // A <noscript> notice asking for JavaScript. Looks at a bounded number of
 // elements and a bounded slice of each, so the scan is linear in the page.
@@ -616,19 +616,10 @@ function asksForJavaScript(html) {
   return false;
 }
 
-function looksLikeSignIn(address) {
-  try {
-    const url = new URL(address);
-    return SIGN_IN_HOST.test(url.hostname) || SIGN_IN_PATH.test(url.pathname);
-  } catch { return false; }
-}
-
 // Why a fetched page probably needs a real browser, or "" when it reads fine.
 export function unreadablePageReason({ html = "", text = "", requestedUrl = "", finalUrl = "" }) {
   const short = text.length < SHORT_PAGE_TEXT;
-  if (looksLikeSignIn(finalUrl) && (short || !looksLikeSignIn(requestedUrl))) {
-    return "This looks like a sign-in page, not the content that was asked for.";
-  }
+  if (asksForSignIn({ requestedUrl, finalUrl, short })) return SIGN_IN_PAGE;
   if (html.length >= SCRIPT_PAGE_MIN_HTML && text.length < SCRIPT_PAGE_MAX_TEXT) {
     return "The page's HTML is large but almost no text came out of it, so its content is probably drawn by scripts.";
   }
@@ -687,7 +678,7 @@ export async function webFetchTool(args = {}, context = {}) {
   const cached = !reviewed && cachedPage(url.href);
   if (cached) {
     return pageResult({ url: url.href, final_url: cached.finalUrl, status: cached.status, content_type: cached.contentType,
-      duration_ms: Date.now() - started, from_cache: true }, cached.page, start, maxChars, cached.downloadTruncated, cached.hint, query);
+      duration_ms: Date.now() - started, from_cache: true, ...cached.failed }, cached.page, start, maxChars, cached.downloadTruncated, cached.hint, query);
   }
   try {
     const signal = requestSignal(context.signal, FETCH_TIMEOUT_MS);
@@ -721,12 +712,13 @@ export async function webFetchTool(args = {}, context = {}) {
     const page = isHtml ? { ...htmlToText(raw, finalUrl), source: pageSource(raw, finalUrl), fetchedAt } : { title: "", text: raw, source: null, fetchedAt };
     const reason = isHtml ? unreadablePageReason({ html: raw, text: page.text, requestedUrl: url.href, finalUrl }) : "";
     const hint = reason ? interactiveWebHint(reason) : "";
-    if (!reviewed) rememberPage([url.href, finalUrl], { finalUrl, status: response.status, contentType: base.content_type, page, downloadTruncated, hint });
-    return pageResult(base, page, start, maxChars, downloadTruncated, hint, query);
+    const failed = reason === SIGN_IN_PAGE ? { failure: "sign_in_needed" } : {};
+    if (!reviewed) rememberPage([url.href, finalUrl], { finalUrl, status: response.status, contentType: base.content_type, page, downloadTruncated, hint, failed });
+    return pageResult({ ...base, ...failed }, page, start, maxChars, downloadTruncated, hint, query);
   } catch (error) {
     if (context.signal?.aborted) throw error;
-    if (error.privateTarget) return { url: url.href, error: error.message };
-    return { url: url.href, error: error.name === "TimeoutError" ? `Timed out after ${FETCH_TIMEOUT_MS / 1000}s.` : `Fetch failed: ${error.cause?.code || error.message}` };
+    if (error.privateTarget) return { url: url.href, error: error.message, failure: "blocked" };
+    return { url: url.href, ...failureField(error), error: error.name === "TimeoutError" ? `Timed out after ${FETCH_TIMEOUT_MS / 1000}s.` : `Fetch failed: ${error.cause?.code || error.message}` };
   }
 }
 
@@ -794,7 +786,7 @@ export function isDuckDuckGoChallenge(html) {
 // A search the service refused: reported as blocked, not as "No results",
 // so the model does not reword and retry against the same block.
 function searchBlocked(what) {
-  return Object.assign(new Error(`${what} Another search provider can be chosen in Settings, Web search.`), { blocked: true });
+  return Object.assign(new Error(`${what} Another search provider can be chosen in Settings, Extensions.`), { blocked: true });
 }
 
 const searchText = value => typeof value === "string" || typeof value === "number" ? String(value) : "";
@@ -874,7 +866,7 @@ export async function webSearchTool(args = {}, context = {}) {
       note: results.length ? "Snippets are leads, not verified facts. Read important sources with web_fetch." : "No results. Try different wording." };
   } catch (error) {
     if (context.signal?.aborted) throw error;
-    return { query, provider, ...(error.blocked ? { blocked: true } : {}),
+    return { query, provider, ...failureField(error), ...(error.blocked ? { blocked: true } : {}),
       error: error.name === "TimeoutError" ? `Search timed out after ${FETCH_TIMEOUT_MS / 1000}s.` : error.message };
   }
 }

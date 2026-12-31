@@ -243,7 +243,7 @@ test("a queued follow-up released while its chat is off screen stays owed to the
 test("refused text sent back while its chat is off screen fills the message box only if it is empty", () => {
   let store = storeWith(summary(A));
   store = receiveEvent(store, { type: "restore-input", chatId: A, seq: 1, text: "send this later" });
-  assert.equal(store.chats[A].restoreInput.ifEmpty, undefined, "shown, it replaces the text as before");
+  assert.equal(store.chats[A].restoreInput.ifEmpty, true, "shown, it follows the same rule (#1566)");
   assert.deepEqual(pendingRestore(store.chats[A]), { text: "send this later", nonce: 1, ifEmpty: true });
 });
 
@@ -725,7 +725,6 @@ test("a failed send keeps newer typing and goes back to its own chat, and its er
   assert.match(composer, /deliver\(item\)\.catch\(error => \{\s+onFailed\(item\);\s+onError\(error\);/);
   assert.doesNotMatch(composer, /mergeAttachments\(attached, current\)/);
   assert.match(composer, /if \(draft\.ifEmpty\) \{ restoreIfEmpty\(draft\.text\)/);
-  assert.match(composer, /base\.fallback \?\?= value/);
   assert.match(composer, /finishDictation\(base, text, words\)/);
   assert.doesNotMatch(composer, /onError\(error\); setText\(value\);/, "the failed text no longer replaces what was typed since");
   const windowStore = await rendererSource("window-store.js");
@@ -847,7 +846,7 @@ test("the scheduler reports its status without offering to switch sign-in (#672c
     assert.doesNotMatch(markup(SchedulerLine, { ...options, scheduler }), /background-offer/);
   }
   const paused = markup(SchedulerLine, { ...options, scheduler: { enabled: false } });
-  assert.match(paused, /Settings, Behavior/);
+  assert.match(paused, /Settings, Bots and automation/);
   assert.match(paused, /can still message/);
 });
 

@@ -101,11 +101,13 @@ export function pageAgent(request) {
     return ref;
   }
 
+  // The driver tells this failure from others by its class name.
+  class RefGoneError extends Error {}
   const goneMessage = (ref) => `Ref ${ref} is not on this page any more (the page changed or navigated). Take a new snapshot and use its refs.`;
 
   function resolve(ref) {
     const element = state.byRef.get(ref)?.deref();
-    if (!element || !element.isConnected) throw new Error(goneMessage(ref));
+    if (!element || !element.isConnected) throw new RefGoneError(goneMessage(ref));
     return element;
   }
 

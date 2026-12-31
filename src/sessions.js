@@ -1106,7 +1106,7 @@ function removeRedundantCopies(openChats, sessions, stillClosed) {
 // none of its records is held by a running Gizmo, reopened by an open desktop
 // chat or kept by a feature (a bot's chat conversation).
 
-// Conversation storage and limits (Settings, Data and transfer). Scheduled
+// Conversation storage and limits (Settings, Data). Scheduled
 // runs' sessions take space but are not counted as conversations.
 export function historyStorage() {
   const sessions = listSessions();
@@ -1195,6 +1195,13 @@ export function pruneRecoverySessions({ openChats, limits = { conversations: HIS
   if (saved) try { sweepToolResults({ saved }); } catch { /* next time */ }
 }
 
+const inUse = (session) => session.recovery && ownerAlive(session.owner);
+
+// Those of the records `ids` that a running Gizmo process (this one too)
+// holds, which updateSavedConversation leaves alone. Throws when one cannot
+// be read.
+export const heldSessions = (ids) => ids.filter((id) => inUse(readStoredSession(id).session));
+
 // Names a saved conversation or keeps it (History): changes { title } (a
 // name the user gave it) or { kept }. Each of the records `ids` that no
 // running Gizmo holds is rewritten with the change; its date and contents
@@ -1211,7 +1218,7 @@ export function updateSavedConversation(ids, changes = {}) {
   for (const id of ids) {
     const stored = readStoredSession(id);
     const payload = stored.session;
-    if (payload.recovery && ownerAlive(payload.owner)) { held++; continue; }
+    if (inUse(payload)) { held++; continue; }
     if (update.customTitle ? payload.customTitle === true && payload.title === update.title : payload.kept === update.kept) continue;
     rewriteStoredSession(id, stored, update);
     updated++;

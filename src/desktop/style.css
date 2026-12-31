@@ -586,6 +586,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .prompt-icon { display: grid; place-items: center; width: 28px; height: 28px; flex: 0 0 28px; border-radius: 50%; background: var(--attention-tint); color: var(--attention); font-weight: 700; }
 .prompt-tool { flex-shrink: 0; padding: 2px 7px; border-radius: 5px; background: var(--raised); color: var(--muted); font: var(--t-small) var(--mono); }
 .prompt-details { margin: 12px 0 0; max-height: 34vh; overflow: auto; padding: 10px 12px; border-radius: var(--radius); background: var(--well); white-space: pre-wrap; overflow-wrap: anywhere; font: var(--t-ui)/1.55 var(--mono); color: var(--ink); }
+.request-line { display: block; padding-left: 8ch; text-indent: -8ch; }
 /* What, Where, Undo and Why (board M3): Gizmo's own words about the call. */
 .approval-effect { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 14px 0 0; font-size: var(--t-body); }
 .approval-effect dt { color: var(--faint); font-size: var(--t-ui); padding-top: 1px; }
@@ -1442,13 +1443,16 @@ dialog .toast { max-height: 20dvh; }
 .settings-choices { margin-top: 14px; }
 .settings-compact { display: none; }
 .settings-tabs [role=tablist], .settings-results { display: grid; gap: 2px; }
-:is(.settings-choices, .settings-results) :is(button, summary) { display: flex; align-items: center; gap: 10px; min-height: 37px; padding: 6px 10px; border-radius: var(--radius); color: var(--muted); font-size: var(--t-ui); text-align: left; }
-:is(.settings-choices, .settings-results) :is(button, summary):hover { background: var(--hover); color: var(--ink); }
+:is(.settings-choices, .settings-results) button { display: flex; align-items: center; gap: 10px; min-height: 37px; padding: 6px 10px; border-radius: var(--radius); color: var(--muted); font-size: var(--t-ui); text-align: left; }
+:is(.settings-choices, .settings-results) button:hover { background: var(--hover); color: var(--ink); }
 .settings-tabs [aria-selected=true] { background: var(--selected); color: var(--ink); font-weight: 600; }
-.settings-tabs details { margin-block: 10px 0; padding-top: 8px; border-top: 1px solid var(--line); }
-.settings-tabs summary { justify-content: space-between; cursor: pointer; }
-.settings-tabs summary svg { transform: rotate(-90deg); }
-.settings-tabs details[open] summary svg { transform: none; }
+.settings-panel > .page-note + .settings-group { margin-top: 28px; }
+.settings-more { margin-top: 22px; }
+.settings-more > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 37px; padding: 6px 0; font-weight: 600; cursor: pointer; }
+.settings-more > summary svg { transform: rotate(-90deg); }
+.settings-more[open] > summary svg { transform: none; }
+.settings-more > summary .caption { font-weight: 400; }
+.settings-more[open] > summary { margin-bottom: 10px; }
 .settings-results > span { padding: 10px 10px 4px; }
 .settings-results button { flex-direction: column; align-items: flex-start; gap: 0; color: var(--ink); }
 .settings-results button .caption { text-align: left; }
@@ -1717,7 +1721,7 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 
 @container (max-width: 700px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
-  .settings-tabs { position: static; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 8px; max-height: none; }
+  .settings-tabs { position: static; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 8px; max-height: none; }
   .settings-tabs:has(.settings-results) .search-field { grid-column: 1 / -1; }
   .settings-tabs .settings-compact { display: flex; height: 36px; padding-block: 0; }
   .settings-choices { display: none; }
@@ -2071,6 +2075,8 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 .browser-row { gap: 6px; min-height: 36px; border-radius: 6px; color: var(--ink); font-size: var(--t-ui); }
 .browser-row:hover, .browser-row.selected { background: var(--hover); }
 .browser-suggestions .browser-row { gap: 10px; padding: 4px 8px; cursor: default; }
+/* The pointer can highlight another row. This is the one Enter opens. */
+.browser-suggestions .browser-row.selected { box-shadow: inset 2px 0 var(--ink); }
 .browser-row-open { flex: 1; min-width: 0; gap: 10px; padding: 4px 8px; text-align: left; }
 .browser-row > svg, .browser-row-open > svg { flex: none; color: var(--muted); }
 .browser-row:hover .browser-site-letter, .browser-row.selected .browser-site-letter { background: var(--line); color: var(--ink); }

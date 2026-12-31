@@ -53,6 +53,7 @@ globalThis.document = {
 };
 
 const { renderMarkdown, createMarkdownView, renderedMarkdown, safeLinkUrl, tableRowData } = await import("../src/desktop/markdown.js");
+const { quoteTotals, totalsNote } = await import("../src/agent/board-quotes.js");
 const { orderedRows, spreadsheetRows } = await import("../src/desktop/renderer/reply-table.js");
 
 function fullRender(text) {
@@ -89,6 +90,13 @@ test("the streaming Markdown view matches a full render at every step", () => {
     }
   }
   assert(steps > 10_000);
+});
+
+test("an offer named with markup is plain text in the note after an answer", () => {
+  const usd = (offer, amount) => ({ offer, currency: "USD", amount, fee: 0 });
+  const names = ["A\n\n# Big", "**B** and *b*", "[C](https://evil.example)", "https://d.example/x", "`E`", "| F |\n| --- |\n| f |", "- G\n- g", "1. H"];
+  const note = totalsNote(quoteTotals(names.map((name, i) => usd(name, i + 1))), () => false);
+  assert.match(fullRender("Done.\n\n" + note), /^<div><p>Done\.<\/p><p>[^<]*<\/p><\/div>$/);
 });
 
 test("quotes use the rendered heading, exact link occurrence, escaped cells and code, without markup or control labels", () => {
@@ -259,6 +267,28 @@ test("a mixed column orders signed decimals numerically with blanks last and sta
   const indices = order => orderedRows(rows, 0, order).map(row => rows.indexOf(row));
   assert.deepEqual(indices("ascending"), [4, 1, 7, 5, 6, 3, 8, 2, 0, 9]);
   assert.deepEqual(indices("descending"), [2, 8, 3, 5, 6, 7, 1, 4, 0, 9]);
+});
+
+// The rows' values in the order the table shows them.
+function sortedColumn(values, order = "ascending") {
+  const target = new FakeElement("div");
+  renderMarkdown(target, ["| Item | Price |", "| --- | --- |", ...values.map((value, i) => `| ${i} | ${value} |`)].join("\n"));
+  const rows = [...target.childNodes[0].childNodes[0].childNodes[1].childNodes];
+  return orderedRows(rows, 1, order).map(row => tableRowData(row).values[1]);
+}
+
+test("a column of prices or percentages sorts by number, and unclear forms keep text order (#1570)", () => {
+  const prices = ["$1,299", "", "$899", "$2,050", "$10"];
+  assert.deepEqual(sortedColumn(prices), ["$10", "$899", "$1,299", "$2,050", ""]);
+  assert.deepEqual(sortedColumn(prices, "descending"), ["$2,050", "$1,299", "$899", "$10", ""]);
+  assert.deepEqual(sortedColumn(["100%", "9.5%", "-12 %", "0.125%"]), ["-12 %", "0.125%", "9.5%", "100%"]);
+  assert.deepEqual(sortedColumn(["1,000,000.50 €", "€20", "-€3", "€-4"]), ["€-4", "-€3", "€20", "1,000,000.50 €"]);
+  const text = values => [...values].sort(new Intl.Collator(undefined, { sensitivity: "base" }).compare);
+  for (const unclear of [
+    ["$1,299", "€899", "$2,050", "$10"], ["€0,299", "€12", "€0,899"], ["$001,299", "$899", "$10"], ["€1.299", "€899", "€10"], ["$12,99", "$899", "$1000"], ["$1,2345", "$899", "$1000"],
+    ["$10 to $20", "$9", "$100"], ["$10/mo", "$9", "$100"], ["$100%", "$9", "$10"], ["$9", "10%", "$100"], ["$", "$9", "$10"],
+  ]) assert.deepEqual(sortedColumn(unclear), text(unclear), unclear.join(" "));
+  assert.equal(spreadsheetRows([["$1,299", "-$5", "-4%"]]), "$1,299\t'-$5\t'-4%", "Copy rows is unchanged");
 });
 
 test("pipe tables render with a header, body rows and alignment; text inside stays text", () => {

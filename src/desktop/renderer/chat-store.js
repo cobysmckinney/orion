@@ -241,7 +241,8 @@ function addArtifact(chat, event, now, replay) {
   if (!artifact) return chat;
   const listed = chat.artifacts.some((item) => item.id === artifact.id);
   let next = { ...chat, artifacts: listed ? chat.artifacts.map((item) => (item.id === artifact.id ? artifact : item)) : [...chat.artifacts, artifact].slice(-MAX_ARTIFACTS) };
-  const entryId = `artifact-${artifact.id}-v${artifact.version}`;
+  // One card per version in each reply: a file shown again unchanged keeps its version.
+  const entryId = `artifact-${chat.currentTurn}-${artifact.id}-v${artifact.version}`;
   if (event.card !== false && chat.currentTurn && entryIndex(chat.entries, entryId) === -1) {
     // A later reply can show a file an earlier one wrote. The card says
     // what this reply did, while the conversation still counts the output.
@@ -514,7 +515,7 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
       const attachmentRequests = chat.attachmentRequests.filter(id => id !== event.request);
       return recoverAttachments({ ...chat, attachmentRequests }, event.attachments, event.request);
     }
-    case 'restore-input': return offerInput(chat, { text: String(event.text ?? ''), nonce: event.seq ?? now });
+    case 'restore-input': return offerInput(chat, { text: String(event.text ?? ''), nonce: event.seq ?? now, ifEmpty: true });
     case 'focus': return { ...chat, focusRequest: chat.focusRequest + 1 };
     case 'follow': return { ...chat, followRequest: chat.followRequest + 1 };
     default: return chat;

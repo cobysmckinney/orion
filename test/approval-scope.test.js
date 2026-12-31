@@ -1,7 +1,7 @@
 // What "Always allow" says it saves before the click (src/approvals.js
 // alwaysAllowOffer) on the desktop card and in the terminal, the folder rule
 // it saves for file changes, dated notes, how rules read and move in
-// Settings, Rules, and the overwrite diff and delete size shown on file
+// Settings, Permissions, and the overwrite diff and delete size shown on file
 // change approvals (src/file-change-preview.js).
 import { askBefore } from "./helpers/approval-rules.js";
 import test, { beforeEach } from "node:test";
@@ -303,7 +303,7 @@ test("the terminal prompt says what a=always saves, or why it is not offered", a
   } finally { ui.close(); }
 });
 
-// --- reading and ordering rules in Settings, Rules ------------------------
+// --- reading and ordering rules in Settings, Permissions ------------------------
 
 test("an exact rule reads back as its command; other patterns do not", () => {
   for (const command of ["npm test", ".\\build.ps1 -Flag $x", "git log --format=%H (a|b) [c] {d} ^e$ *?+."]) {
@@ -382,7 +382,7 @@ test("removing a rule from a list that is out of date is refused, not applied to
 test("the Permissions page no longer claims that the first matching rule wins for every rule", () => {
   const page = readFileSync(new URL("../src/desktop/renderer/SettingsPanel.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(page, /The first matching rule wins/);
-  assert.match(page, /Block rules always win\. Otherwise, the first matching rule applies\./);
+  assert.match(page, /Block always wins; otherwise the first matching rule decides\./);
   assert.match(page, /How rules work/);
   assert.match(page, /movePermission/);
 });

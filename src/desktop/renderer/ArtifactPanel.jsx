@@ -116,7 +116,7 @@ function FileView({ chatId, conversationId, artifact, onDraft, onChat, onOpenLin
     {view && !view.problem && view.chatId === chatId && view.id === artifact.id && view.version === artifact.version &&
       (conversationId
         ? <FileActions key={`${conversationId}:${artifact.id}:${artifact.version}:${artifact.updatedAt}`}
-          chatId={chatId} conversationId={conversationId} artifact={artifact} onDraft={onDraft} onChat={onChat} />
+          chatId={chatId} conversationId={conversationId} artifact={artifact} view={view} onDraft={onDraft} onChat={onChat} />
         : <p className="artifact-note" role="status">Open the conversation to ask about this file.</p>)}
     {note && <p className={`artifact-note${view?.problem ? ' artifact-problem' : ''}`} role={view?.problem ? 'alert' : 'note'}>{note}</p>}
     {saved && <p className="artifact-note" role="status">{saved}</p>}
@@ -133,13 +133,15 @@ function FileView({ chatId, conversationId, artifact, onDraft, onChat, onOpenLin
 
 // Inline controls keep focus and the section field outside the native
 // preview. No page text, selection or script crosses into the renderer.
-function FileActions({ chatId, conversationId, artifact, onDraft, onChat }) {
+function FileActions({ chatId, conversationId, artifact, view, onDraft, onChat }) {
   const workbook = artifact.kind === 'xlsx';
   const [more, setMore] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const reviewButton = useRef(null);
   const review = change => api.artifacts.review(chatId, conversationId, artifact.id, artifact.version, artifact.updatedAt, change);
-  const notes = useLoader(() => review(), null, artifact.id);
+  // The page can be loaded again under these controls: the notes then get a
+  // new key, while the form keeps what is being typed.
+  const notes = useLoader(() => review(), view, artifact.id);
   const stale = notes.data?.notes.some(note => note.stale);
   const [explaining, setExplaining] = useState(false);
   const [section, setSection] = useState('');

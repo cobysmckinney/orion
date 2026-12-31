@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLoader, useStableCallback } from './ui.jsx';
 import { orion } from './bots-view.js';
-import { settingsTab } from './settings-tabs.js';
+import { settingsPlace, settingsTab } from './settings-tabs.js';
 
 const api = window.orion;
 const DEFAULT_PREFERENCES = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: 'system', botGroups: [], pinnedBots: [],
@@ -30,7 +30,7 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
     return () => clearTimeout(timer);
   }, [settingsSaved, pendingSettings]);
   const [settingsTarget, setSettingsTarget] = useState({ tab: 'general' });
-  const setSettingsTab = useCallback((tab, anchor) => setSettingsTarget(previous => ({ tab: tab ?? previous.tab, anchor })), []);
+  const setSettingsTab = useCallback((tab, anchor) => setSettingsTarget(previous => settingsPlace(tab ?? previous.tab, anchor)), []);
   // Problems in the settings file (#756): from the settings Gizmo read
   // last, or from a chat's request that found them. The sidebar marks Settings.
   const [configWarnings, setConfigWarnings] = useState([]);
@@ -40,12 +40,13 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
   const newBotDraft = useRef(null); // Only this window, never an existing profile or a duplicate.
   const [botFocus, setBotFocus] = useState(null); // { target, section, taskId, nonce }
   const [memoryFocus, setMemoryFocus] = useState(null); // { name, nonce }: the Memory page, on one memory
-  const [helpRequest, setHelpRequest] = useState(null); // { topic, query, nonce }: the Help page, on a topic or search
+  const [helpRequest, setHelpRequest] = useState(null); // { topic, heading, query, nonce }: the Help page, on a topic or search
   const [historyFilter, setHistoryFilter] = useState('all');
 
   // navigate(place) opens a place in the main area (useWorkspaceLayout).
   // navigate('settings', tab, anchor) opens a Settings section; without one, the last
   // tab shown. Until setup is done Settings opens on Models (providers).
+  // navigate('help', topic, heading) opens a Help topic at one of its headings.
   const navigate = useStableCallback(async (target, tab, anchor) => {
     if (['schedule', 'bots', 'skills', 'memory', 'apps'].includes(target)) {
       const selected = storeRef.current.list.find(item => item.id === storeRef.current.selectedChatId);
@@ -53,6 +54,7 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
       showBots(owner, target === 'schedule' ? 'tasks' : target === 'bots' ? 'profile' : target);
       return;
     }
+    if (target === 'help' && tab) setHelpRequest({ topic: tab, heading: anchor, query: '', nonce: Date.now() });
     if (target === 'bot-history') setHistoryFilter(tab === 'files' ? 'files' : 'all');
     openPage(target);
     closeSidebarIfNarrow();
@@ -148,6 +150,13 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
   // conversation. /schedule opens Tasks for the selected bot.
   useEffect(() => api.chats.onEvent(event => {
     if (event?.type === 'config-warnings') { setConfigWarnings(warningList(event.warnings)); return; }
+    // A setting the user approved in a chat (#1541). Settings may be open.
+    if (event?.type === 'settings-changed') { config.reload(); appearance.reload(); zoom.reload(); return; }
+    // Gizmo shows a setting it was asked about, for the chat in view only (#1540).
+    if (event?.type === 'open-settings') {
+      if (event.id === storeRef.current.selectedChatId) navigate('settings', event.tab, event.anchor);
+      return;
+    }
     if (event?.type === 'open-schedule' && event.chatId === storeRef.current.selectedChatId) {
       const selected = storeRef.current.list.find(item => item.id === event.chatId);
       showBots(selected?.botId ?? orion.id, 'tasks');

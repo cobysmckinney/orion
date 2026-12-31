@@ -177,6 +177,8 @@ async function writeNewFile(target, bytes, signal) {
 // like another attribute. An unclosed quote consumes the rest of the page.
 const SOURCE_TAGS = new Set(["script", "img", "iframe", "video", "audio", "source", "embed", "input", "track"]);
 const SVG_SOURCES = new Set(["image", "use", "feimage"]);
+// The elements whose old background attribute still loads a picture.
+const BACKGROUND_TAGS = new Set(["body", "table", "thead", "tbody", "tfoot", "tr", "td", "th"]);
 const TEXT_END = new Map(["style", "script", "title", "textarea", "iframe", "noscript"].map(tag =>
   [tag, new RegExp(`</${tag}(?=[\\s/>])`, "gi")]));
 // A relative path needs a separate file just as an absolute URL does.
@@ -184,10 +186,14 @@ const TEXT_END = new Map(["style", "script", "title", "textarea", "iframe", "nos
 const SELF_CONTAINED = /^(?:#|(?:data|blob|about|javascript):)/i;
 const STYLE_ATTRIBUTES = new Set(["style", "clip-path", "cursor", "fill", "filter", "mask", "marker", "marker-start", "marker-mid", "marker-end", "stroke"]);
 const MAX_REFERENCES = 50;
+// A frame's own page (srcdoc) can hold another. Read a few levels, so
+// crafted nesting costs no more than a few passes.
+const MAX_FRAME_DEPTH = 3;
 
 function resourceAttribute(tag, name) {
   if (name === "src") return SOURCE_TAGS.has(tag);
-  if (name === "href") return tag === "link" || SVG_SOURCES.has(tag);
+  if (name === "href") return tag === "link";
+  if (name === "background") return BACKGROUND_TAGS.has(tag);
   return (tag === "video" && name === "poster") || (tag === "object" && name === "data");
 }
 
@@ -231,52 +237,92 @@ function styleStringEnd(css, start) {
   return css.length;
 }
 
+// A character after a backslash stands for itself, and up to six hex
+// digits for that character.
+function unescapeStyle(text) {
+  return text.replace(/\\(?:([0-9a-f]{1,6})(?:\r\n|\s)?|\r\n|([\s\S]))/gi, (_match, hex, character = "") => {
+    if (!hex) return /[\n\r\f]/.test(character) ? "" : character;
+    const code = parseInt(hex, 16);
+    return code && code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";
+  });
+}
+
+// The end of an unquoted url(...) address. Never scan across another
+// function in search of a missing ")" (#386).
+function bareAddressEnd(css, index) {
+  const part = /[^\s"'()\\]+|\\(?:[0-9a-f]{1,6}\s?|[^\n\r\f0-9a-f])/iy;
+  part.lastIndex = index;
+  while (part.exec(css)) index = part.lastIndex;
+  return index;
+}
+
 function addStyleReferences(styles, imports, css) {
-  const tokens = /\/\*|(@import\b)|(\burl\()|["']/gi;
-  // Never scan across another function in search of a missing ")" (#386).
-  const bare = /[^\s"'()]+/y;
-  let token;
+  const tokens = /\/\*|(@import\b)|(\burl\()|(\bimage-set\()|["'(){};]/gi;
+  // In image-set() a string is an address too, except inside a function of
+  // its own such as type("image/png"). set: the depth of the open one, or 0.
+  let token, depth = 0, set = 0;
   while ((token = tokens.exec(css))) {
-    const [text, rule, url] = token;
+    const [text, rule, url, imageSet] = token;
     if (text === "/*") { tokens.lastIndex = skipStyleSpace(css, token.index); continue; }
+    if (/[{};]/.test(text)) { depth = set = 0; continue; }
+    if (text === ")") {
+      if (depth === set) set = 0;
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    const inSet = set > 0 && depth === set;
+    if (text.endsWith("(")) depth++;
+    if (imageSet) set ||= depth;
+    if (imageSet || text === "(") continue;
     const start = rule || url ? skipStyleSpace(css, tokens.lastIndex) : token.index;
     if (css[start] === '"' || css[start] === "'") {
       const end = styleStringEnd(css, start);
       tokens.lastIndex = end + 1;
       if (css[end] !== css[start]) continue;
-      if (rule || (url && css[skipStyleSpace(css, end + 1)] === ")")) {
-        addReference(rule ? imports : styles, css.slice(start + 1, end).replace(/\\(["'\\])/g, "$1"));
+      if (rule || inSet || (url && css[skipStyleSpace(css, end + 1)] === ")")) {
+        addReference(rule ? imports : styles, unescapeStyle(css.slice(start + 1, end)));
       }
     } else if (url) {
-      bare.lastIndex = start;
-      const address = bare.exec(css);
-      if (address && css[skipStyleSpace(css, bare.lastIndex)] === ")") {
-        addReference(styles, address[0]);
-        tokens.lastIndex = bare.lastIndex;
+      const end = bareAddressEnd(css, start);
+      if (end > start && css[skipStyleSpace(css, end)] === ")") {
+        addReference(styles, unescapeStyle(css.slice(start, end)));
+        tokens.lastIndex = end;
       }
     }
   }
 }
 
-export function externalReferences(html) {
+export function externalReferences(html, depth = 0) {
   const found = new Set(), links = new Set(), styles = new Set(), imports = new Set();
-  const tags = /<!--[\s\S]*?(?:--!?>|$)|<([a-z][^\s/>]*)/gi;
+  // A comment can also end where it begins: <!--> or <!--->.
+  const tags = /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(\/?)([a-z][^\s/>]*)/gi;
   const attributes = />|([^\s/>=]+)(?:\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]*)))?/g;
+  // The open svg elements, and the foreignObject ones that hold HTML again.
+  const open = [];
   let start;
   while (found.size < MAX_REFERENCES && (start = tags.exec(html))) {
-    if (!start[1]) continue; // HTML comment
-    const tag = start[1].toLowerCase();
+    if (!start[2]) continue; // HTML comment
+    const tag = start[2].toLowerCase();
+    if (start[1]) {
+      if (open.at(-1) === tag) open.pop();
+      continue;
+    }
+    const inSvg = tag === "svg" || open.at(-1) === "svg";
+    const svgSource = SVG_SOURCES.has(tag) || (inSvg && tag === "script");
     const responsive = tag === "img" || tag === "source" ? "srcset" : tag === "link" ? "imagesrcset" : null;
     const targets = tag === "link" ? links : found;
     const seen = new Set();
-    let attribute, legacyHref;
+    let attribute, legacyHref, frame, page, end = tags.lastIndex;
     attributes.lastIndex = tags.lastIndex;
     while ((attribute = attributes.exec(html)) && attribute[0] !== ">") {
       const name = attribute[1].toLowerCase();
+      end = attributes.lastIndex;
       if (seen.has(name)) continue;
       const value = attribute[2] ?? attribute[3] ?? attribute[4] ?? "";
-      if (resourceAttribute(tag, name)) addReference(targets, decodeEntities(value));
-      else if (name === "xlink:href" && SVG_SOURCES.has(tag)) legacyHref = value;
+      if (tag === "iframe" && name === "src") frame = value;
+      else if (tag === "iframe" && name === "srcdoc") page = value;
+      else if (resourceAttribute(tag, name) || (svgSource && name === "href")) addReference(targets, decodeEntities(value));
+      else if (name === "xlink:href" && svgSource) legacyHref = value;
       else if (name === responsive) addImageSet(targets, decodeEntities(value));
       else if (STYLE_ATTRIBUTES.has(name)) addStyleReferences(styles, imports, decodeEntities(value));
       else continue;
@@ -284,11 +330,19 @@ export function externalReferences(html) {
     }
     // In SVG, href takes precedence even when xlink:href appears first.
     if (legacyHref && !seen.has("href")) addReference(found, decodeEntities(legacyHref));
+    // A frame with a page of its own never loads its src.
+    if (page === undefined) addReference(found, decodeEntities(frame ?? ""));
+    else if (depth < MAX_FRAME_DEPTH) for (const address of externalReferences(decodeEntities(page), depth + 1)) addReference(found, address);
     if (!attribute) break;
+    // Only in SVG does a final slash close the element, unless it belongs
+    // to an unquoted value.
+    const closed = inSvg && attribute.index > end && html[attribute.index - 1] === "/";
+    if (!closed && (tag === "svg" || (inSvg && tag === "foreignobject"))) open.push(tag);
     tags.lastIndex = attributes.lastIndex;
     // A tag written inside script text is not markup. Style text is CSS
     // verbatim, unlike a style attribute whose entities are decoded above.
-    const closing = TEXT_END.get(tag);
+    // An SVG title holds markup, not raw text.
+    const closing = closed || (inSvg && tag === "title") ? null : TEXT_END.get(tag);
     if (closing) {
       closing.lastIndex = tags.lastIndex;
       const end = closing.exec(html);
@@ -344,19 +398,22 @@ async function build(request, { signal }) {
 }
 
 // A receipt can attest to the bytes written, never to how a page renders.
+// Returns { same, revision }: whether the file holds these bytes, when that
+// could be checked, and their SHA-256 when it does.
 // Bound the synchronous comparison and use the same no-follow descriptor
 // and identity checks as other file writes. A busy file stays unverified.
 function matchingBytes(path, bytes) {
-  if (bytes.length > 8 * 1024 * 1024) return undefined;
+  if (bytes.length > 8 * 1024 * 1024) return {};
   try {
     const file = lstatSync(path);
-    if (!file.isFile() || file.size !== bytes.length) return false;
-    return fileRevisionOnDisk(path, file) === fileRevision(bytes);
-  } catch { return undefined; }
+    if (!file.isFile() || file.size !== bytes.length) return { same: false };
+    const revision = fileRevision(bytes);
+    return fileRevisionOnDisk(path, file) === revision ? { same: true, revision } : { same: false };
+  } catch { return {}; }
 }
 
-// Builds and writes the file. Resolves { path, bytes, replaced, facts,
-// external }; throws ArtifactRefusal when the request cannot be carried out
+// Builds and writes the file. Resolves { path, bytes, revision, replaced,
+// facts, external }; throws ArtifactRefusal when the request cannot be carried out
 // (nothing was written).
 export async function createArtifactFile(request, { signal, reviewArgs } = {}) {
   let target = resolveTarget(request);
@@ -365,8 +422,8 @@ export async function createArtifactFile(request, { signal, reviewArgs } = {}) {
   const built = await build(request, { signal });
   signal?.throwIfAborted();
   target = await writeNewFile(target, built.bytes, signal);
-  const same = signal?.aborted ? undefined : matchingBytes(target.writePath, built.bytes);
-  return { path: target.path, bytes: built.bytes.length, replaced: target.replaces,
+  const { same, revision } = signal?.aborted ? {} : matchingBytes(target.writePath, built.bytes);
+  return { path: target.path, bytes: built.bytes.length, revision, replaced: target.replaces,
     facts: { ...built.facts, ...(same !== undefined && { same_bytes: same }) }, external: built.external };
 }
 

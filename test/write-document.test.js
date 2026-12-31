@@ -489,9 +489,11 @@ test("two tables in a row are written with a paragraph between them, so Word kee
 
 test("the documents group is on demand, listed in the catalog and loaded by turns about Office files", () => {
   const visible = toolsets.visibleToolDefinitions(TOOL_DEFINITIONS, []).map((tool) => tool.function.name);
-  assert.ok(!visible.includes("write_document"));
-  assert.equal(toolsets.toolGroupOf("write_document"), "documents");
-  assert.match(toolsets.toolGroupCatalog(TOOL_DEFINITIONS, []), /- documents: Office files\. Load to save a \.docx or \.xlsx\. Tools: write_document\./);
+  for (const name of ["write_document", "edit_document"]) {
+    assert.ok(!visible.includes(name));
+    assert.equal(toolsets.toolGroupOf(name), "documents");
+  }
+  assert.match(toolsets.toolGroupCatalog(TOOL_DEFINITIONS, []), /- documents: Office files\. Load to save a \.docx or \.xlsx or change part of one\. Tools: write_document, edit_document\./);
   for (const text of ["Save this as a Word document", "put it in a spreadsheet", "export to Excel", "make report.docx"]) {
     assert.deepEqual(featureRequiredGroups({}, { userText: text }).filter((id) => id === "documents"), ["documents"], text);
   }
@@ -716,4 +718,21 @@ test("a scripted values-only export keeps numeric zero and text IDs and flags a 
   assert.equal(zip.names.some(name => name.startsWith("xl/charts/")), false);
   assert.deepEqual(readFileSync(source), bytes);
   assert.deepEqual(readFileSync(attachment.path), bytes);
+});
+
+test("a destination that changes while a document is prepared is left alone, also without an approval", async () => {
+  const { preflight } = documents;
+  for (const [extension, content] of [[".docx", { markdown: "# New" }], [".xlsx", { sheets: [{ rows: [[1]] }] }]]) {
+    for (const before of [null, "first"]) {
+      const path = target(extension), args = { path, ...content, overwrite: true };
+      if (before) writeFileSync(path, before);
+      const checked = preflight.write_document(args, {});
+      writeFileSync(path, "second");
+      assert.equal(await checked, null);
+      const result = await write(args);
+      assert.equal(result.not_executed, true, `${extension} ${before}`);
+      assert.match(result.error, /destination changed/);
+      assert.equal(readFileSync(path, "utf8"), "second");
+    }
+  }
 });

@@ -1,1 +1,0 @@
-In Apps & skills, Tanium ARAD now offers Tanium Server (REST) for sites without Gateway. Use a read-only API token and an existing question ID to summarize status counts. Choose Tanium Gateway for patch deployments and saved reports. When a connection fails, Gizmo gives more specific guidance about the network, certificates and token permissions.

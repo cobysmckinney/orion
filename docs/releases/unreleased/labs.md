@@ -1,0 +1,1 @@
+Experimental features can now arrive switched off in Settings, Labs, a page that appears with the first one. Turn on what you want to try. Turning it off stops it without a restart and keeps its data. Administrators can keep Labs off with "disableLabs" in the policy file, once every computer accepts that setting.

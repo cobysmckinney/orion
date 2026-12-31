@@ -1,0 +1,1 @@
+When a message to several bots nearly fills the model's limit, Gizmo now shortens its own instructions first, so the lead bot no longer receives only a few characters of each reply. A bot that looks up a large page on its second turn no longer loses its answer.

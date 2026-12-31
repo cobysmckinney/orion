@@ -39,10 +39,10 @@ function SubagentEditor({ profile, providers, limits, onSave, onDelete, onCancel
         <SuggestionInput id="subagent-models" label="Model" value={values.model} choices={knownModels(providers)}
           onChange={value => change('model', value)} placeholder={profile.defaultModel ? `${profile.defaultModel} (from its file)` : 'Same as the bot'} />
       </Field></div>
-      <Field label="Replies" hint={`At most ${limits.maxRounds}. Default ${profile.defaultMaxRounds}.`}>
+      <Field label="Replies" hint={`Up to ${limits.maxRounds}; default ${profile.defaultMaxRounds}.`}>
         <input type="number" min="1" max={limits.maxRounds} {...input('maxRounds')} required />
       </Field>
-      <Field label="Tool calls" hint={`At most ${limits.maxToolCalls}. Default ${profile.defaultMaxToolCalls}.`}>
+      <Field label="Tool calls" hint={`Up to ${limits.maxToolCalls}; default ${profile.defaultMaxToolCalls}.`}>
         <input type="number" min="1" max={limits.maxToolCalls} {...input('maxToolCalls')} required />
       </Field>
       <p className="wide subagent-tools caption">Tools: {profile.tools}</p>
@@ -99,7 +99,7 @@ function SubagentCreator({ onCreated, onCancel }) {
       {values.tools === 'list' ? <Field label="Tool names" hint="Separated by commas.">
         <input {...input('toolList')} placeholder="web_search, web_fetch, read_file" required />
       </Field> : <span />}
-      <div className="wide"><Field label="Instructions" hint="Its role and how to work. It cannot contact you or see your messages.">
+      <div className="wide"><Field label="Instructions" hint="Its role and how to work; it cannot contact you or see your messages.">
         <textarea rows={6} {...input('instructions')} required maxLength={8000} />
       </Field></div>
     </div>
@@ -122,11 +122,11 @@ export function SubagentsSettings({ providers, onError }) {
   return <>
     <SettingsGroup title="Delegation">
       <Toggle label="Let Gizmo use subagents" checked={data.enabled}
-        description="Your bot can assign a specific job to a helper and use its report. You can also invite your own bots by typing @ in a message."
+        description="Your bots can hand a specific job to a helper and use its report."
         onChange={enabled => report(save({ ...settingsFrom(data), enabled }))} />
     </SettingsGroup>
     <SettingsGroup id="settings-subagents" title="Subagents" action={newButton}
-      description="Choose which helpers your bots can use. Your usual approvals apply.">
+      description="Your usual approvals apply to every helper.">
       {creating && <SubagentCreator onCreated={view => { setData(view); setCreating(false); }} onCancel={() => setCreating(false)} />}
       {data.profiles.map(profile => <SubagentRow key={profile.name} profile={profile} providers={providers} limits={data.limits}
         expanded={expanded === profile.name} onExpand={() => toggleRow(profile.name)}
@@ -136,7 +136,7 @@ export function SubagentsSettings({ providers, onError }) {
     </SettingsGroup>
     {!data.enabled && <p className="page-warning">Automatic delegation is off. You can still invite bots with @.</p>}
     {data.warnings.map(warning => <p key={warning} className="page-warning">{warning}</p>)}
-    <p className="page-note">Personal subagents are Markdown files in your subagents folder; edit them there to change their instructions or tools.{' '}
+    <p className="page-note">Edit a personal subagent’s instructions or tools in its Markdown file.{' '}
       <button type="button" onClick={() => api.openFolder('subagents').catch(onError)}>Open the folder</button></p>
   </>;
 }

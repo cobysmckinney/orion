@@ -10,8 +10,10 @@ import { installCrashReporting, reportIncident, onIncidentSaved } from '../incid
 import { keepRunningOnUncaughtErrors } from './uncaught-errors.js';
 import { startScheduler, sendRunNotification, spawnJobProcess } from '../scheduler.js';
 import { providerReachable } from '../provider-reachable.js';
+import { signInNotice } from '../sign-in-check.js';
 import * as data from './data.js';
 import { machinePolicy } from '../machine-policy.js';
+import { labsView, setLab } from '../labs/store.js';
 import * as learning from './learning-data.js';
 import { groupDuties, forgetGroupDuties, workflowSettings, manageProcedure } from './group-duties.js';
 import { legacyRoles, forgetLegacyRoles } from '../learning/teamwork.js';
@@ -74,6 +76,9 @@ import { trustSystemCertificates } from '../system-ca.js';
 import { createBrowserManager } from './browser-view.js';
 import { hardenRendererProcesses } from './page-hardening.js';
 import { setBrowserHost, browserHost } from '../browser/host.js';
+import { setGizmoHost } from '../self/host.js';
+import { createSettingChanges } from './setting-changes.js';
+import { createConversationOrganizer } from './conversation-organizer.js';
 import { createArtifactManager } from './artifact-view.js';
 import { createArtifactReview, createArtifactStager } from './artifact-actions.js';
 import { createComparisonActions } from './comparison-actions.js';
@@ -87,6 +92,7 @@ import { browserRunServer } from '../browser/run-channel.js';
 import { createDictationController, microphonePermissions, workerEnvironment } from './dictation.js';
 import { WORKER_PATH as DICTATION_WORKER } from '../dictation/transcriber.js';
 import { isExistingDirectory } from '../workspace.js';
+import { leaveSystemFolder } from '../start-folder.js';
 import { helpTopics, helpTopic, MAX_HELP_QUERY_CHARS } from '../help-topics.js';
 import { createZoomStore, nextZoomLevel, scaleBounds, textSizeLevel, textSizeView, validPanelBounds } from './zoom.js';
 import { applyTheme, windowBackground } from './theme.js';
@@ -108,6 +114,10 @@ import { readJobs, SCHEDULING_PAUSED } from '../schedule.js';
 import { checkRendererError, crashLoop, crashPageAction, createReportGate, rendererIncidentError } from './renderer-errors.js';
 import { startWatchdog } from '../watchdog.js';
 import { livePowerShellHosts } from '../ps-session.js';
+
+// The start folder is the default workspace. Windows starts the sign-in entry
+// in System32 (#1600): leave it first, before anything reads the workspace.
+leaveSystemFolder();
 
 // Company root certificates from the Windows store, for HTTPS on work networks
 // (model APIs and updates), as a browser would trust them.
@@ -425,7 +435,7 @@ async function onBotDeleted(id) {
   sendEvent({ type: 'schedule-changed' });
 }
 
-// How often idle chats are checked for automatic Done (Settings, Behavior).
+// How often idle chats are checked for automatic Done (Settings, General).
 const AUTO_DONE_CHECK_MS = 60 * 60 * 1000;
 let autoDoneTimer = null;
 
@@ -526,6 +536,16 @@ async function openWorkingFolder(folder) {
   return true;
 }
 
+// Settings, and a change the user approved in a chat (./setting-changes.js,
+// which passes guard: it refuses the write if the setting changed since).
+const savePreferences = (changes, options) => writePreferences(async () => {
+  if (['automaticFollowUps', 'mutedFollowUps', 'automaticActions', 'mutedActions'].some(key => changes?.[key] !== undefined)) outreach?.cancel();
+  const view = await preferences.set(changes, options);
+  if (changes?.autoDoneDays !== undefined) runAutoDone();
+  if (changes?.theme !== undefined) showTheme(view.theme);
+  return view;
+});
+
 function installChatHandlers() {
   handle('ready', () => {
     markLaunch('renderer_ready');
@@ -578,13 +598,7 @@ function installChatHandlers() {
     outreach?.cancel();
     return setAutomaticFolder(id, revision, scope);
   }));
-  handle('preferences:set', changes => writePreferences(async () => {
-    if (['automaticFollowUps', 'mutedFollowUps', 'automaticActions', 'mutedActions'].some(key => changes?.[key] !== undefined)) outreach?.cancel();
-    const view = await preferences.set(changes);
-    if (changes?.autoDoneDays !== undefined) runAutoDone();
-    if (changes?.theme !== undefined) showTheme(view.theme);
-    return view;
-  }));
+  handle('preferences:set', changes => savePreferences(changes));
   handle('chats:activate', chatId => chats.activate(chatId));
   handle('chats:snapshot', chatId => chats.snapshot(chatId));
   handle('chats:open-session', async (id, here = false) => { checkSessionId(id); return chats.openSession(id, { here }); });
@@ -726,6 +740,7 @@ function installSessionHandlers() {
 // Model, provider, endpoint and tool mode are process-wide: they change only
 // while no chat is working, then apply to every chat. Provider switches and
 // settings are also allowed during first-run setup.
+let saveSettings = null;
 function installSettingsHandlers() {
   const { assertIdle, settingsChat } = settingsGuards(chats);
   const settingsSnapshot = () => {
@@ -736,8 +751,10 @@ function installSettingsHandlers() {
       ...(chat?.agent.ready ? { toolMode: chat.agent.toolMode } : {}) };
   };
   handle('get-settings', settingsSnapshot);
+  handle('labs:get', () => labsView());
+  handle('labs:set', (id, on) => setLab(id, on));
   // Endpoint, key and tool mode belong to providers (provider-save/use-model).
-  handle('save-settings', orderedSettingsWriter(async values => {
+  const writeSettings = orderedSettingsWriter(async ({ values, guard }) => {
     const changes = desktopSettingsChanges(values);
     // The window's own settings (chats at once, notifications,
     // closing) also change while chats work: raising the limit is how a
@@ -745,12 +762,14 @@ function installSettingsHandlers() {
     if (changesNeedIdleChats(changes)) assertIdle({ requireReady: false });
     if (!Object.keys(changes).length) return settingsSnapshot();
     // Another process's lock on the settings file is waited for without holding up the window.
-    if (!await saveConfigAsync(withSearchKeyOwner(changes, readSavedConfig()), { reviewMissed })) return settingsSnapshot();
+    if (!await saveConfigAsync(withSearchKeyOwner(changes, readSavedConfig()), { reviewMissed, guard })) return settingsSnapshot();
     if (changes.MODEL && chats.configured) await chats.command(settingsChat().id, `/model ${changes.MODEL}`);
     else if (changes.MODEL) process.env.MODEL = changes.MODEL;
     chats.afterSettingsChange();
     return settingsSnapshot();
-  }));
+  });
+  saveSettings = (values, { guard } = {}) => writeSettings({ values, guard });
+  handle('save-settings', values => saveSettings(values));
   // Providers, load balancing and the model in use (./providers-controller.js).
   const providers = createProvidersController({ chats });
   handle('providers', () => providers.view());
@@ -876,9 +895,9 @@ function installConnectionHandlers() {
     },
   });
   onQuit(apps.dispose);
+  appService.removeRetired().catch(error => recordDiagnostic('retired_app_cleanup_failed', { error }));
   handle('apps-status', apps.view);
   handle('apps-connect', apps.token);
-  handle('apps-tanium', apps.tanium);
   handle('apps-google', apps.google);
   handle('apps-cancel', apps.cancel);
   handle('apps-refresh', apps.refresh);
@@ -1099,6 +1118,11 @@ function installDataHandlers(scheduler) {
   handle('memory-save', data.forBot(data.saveMemoryFromDesktop));
   handle('memory-recall', data.forBot(data.recallFromDesktop));
   handle('memory-delete', data.forBot((name, revision) => data.deleteMemoryFromDesktop(name, undefined, revision)));
+  handle('memory-conflicts', data.forBot(data.memoryConflictsView));
+  handle('memory-sources', data.forBot(data.memorySourceStates));
+  handle('memory-source-reveal', data.forBot(async name => { shell.showItemInFolder(await data.memorySourceFile(name)); return true; }));
+  handle('memory-confirm', data.forBot(data.confirmMemoryFromDesktop));
+  handle('memory-keep-both', data.forBot(data.keepMemoriesFromDesktop));
   handle('memory-undo', data.forBot(data.undoLearnedMemoryFromDesktop));
   async function chooseEventFolder() {
     const { canceled, filePaths } = await dialog.showOpenDialog(window, {
@@ -1189,15 +1213,33 @@ function installDataHandlers(scheduler) {
 // and format 6.4 reads), set as the window's first zoom factor and applied
 // again whenever the page loads.
 const textZoom = createZoomStore(join(CONFIG_DIR, 'desktop-zoom.json'));
+const showZoom = level => { window.webContents.setZoomLevel(level); return textSizeView(level); };
+const saveTextSize = size => showZoom(textZoom.save(textSizeLevel(size)));
 function installZoomHandlers() {
   window.webContents.on('did-finish-load', () => { if (!window.isDestroyed()) window.webContents.setZoomLevel(textZoom.level()); });
-  const show = level => { window.webContents.setZoomLevel(level); return textSizeView(level); };
   handle('zoom', direction => {
     if (!['in', 'out', 'reset'].includes(direction)) throw new Error('Invalid text size change.');
-    return show(textZoom.save(nextZoomLevel(window.webContents.getZoomLevel(), direction)));
+    return showZoom(textZoom.save(nextZoomLevel(window.webContents.getZoomLevel(), direction)));
   });
   handle('text-size:get', () => textSizeView(textZoom.level()));
-  handle('text-size:set', size => show(textZoom.save(textSizeLevel(size))));
+  handle('text-size:set', size => saveTextSize(size));
+}
+
+// What the tools about Gizmo itself ask of the app (src/self/host.js, #1540).
+function installGizmoHost() {
+  setGizmoHost({
+    update: () => updates.view(),
+    openSettings(chatId, { tab, anchor }) {
+      const reason = chats.interruption(chatId);
+      if (reason) return { opened: false, reason };
+      sendEvent({ type: 'open-settings', id: chatId, tab, anchor });
+      return { opened: true };
+    },
+    settings: createSettingChanges({ preferences, readConfig: readSavedConfig, textZoom, savePreferences, saveSettings, saveTextSize,
+      changed: () => sendEvent({ type: 'settings-changed' }) }),
+    conversations: createConversationOrganizer({ chats, show: id => sendEvent({ type: 'show-chat', id }) }),
+  });
+  onQuit(() => setGizmoHost(null));
 }
 
 // The theme chosen in Settings (System, Light or Dark), and the window's
@@ -1569,7 +1611,7 @@ app.whenReady().then(async () => {
   // A run that needs the model waits for the network after sleep (#777).
   scheduler = startScheduler({ notify: notifyRun, ownerNotifies: true, role: 'desktop', runJob,
     onCheck: () => sendEvent({ type: 'schedule-changed' }),
-    networkReady: providerReachable, onEvent: scheduleEvent, onRunStateChange: () => power?.notifyBusyChanged() });
+    networkReady: providerReachable, signInNotice, onEvent: scheduleEvent, onRunStateChange: () => power?.notifyBusyChanged() });
   onQuit(() => scheduler.stop());
   outreach = startBotOutreach({
     runMission: scheduler.startMission,
@@ -1621,6 +1663,7 @@ app.whenReady().then(async () => {
   installArtifactHandlers();
   installDictationHandlers();
   installZoomHandlers();
+  installGizmoHost();
   installContextMenu();
   // Offered when a stop does not finish: release the scheduler lock and every
   // chat's checkpoint (agent.quit does that first, synchronously), then exit

@@ -23,16 +23,18 @@ Start by messaging **Gizmo**. You can use this one bot for everything. If you wa
 - Choose **Skills** in the sidebar to search a bot’s [installed and available skills](skills-and-subagents.md#optional-skills). Choose **Add skill** to teach or import one. Manage [shared accounts](connected-apps.md) and scheduled access in **Settings → Accounts**.
 - **Help** and **Settings** sit above the update notice. Use the back arrow, Escape or Ctrl+W to return.
 
-Use **Find a setting** in **Settings**. Try “notifications”, “schedule”, “backup” or a key such as `MAX_WORKING_CHATS`. Press Enter for the first match, use the arrow keys to pick another or press Escape to clear your search. Search jumps directly to common controls and includes Advanced settings. The search uses a built-in list of names and terms. Saved values stay out of the search.
+Use **Find a setting** in **Settings**. Try “notifications”, “schedule”, “backup” or a key such as `MAX_WORKING_CHATS`. Press Enter for the first match, use the arrow keys to pick another or press Escape to clear your search. Search jumps directly to common controls, including folded ones, and still finds a page by the name it had before Settings was regrouped. The search uses a built-in list of names and terms. Saved values stay out of the search.
 
-- **General** changes the theme, avatar motion, text size, notifications, dictation and what happens when you close the window.
-- **Data and transfer** shows storage totals and includes **Move to another computer**. Use **Export…** to save your setup, then **Import…** on the destination computer to review what will change. Both computers run the scheduled tasks that are on, so turn off scheduling on the old one after the move or import with scheduling off.
-- **Rules** controls which actions require your approval and which to block.
-- **AI model** manages providers, the default model, Claude Code and context windows Gizmo cannot detect.
+- **General** changes the theme, avatar motion, text size, notifications, dictation, what happens when you close the window, when idle conversations finish and whether replies show their usage.
+- **AI model** manages providers, the default model, Claude Code and context windows Gizmo cannot detect. Expand **Advanced** at the end for message history, token counts and prices.
+- **Bots and automation** lets you pause all scheduled tasks, change the default limit of eight concurrent tasks, choose what bots do while Gizmo is idle and set how Gizmo learns. Pausing schedules leaves your bots available for messages.
 - **Accounts** lets you [connect apps](connected-apps.md), see what Gizmo can read, choose which accounts scheduled work may use and disconnect them. [GitHub CLI accounts](guide/getting-started.md#connect-github) are shared with your terminal.
+- **Permissions** controls which actions require your approval and which to block.
+- **Extensions** holds subagents, custom tools and the web search service.
+- **Data** shows storage totals and includes **Move to another computer**. Use **Export…** to save your setup, then **Import…** on the destination computer to review what will change. Both computers run the scheduled tasks that are on, so turn off scheduling on the old one after the move or import with scheduling off.
 - **Updates** shows the running release, notes, channel and automatic updates.
 
-Expand **Advanced** for **Behavior**, **Model details**, **Web search** and **Extensions**. **Behavior** lets you pause all scheduled tasks, change the default limit of eight concurrent tasks, set how Gizmo learns and show usage under replies. Pausing schedules leaves your bots available for messages.
+**Bot notifications** in **General** alerts you when a bot finishes, follows up or needs you while Gizmo is in the background. You also get an alert if a task fails while a page or panel covers the chat.
 
 Use the arrow keys, Home or End to move between tabs. If Gizmo detects a problem in `~/.orion/config`, a dot appears on **Settings** and a warning explains what needs attention. The window never receives saved API keys.
 
@@ -76,7 +78,7 @@ A bot waiting for an answer shows it in the sidebar. If a bot has other work ope
 
 Open **Needs review** in the sidebar. **Waiting now** shows each live question, approval or browser request with its bot, chat and waiting time. **Open chat** goes to the question. **Open browser** brings the waiting tab into view. You still decide what to answer or approve. Answering or cancelling removes that request automatically.
 
-Below the live requests are scheduled runs that failed, skipped work or left a result uncertain. Filter by bot and choose **View report** for the saved result and any available action records. **Review in chat** drafts a question for the bot that owns the task. Gizmo uses a blank chat for a review. A specialist uses its own chat and leaves a draft or active task alone. Check the draft before sending it. If a report arrives during a break in an unfinished task, choose **Resume previous task** above the message box to continue it. A plain reply starts new work.
+Below the live requests are scheduled runs that failed, skipped work or left a result uncertain. Filter by bot and choose **View report** for the saved result and any available action records. **Review in chat** drafts a question for the bot that owns the task. The row [names the cause](bots-and-schedules.md#see-why-a-run-was-incomplete) when Gizmo knows it, and repeated failures of a task with the same cause share one row. Gizmo uses a blank chat for a review. A specialist uses its own chat and leaves a draft or active task alone. Check the draft before sending it. If a report arrives during a break in an unfinished task, choose **Resume previous task** above the message box to continue it. A plain reply starts new work.
 
 For eligible new folders and short text notes, choose **Review proposal**. Check the destination, edit the proposal if needed, then choose **Approve and continue** to open a fresh confirmation. [See which actions qualify](approvals.md#review-a-scheduled-run).
 
@@ -96,7 +98,7 @@ Gizmo saves progress automatically. For conversations with Gizmo, choose **⋯ �
 
 **Rename conversation** changes the title. **Finish** saves the conversation in History and closes its browser tabs. Undo brings the conversation back without its tabs. A **Finish this conversation** suggestion under a reply does the same thing if you confirm. Opening another chat, History, Settings or Usage leaves the conversation open. **Delete conversation** removes the saved conversation after confirmation. Files you saved in your folders stay there. See [Automatic recovery](context-and-recovery.md#automatic-recovery).
 
-In **Settings → Behavior**, you can turn off Finish suggestions and choose when idle conversations move to Done. The default is seven days. Choose **Never** to disable idle cleanup. Gizmo skips the current chat, specialists, kept conversations, drafts, unread replies, active requests and chats waiting on you.
+In **Settings → General**, you can turn off Finish suggestions and choose when idle conversations move to Done. The default is seven days. Choose **Never** to disable idle cleanup. Gizmo skips the current chat, specialists, kept conversations, drafts, unread replies, active requests and chats waiting on you.
 
 Help (at the foot of the sidebar, or `/help` and `/docs`) opens on a home page: a search box, six "How do I…" cards (ask for research, use a website, check my inbox each morning, teach it a procedure, undo something, what it can and cannot see), the other short guides, then Reference (commands, keyboard shortcuts and this manual by topic) and, folded at the end, the pages for administrators and developers. Type to narrow the topics and headings; **Help home** brings the home page back. The guides are the files in [docs/guide](guide/README.md).
 
@@ -110,17 +112,19 @@ To switch models, select the bot’s name above the conversation, then select th
 
 Use **+ → Attach files…** in the message box, drop files on it, or paste an image. Text files up to 20,000 characters are included in the message; images are shown to the model with it; every file is copied to `~/.orion/attachments` (day folders older than 90 days are removed).
 
-The microphone in the message box turns your speech into a draft on this computer once you download the dictation model. Review or edit the draft before sending it. Your model provider receives the message you send.
+The microphone in the message box turns your speech into a draft on this computer once you download the dictation model. Review or edit the draft before sending it. Your model provider receives the message you send. In **Settings → General → Dictation**, choose the microphone, stop automatically after a pause or leave out filler words. Gizmo removes um, uh, er and hmm and keeps words such as like and so.
 
-If a send fails, the unsent message stays separate from the new draft in that chat. **Retry** sends the original text with its files and invited bots. **Restore** puts it back into an empty message box for editing. **Discard** removes only that unsent message and its staged files. Resolve any unsent messages before closing the chat or restarting Gizmo.
+If a send fails, the unsent message stays separate from the new draft in that chat. So does a message Gizmo hands back while you are writing another one. **Retry** sends the original text with its files and invited bots. **Restore** puts it back into an empty message box for editing. **Discard** removes only that unsent message and its staged files. Resolve any unsent messages before closing the chat or restarting Gizmo.
 
 **Restart** and **Try again** for an update bring back the open chat's draft, including a queue or side question choice. If the draft had files, attach them again or choose **Continue without files** before sending. Finish or clear drafts in other chats first. In the tray, an automatic restart waits for all drafts to clear.
 
-For steps that need your approval, a card appears above the message box. Select the **Review rules** shield in the message box to open **Settings → Rules** and set limits. See [how approvals work](approvals.md).
+For steps that need your approval, a card appears above the message box. Select the **Review rules** shield in the message box to open **Settings → Permissions** and set limits. See [how approvals work](approvals.md).
 
 ## Working in a folder
 
 Typing a filename or a path leaves it as ordinary text. Choose **Collapse paths** in a draft or a message to shorten long paths just there. **Expand paths** restores the full spelling. In a draft, click a shortened label to edit the original path. Sending and copying keep the full paths either way. Only files you attach appear as attachments. Typing a paperclip and a filename adds text, and Up recalls that text along with your message.
+
+Without a folder of its own, a chat works in the folder Gizmo was started in: your home folder from a shortcut, or a project when you ran `gizmo desktop` there. The desktop app uses your home folder instead when it was started in the Windows folder, Gizmo's install folder or the top of a drive, as Windows does at sign-in.
 
 Choose **Work in a folder…** from the **+** menu. The folder appears under the message box. Relative paths and shell commands then start there. Use **×** to return to the bot’s usual working folder.
 
@@ -150,7 +154,7 @@ If the original folder is gone, open **Task queue** and compare the previous and
 
 Choose **Pause after current action** beside the running reply to pause this task. Actions already running can finish. Gizmo closes pending approvals and waits before starting another action. Choose **Resume task** when ready. A saved research comparison has no pause, only **Stop**. A queue you paused stays paused until you choose **Resume queue**.
 
-Open a step on the checklist to inspect its status, result or reason for waiting. For a pending step, suggest skipping it, move it or add instructions. Plan changes are requests to the bot. All normal checks and approvals still apply.
+Open a step on the checklist to inspect its status, result or reason for waiting. For a pending step, suggest skipping it, move it or add instructions. If the plan changes or the run pauses or ends while you type, your text stays on screen to copy. Plan changes are requests to the bot. All normal checks and approvals still apply.
 
 If Gizmo needs information, it asks in the chat and marks the bot as waiting for you. Answer the card above the message box. You can switch chats and finish an answer when you return. The window keeps it in memory only while that question is open. Password and credential fields clear when you switch away. Skipping a question lets the bot continue with a stated assumption. Choose **Allow once** for a single action. Where **Allow for longer…** is available, review who can use the [permission](approvals.md#approval-rules), what it covers and how long it lasts.
 
@@ -166,9 +170,9 @@ Copy under a reply, a run report or your own message copies its Markdown. **⋯ 
 
 Open **⋯ → Run details** in the chat header for the live log, context window, token usage and debug packs. "Show reasoning in replies" there (or `/thinking`) opens reasoning by default. Debug packs save themselves when something fails. Save snapshot adds one now and Open shows `~/.orion/debug` (see [Troubleshooting](troubleshooting.md)).
 
-Choose **Usage** in the sidebar for totals across your work. Turn on **Show usage and cost** in **Settings → Advanced → Behavior → Replies** to see token counts under replies and a session total below **Run details** in the chat menu. This setting starts off.
+Choose **Usage** in the sidebar for totals across your work. Turn on **Show usage and cost** in **Settings → General → Conversations** to see token counts under replies and a session total below **Run details** in the chat menu. This setting starts off.
 
-Add token prices in **Settings → Advanced → Model details** for estimates. A dash means some requests in the total had no prices. A complete estimate of zero shows $0.00. The `/usage` command shows tokens for the last request, the conversation, today and the last 7 and 30 days, including the cached share. Daily totals are kept in `~/.orion/usage.json`.
+Add token prices in **Settings → AI model → Advanced** for estimates. A dash means some requests in the total had no prices. A complete estimate of zero shows $0.00. The `/usage` command shows tokens for the last request, the conversation, today and the last 7 and 30 days, including the cached share. Daily totals are kept in `~/.orion/usage.json`.
 
 ## Gizmo's browser
 
@@ -179,7 +183,7 @@ Open **Browser** in the selected bot’s header to browse beside your messages. 
 - **Take over.** Click or type in the page yourself. Use **Take over** to pause the bot on that tab, then **Hand back** with an optional note. When the bot asks you to sign in, select **Done, continue** or **I can’t do this**. A banner links to a request in another tab. Only you can choose a client certificate. For a smart card, the operating system asks for the PIN.
 - **[Teach a browser skill](guide/use-a-website.md#teach-a-browser-skill).** Take over a tab and choose **Start teaching**. Confirm short descriptions, input names and checks as you go. Review and edit the instructions before saving them to this bot’s skills.
 - **Manage sign-ins.** Click the bot’s name at the top of Browser. New specialists start with separate profiles. **Folder and browser profile** lets a specialist use the shared profile instead. **Clear browsing data** signs out of sites and clears history for every bot using the selected profile.
-- **Save a page.** Press the star to bookmark the current page or edit its name, note and folder. A new tab shows the four most recently saved pages. Search all bookmarks in the address bar or choose **Bookmarks** to filter by folder or by **Saved by a bot**. **Library** also holds tabs, history and downloads. The **Bot** label marks bookmarks saved by a bot. Check the site beneath each title. Bookmarks survive clearing a profile. A bot with its own folder keeps downloads in its Downloads subfolder. Other downloads go to your usual Downloads folder.
+- **Save a page.** Press the star to bookmark the current page or edit its name, note and folder. A new tab shows the four most recently saved pages. Search all bookmarks in the address bar or choose **Bookmarks** to filter by folder or by **Saved by a bot**. In the address bar, Enter opens what you typed unless you choose a suggestion with ↑ or ↓. **Library** also holds tabs, history and downloads. The **Bot** label marks bookmarks saved by a bot. Check the site beneath each title. Bookmarks survive clearing a profile. A bot with its own folder keeps downloads in its Downloads subfolder. Other downloads go to your usual Downloads folder.
 
 Each bot sees its own tabs. Popups stay with their opener. Each session can have eight bot-created tabs plus the ones you open. After 24 loaded pages, Gizmo can unload idle background tabs. A tab with work, a request for help or an active download stays loaded. Unloaded tabs keep their address and title, but reloading can lose unsaved entries. Finishing a task with **⋯ → Finish**, ending a session, deleting it or restarting Gizmo closes its tabs.
 
@@ -225,7 +229,7 @@ A page is shown live, a PDF in the built-in PDF viewer, and a presentation or wo
 
 Select **Ask about this file** or **Summarize** to attach a copy to an editable message in the same chat. Finish or clear any existing draft first. Nothing is sent until you send the message. If the original changes while it’s open, choose **Reload from the file** before trying again.
 
-Use **Review notes** to collect changes as you read. Choose **Add note**, enter a page, slide, heading, cell range or excerpt, and describe the change. **Save note** keeps it locally with this bot’s conversation and file version. You can edit, resolve or reopen a note. Select the open notes you want and choose **Create a revised version** or one of the workbook options below. Preparing a draft leaves the notes open. If the file changes, reload it and add fresh notes after reviewing it again. Earlier notes stay visible for reference.
+Use **Review notes** to collect changes as you read. Choose **Add note**, enter a page, slide, heading, cell range or excerpt, and describe the change. **Save note** keeps it locally with this bot’s conversation and file version. You can edit, resolve or reopen a note. Select the open notes you want and choose **Create a revised version** or one of the workbook options below. Preparing a draft leaves the notes open. If the file's content changes, reload it and add fresh notes after reviewing it again. Earlier notes stay visible for reference. Showing the same file again, or saving it without a change, keeps your notes usable.
 
 Under **More**, use **Explain this section** to type a heading, page number or cell range, or paste a short passage. **Suggest improvements** asks for advice. **Create a revised version** asks the bot to save a new file and keep the original unchanged. **Compare with another file** lets you choose a second file on this computer and attaches copies of both. Cancelling the picker leaves your draft alone.
 
@@ -239,7 +243,7 @@ Files are saved in `~/.orion/artifacts` unless you name a place or the bot works
 
 Replies support headings, emphasis, links, lists, compact Markdown tables, inline code and fenced code. Gizmo usually keeps answers short and writes longer findings to a file.
 
-When a comparison finishes, click a column heading or focus its sort button and press Enter. Each press cycles through ascending, descending and original order. Ties keep their original order and blank cells stay last. **Copy rows** copies the headers and displayed rows as tab-separated text for a spreadsheet. Formula-like cells paste as text. A warning appears if a row has more cells than the header or a table exceeds 40 columns. Sorting leaves the saved answer and **Copy as Markdown** unchanged.
+When a comparison finishes, click a column heading or focus its sort button and press Enter. Each press cycles through ascending, descending and original order. Ties keep their original order and blank cells stay last. A column sorts by amount when every filled cell is a price in the same currency, such as `$1,299`, or a percentage. Mixed currencies and unclear forms such as `€1.299` sort as text. **Copy rows** copies the headers and displayed rows as tab-separated text for a spreadsheet. Formula-like cells paste as text. A warning appears if a row has more cells than the header or a table exceeds 40 columns. Sorting leaves the saved answer and **Copy as Markdown** unchanged.
 
 Model reasoning (streamed by providers that expose it) is shown for inspection only, hidden by default, and never treated as a tool request.
 
@@ -252,6 +256,35 @@ On Windows and macOS, keeping them working hides the window and Gizmo waits in t
 In the background, running tasks continue without a window and idle sessions close at once. Gizmo exits when the last one finishes. The next window (an update, or Gizmo opened again) shows them as "Finishing in the background" and opens each conversation when its task ends, ready to continue. Stop there ends the task. A task that needs an approval or an answer stops instead of waiting, with a note to continue it. `~/.orion/background` holds session and recovery ids only. Ctrl+C in the launcher's console and Force quit still stop everything; to stop one task, press Stop above its messages.
 
 Gizmo's browser stays with the process that is finishing: tabs only you used close with the window, the tabs Gizmo opened or worked in stay for its tasks, muted. Only one Gizmo process can use the browser's sign-ins at a time, so if that process has used the browser, the next window's Browser panel says so and opens no tab until those tasks have finished.
+
+## Labs
+
+**Settings, Labs** holds experimental features. They ship switched off, and the page appears when there is one to try. Each has a sentence about what it does and a link to follow its progress or send feedback. A Lab can change or disappear in any release.
+
+Turning a Lab on takes effect with the next request. While it is off, Gizmo has none of its tools, skills or instructions, does no background work for it and makes no model requests for it. Turning one off stops its work in every running Gizmo process within about 15 seconds, with no restart, and keeps its saved data. An action it had already started can finish, and its scheduled checks are skipped until you turn it on again. The usual [approvals](approvals.md) apply to a Lab.
+
+When a feature leaves Labs it is on for everyone and its switch moves to another page of Settings. If you had turned it off, it stays off. Your choices are kept in `labs.json` in the data folder and move with an export. An administrator can [turn off Labs](deploying.md#turn-off-labs).
+
+### Ask Gizmo about itself
+
+With this Lab on, ask Gizmo why your scheduled tasks are paused, which model is active, whether an update is waiting or how to change the text size. It reads its [settings, status and manual](tools.md#gizmos-own-settings-and-status), tells you where to make the change and can open that page of Settings. It stays on the conversation while you have an unsent message or an open question, or while you look at something else, and names the page instead. It works in the terminal and in scheduled runs too, without opening Settings. It changes nothing.
+
+### Let Gizmo change itself
+
+With this Lab on, a chat in the desktop app can propose two kinds of change. Gizmo asks every time, in every approval mode, and there is no option to always allow it.
+
+- **Settings:** theme, text size, bot notifications, usage under replies, what closing the window does and when idle conversations move to Done. The request shows the setting with its old and new value. Keys, provider addresses, approval rules, accounts and everything else stay yours to change in Settings.
+- **Conversations:** ask Gizmo to rename them, keep them in History, move them to Done or reopen them. One request lists every title and change, with the last activity to tell two of the same name apart. It never deletes one. It leaves a conversation in place if it is working, waiting for you, holding an unsent message or showing a result you haven’t seen. Ask to see a conversation and Gizmo opens it.
+
+If something changed while the request was open, Gizmo saves nothing and says so. Each bot sees only its own conversations. Scheduled runs, helpers and the terminal cannot make these changes.
+
+### STIG checklists
+
+With this Lab on, ask Gizmo about a STIG Viewer checklist, a `.ckl` or `.cklb` file. For example: “Which high findings are still open in web01.ckl?”, “What changed since last month’s checklist?” or “Export the open findings to Excel”. Gizmo can also change the status, finding details and comments of the rules you name. It saves [a new file](tools.md#stig-checklists) and leaves the rest as it was.
+
+To set a rule to Not a Finding, give the evidence: what was checked and what it showed. Not Applicable needs a reason. Gizmo is told never to make either up. Its checklist tool shows you each rule with its old and new status and that text, and saves only after you approve. It also asks before it replaces a checklist. Gizmo’s other file tools follow your normal [approval rules](approvals.md#approval-rules), also for a checklist.
+
+What Gizmo reads goes to your AI provider, including host names, addresses and findings. Check that your provider is approved for them first. Open an updated checklist in STIG Viewer before you submit it.
 
 ## Keyboard shortcuts
 

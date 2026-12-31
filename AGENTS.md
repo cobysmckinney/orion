@@ -87,7 +87,12 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   file without `overwrite`. Word and Excel files stay write_document's
   (src/features/documents.js): do not add a second writer for them; a
   workbook it saves is offered to the panel (offerArtifact,
-  src/artifacts/store.js). The desktop shows an artifact in the Files
+  src/artifacts/store.js). edit_document there changes part of an existing
+  one (src/documents/edit.js): it splices the affected XML elements, copies
+  every other part's bytes, refuses what it cannot change safely, and
+  compares the result with rules for what each edit means
+  (src/documents/structure.js) before it is saved; a new kind of edit adds
+  its rule. The desktop shows an artifact in the Files
   panel (src/desktop/artifact-view.js): a native view in the offline session
   of src/desktop/artifact-session.js. Keep that session locked down: in
   memory, pages only from the `orion-artifact:` scheme, every other request
@@ -257,7 +262,7 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   overwritten: it is set aside as <file>.unreadable-<time> (a conversation
   moves to sessions/unreadable), config-class stores are restored from
   <file>.bak, and it is reported as `store_unreadable` with the store's name
-  only. Settings, Data and transfer counts unreadable conversations.
+  only. Settings, Data counts unreadable conversations.
   Each bot’s settings report when schedule.json was set aside.
   Channel switches: a beta user who switches back to stable runs older code
   on newer data. Writers keep top-level fields they do not know, format
@@ -297,12 +302,37 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   SOPs, a document, a page or a described workflow and save skills from it. It
   is an ordinary turn of the one engine, not an importer: the chat shows what
   the user typed and the standards travel in GIZMO TURN CONTEXT, so compaction
-  cannot drop them. `save_skill` takes model-chosen names only while that task
-  is the active one, runs every skill through the learning safety checks, and
-  writes through the versioned skill store (history, undo). Its saves follow
-  the applicable approval rules. Outside `/learn`, `save_skill` always asks. The learning
+  cannot drop them. `save_skill` runs every skill through the learning safety
+  checks and writes through the versioned skill store (history, undo). In a
+  `/learn` task its saves follow the applicable approval rules and may update
+  a skill. Outside `/learn`, when the user asks for a skill in plain words
+  (src/learning/requested-skill.js), `save_skill` always asks with the full
+  text and only creates new skills. The learning
   loop and the curator never rewrite, merge or archive a skill that has a
   `source`.
+- Experimental features ship switched off as Labs (src/labs/list.js, #1537): a
+  feature module names its Lab with `lab`, and anything else asks isLabOn
+  (src/labs/store.js) each time. Off means no tools, prompt text, background
+  work or model requests; saved data stays. Never move a shipped feature into
+  Labs. See docs/maintaining.md, Labs.
+- What Gizmo can say about itself (src/features/gizmo.js, gizmo-open.js, a Lab,
+  #1540) is read in src/self/. Secrets are only configured or not, an address
+  only its host, problems only the listed sentences (src/self/problems.js):
+  never conversation text, tool arguments or log lines. Name a Settings page
+  only through src/desktop/renderer/settings-tabs.js. A new preference gets a
+  row in src/self/preferences.js (test/gizmo-self.test.js checks).
+  What it may change (a second Lab, #1541, #1542) is the fixed list in
+  src/self/changeable.js and the names, Keep and Done of the asking bot's
+  conversations (src/desktop/conversation-organizer.js). Both always ask, only
+  in a desktop chat, and save through the writers the user's own buttons use.
+  Never add a secret, address, approval rule, account or anything that costs
+  more or lets bots act on their own, and never deletion.
+- STIG checklists (src/features/stig-checklists.js, src/stig/, a Lab, #1612)
+  are updated by splicing the original text: never write one from a parsed
+  copy. Decide from the status a rule ends in: Not a Finding (with evidence),
+  Not Applicable (with a reason) and replacing a checklist always ask and are
+  refused unattended. Never put a host, an address or a finding in an error or
+  diagnostics.
 - Self-contained capabilities (shell session, health, remote hosts, the CSV
   batch ledger, ...) are feature modules in src/features/; the contract is in
   src/features/index.js. A feature reaches dispatch, sessions and recovery only

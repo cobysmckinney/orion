@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { removeTree, removeTreeSync } from "./core/remove-tree.js";
 import { lineContentEnd, nextLineBreak } from "./core/text-lines.js";
 import { createWorkerQueue } from "./worker-queue.js";
+import { failureField } from "./run-causes.js";
 import { workspaceConversation, workspaceDirectory } from "./workspace.js";
 import { botKnowledge } from "./bot-knowledge.js";
 import { deleteApprovalChanged, destructiveTarget, moveSourceRevision } from "./file-change-preview.js";
@@ -113,7 +114,7 @@ function globToMatcher(glob) {
 function checkedSearchRoot(path, isPrivate) {
   if (isPrivate(path)) throw new Error(describeProtection(path));
   const stats = statSync(path, { throwIfNoEntry: false });
-  if (!stats) throw new Error("Search path does not exist.");
+  if (!stats) throw Object.assign(new Error("Search path does not exist."), { code: "ENOENT" });
   if (!stats.isFile() && !stats.isDirectory()) throw new Error("Search path must be a regular file or directory.");
   return stats;
 }
@@ -197,7 +198,7 @@ export function searchFilesTool(args = {}) {
     regex = compileSearchPattern(pattern, args.case_sensitive === true);
     matcher = globToMatcher(args.glob);
   } catch (err) {
-    return { path: rootPath, error: err.message, complete: false };
+    return { path: rootPath, error: err.message, ...failureField(err), complete: false };
   }
 
   const matches = [];
@@ -258,7 +259,7 @@ export function searchFilesTool(args = {}) {
     if (namedFile) inspectFile(rootPath, basename(rootPath));
     else walkResult = walk(rootPath, { onFile: inspectFile, isPrivate, deadline, includeSkipped: args.include_skipped === true });
   } catch (err) {
-    return { pattern, path: rootPath, error: err.message, complete: false };
+    return { pattern, path: rootPath, error: err.message, ...failureField(err), complete: false };
   }
 
   const skipped = describeSkipped({ ...walkResult, ...left, unreadable: left.unreadable + (walkResult.unreadable ?? 0) });
@@ -296,7 +297,7 @@ export function findFilesTool(args = {}) {
     isPrivate = createPrivateFileChecker();
     rootStats = checkedSearchRoot(rootPath, isPrivate);
   } catch (err) {
-    return { path: rootPath, error: err.message, complete: false };
+    return { path: rootPath, error: err.message, ...failureField(err), complete: false };
   }
 
   const found = [];
@@ -457,7 +458,7 @@ export function listFilesTool(args = {}, { signal } = {}) {
   // Agent calls carry a signal. Keep direct library calls synchronous.
   if (signal) {
     return listInWorker({ path: fullPath, sort: order, start, max_items: maxItems }, signal)
-      .catch(error => ({ path: fullPath, error: signal.aborted ? "Folder listing cancelled." : error.message }));
+      .catch(error => ({ path: fullPath, error: signal.aborted ? "Folder listing cancelled." : error.message, ...(!signal.aborted && failureField(error)) }));
   }
   // Check the current owner and link target even on a cached continuation.
   if (isOtherConversationResultPath(fullPath)) return { path: fullPath, error: describeProtection(fullPath) };
@@ -487,7 +488,7 @@ export function listFilesTool(args = {}, { signal } = {}) {
       } : {}),
     };
   } catch (err) {
-    return { path: fullPath, error: err.message };
+    return { path: fullPath, error: err.message, ...failureField(err) };
   }
 }
 
@@ -497,7 +498,7 @@ export function fileInfoTool(args = {}) {
   try {
     stats = lstatSync(target);
   } catch (err) {
-    return { path: target, exists: false, error: err.message };
+    return { path: target, exists: false, error: err.message, ...failureField(err) };
   }
 
   const info = {
@@ -553,7 +554,7 @@ export function deletePathTool(args = {}, { signal } = {}) {
   try {
     stats = lstatSync(target);
   } catch (err) {
-    return { path: target, ...(err.code === "ENOENT" ? { exists: false } : {}), error: err.message };
+    return { path: target, ...(err.code === "ENOENT" ? { exists: false } : {}), error: err.message, ...failureField(err) };
   }
   if (deleteApprovalChanged(args, target)) {
     return { path: target, error: "The file or folder changed or could not be checked during approval. Review it again. Nothing was deleted.", not_executed: true };
@@ -605,7 +606,7 @@ export function movePathTool(args = {}, context = {}) {
   try {
     // lstat: a link whose target is gone is still an entry, to move or to find in the way.
     const entry = lstatSync(source, { throwIfNoEntry: false, bigint: true });
-    if (!entry) return { source, destination, error: `Source does not exist: ${source}` };
+    if (!entry) return { source, destination, error: `Source does not exist: ${source}`, failure: "not_found" };
     const existing = lstatSync(destination, { throwIfNoEntry: false });
     if (existing && !isCaseOnlyRename(source, destination)) {
       return { source, destination, error: `Destination already exists: ${destination}. Gizmo never overwrites on move.` };
@@ -801,7 +802,7 @@ export async function copyPathTool(args = {}, context = {}) {
     if (isPrivate(source)) return { source, destination, error: PRIVATE_SOURCE };
     const protection = describeProtection(destination);
     if (protection) return { source, destination, error: protection };
-    if (!existsSync(source)) return { source, destination, error: `Source does not exist: ${source}` };
+    if (!existsSync(source)) return { source, destination, error: `Source does not exist: ${source}`, failure: "not_found" };
     // lstat: a dangling link at the destination is still something there.
     if (lstatSync(destination, { throwIfNoEntry: false })) {
       return { source, destination, error: `Destination already exists: ${destination}. Gizmo never overwrites on copy.` };

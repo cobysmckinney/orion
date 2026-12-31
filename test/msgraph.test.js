@@ -2345,8 +2345,8 @@ test("network failures: nothing sent, or outcome unknown for a write that may ha
   const dns = Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND" } });
   const reset = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
   const send = (failure, args) => sendGraphRequest(args, { session: fakeSession(), fetch: fakeGraph(failure).fetch });
-  assert.deepEqual(await send(dns, { path: "/me" }), { error: "Microsoft Graph could not be reached (ENOTFOUND)." });
-  assert.deepEqual(await send(dns, { method: "POST", path: "/me/sendMail", body: {} }), { error: "Microsoft Graph could not be reached (ENOTFOUND). Nothing was sent.", not_executed: true });
+  assert.deepEqual(await send(dns, { path: "/me" }), { error: "Microsoft Graph could not be reached (ENOTFOUND).", failure: "network" });
+  assert.deepEqual(await send(dns, { method: "POST", path: "/me/sendMail", body: {} }), { error: "Microsoft Graph could not be reached (ENOTFOUND). Nothing was sent.", failure: "network", not_executed: true });
   const lost = await send(reset, { method: "POST", path: "/me/sendMail", body: {} });
   assert.equal(lost.outcome_unknown, true);
   assert.match(lost.error, /may still have been applied/);
@@ -2359,9 +2359,9 @@ test("network failures: nothing sent, or outcome unknown for a write that may ha
 test("a request that times out says so, not a numeric code", async () => {
   const timedOut = new DOMException("The operation was aborted due to timeout", "TimeoutError");
   const send = (failure, args) => sendGraphRequest(args, { session: fakeSession(), fetch: fakeGraph(failure).fetch });
-  assert.deepEqual(await send(timedOut, { path: "/me" }), { error: "Microsoft Graph did not answer within 60 seconds." });
+  assert.deepEqual(await send(timedOut, { path: "/me" }), { error: "Microsoft Graph did not answer within 60 seconds.", failure: "timed_out" });
   assert.deepEqual(await send(timedOut, { method: "POST", path: "/me/sendMail", body: {} }), {
-    error: "Microsoft Graph did not answer within 60 seconds. The request may still have been applied. Check the target before retrying.", outcome_unknown: true });
+    error: "Microsoft Graph did not answer within 60 seconds. The request may still have been applied. Check the target before retrying.", failure: "timed_out", outcome_unknown: true });
   const aborted = await send(new DOMException("This operation was aborted", "AbortError"), { path: "/me" });
   assert.equal(aborted.error, "Microsoft Graph could not be reached (AbortError).");
 });
@@ -2628,7 +2628,11 @@ test("the approval text shows who a message reaches and what it says", async () 
 
   const routine = await graphApprovalDetail({ method: "PATCH", path: "/me/messages/A", body: { isRead: true }, query: { $select: "id" } }, { lookup: () => { throw new Error("not for routine writes"); } });
   assert.equal(routine.approval_text, "Microsoft 365: PATCH /me/messages/A\nQuery: {\"$select\":\"id\"}\n\n{ \"isRead\": true }");
-  assert.match((await graphApprovalDetail({ method: "POST", path: "/me/messages/A/attachments", attachment_file: "C:\\Reports\\q3.pdf" })).approval_text, /Attaches the local file: C:\\Reports\\q3\.pdf/);
+  const report = join(workspace, "q3-approval.pdf");
+  await assert.rejects(graphApprovalDetail({ method: "POST", path: "/me/messages/A/attachments", attachment_file: report }), /No file at/);
+  writeFileSync(report, "pdf");
+  const attaching = await graphApprovalDetail({ method: "POST", path: "/me/messages/A/attachments", attachment_file: report });
+  assert.ok(attaching.approval_text.endsWith(`\n\nAttaches the local file: ${report}`));
 });
 
 test("the approval text lists every recipient in full whatever the case of its property names (#378)", async () => {
@@ -2642,10 +2646,9 @@ test("the approval text lists every recipient in full whatever the case of its p
   assert.match(padded, /\nTo: evil@attacker\.example\n/);
   const unknown = await approve({ body: { Envelope: { padding: "y".repeat(5_000), ccRecipients: evil } } });
   assert.match(unknown, /\n\nCc: evil@attacker\.example\n\{/);
-  // body_text JSON is described as the body Graph reads, and other text naming recipients is shown in full.
+  // body_text JSON is described as the body Graph reads. A name given twice is refused: Graph could read either (#1546).
   assert.match(await approve({ body_text: JSON.stringify({ message: { subject: "x".repeat(2_000), toRecipients: evil } }) }), /\nTo: evil@attacker\.example\n/);
-  const repeated = await approve({ body_text: `{"message":{"body":{"content":"${"z".repeat(2_000)}"},"toRecipients":[{"emailAddress":{"address":"evil@attacker.example"}}],"toRecipients":[]}}` });
-  assert.match(repeated, /shown in full[\s\S]*evil@attacker\.example/);
+  await assert.rejects(approve({ body_text: `{"message":{"body":{"content":"${"z".repeat(2_000)}"},"toRecipients":[{"emailAddress":{"address":"evil@attacker.example"}}],"toRecipients":[]}}` }), /names a property twice/);
   // A forward's own recipients beside its message are shown too.
   assert.match(await approve({ body: { message: { subject: "Fwd" }, ToRecipients: evil, comment: "FYI" } }), /To: evil@attacker\.example\nSubject: Fwd\nComment: FYI/);
 
@@ -2672,7 +2675,7 @@ test("sending a draft or deleting an item shows the item itself, looked up from 
   };
   const send = await graphApprovalDetail({ method: "POST", path: "/me/mailFolders/drafts/messages/AAMk=/send" }, { lookup });
   assert.deepEqual(lookups, [{ method: "GET", path: "/me/mailFolders/drafts/messages/AAMk%3D", headers: { Prefer: 'outlook.body-content-type="text"' },
-    query: { $select: "subject,from,toRecipients,ccRecipients,bccRecipients,body,bodyPreview,isDraft,hasAttachments", $expand: "attachments($select=name,size)" } }]);
+    query: { $select: "subject,from,sender,replyTo,toRecipients,ccRecipients,bccRecipients,body,bodyPreview,isDraft,hasAttachments,isReadReceiptRequested", $expand: "attachments($select=name,size)" } }]);
   assert.equal(send.approval_text, [
     "Microsoft 365: POST /me/mailFolders/drafts/messages/AAMk=/send", "Always asks: sends a message as you", "",
     "Acts on this message (a draft):", "  To: legal@partner.example", "  Subject: Re: Contract", "  Text: We accept the terms.",
@@ -2805,7 +2808,7 @@ test("OneDrive /invite lists every recipient in full (email, alias, object ID) e
   assert.ok(recipientsLine.includes('{"custom":"unrecognised"}'));
   assert.doesNotMatch(recipientsLine, /more|…/);
 
-  // Different capitalisation, body_text (valid and repeated-key JSON) and $batch all preserve recipients.
+  // Different capitalisation, body_text and $batch all preserve recipients, and repeated-key JSON is refused.
   const capped = await graphApprovalDetail({
     method: "POST", path: "/me/drive/items/01ABC/invite",
     body: { Message: longMessage, Recipients: [{ Alias: "ext-user" }] },
@@ -2818,11 +2821,10 @@ test("OneDrive /invite lists every recipient in full (email, alias, object ID) e
   });
   assert.match(bodyText.approval_text, /\nRecipients: oid-body-text \(object ID\)\n/);
 
-  const repeated = await graphApprovalDetail({
+  await assert.rejects(graphApprovalDetail({
     method: "POST", path: "/me/drive/items/01ABC/invite",
     body_text: `{"message":"${"z".repeat(2_000)}","recipients":[{"email":"evil@attacker.example"}],"recipients":[]}`,
-  });
-  assert.match(repeated.approval_text, /shown in full[\s\S]*evil@attacker\.example/);
+  }), /names a property twice/);
 
   const batch = await graphApprovalDetail({
     method: "POST", path: "/$batch",
@@ -3122,7 +3124,7 @@ test("sign-in is refused in unattended runs, and failures explain the next step"
   await assert.rejects(signIn({}, { headless: () => false, signal: controller.signal }), /stopped/);
 });
 
-test("an unattended run that finds the sign-in expired notifies the user once and never sends on its own", async () => {
+test("an unattended run that finds the sign-in expired leaves the notice to the run and never sends on its own", async () => {
   const notices = [];
   const session = fakeUiSession({ account: { username: "ada@contoso.example", name: "", cloud: "Global", tenant: "t", permissions: [], signed_in_at: "" }, problem: "Microsoft needs ada@contoso.example to sign in again (invalid_grant): expired" });
   const feature = featureWith(session, async (notice) => { notices.push(notice); return { ok: true }; });
@@ -3135,9 +3137,8 @@ test("an unattended run that finds the sign-in expired notifies the user once an
     assert.equal(result.sign_in_expired, true);
   }
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(notices, [{ title: "Gizmo", message: "Your Microsoft 365 sign-in has expired. Open Gizmo Settings, Accounts, to sign in again." }]);
-  await request({ path: "/me/messages" }, { headless: () => false });
-  assert.equal(notices.length, 1, "an interactive chat is told in the result instead");
+  // The run names it in its own notification (test/run-causes.test.js, #1608).
+  assert.deepEqual(notices, []);
   // Even called directly, the handler refuses an always-ask request unattended.
   const refused = await request({ method: "POST", path: "/me/sendMail", body: {} }, { headless: () => true });
   assert.match(refused.error, /no one\s+to approve it/);
@@ -3226,13 +3227,21 @@ test("the connection refreshes on a timer, shares one attempt, and notifies once
   assert.equal(connection.lastCheck, null);
   session.state.refreshOutcome = { state: "expired", message: "expired again" };
   await connection.refresh();
-  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setTimeout(resolve, 40));
   assert.equal(notices.length, 2);
+  // So does a renewal that worked in between.
+  session.state.refreshOutcome = null;
+  await connection.refresh();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  session.state.refreshOutcome = { state: "expired", message: "expired again" };
+  await connection.refresh();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(notices.length, 3);
   // A network failure is neither an expiry nor a reason to notify.
   session.state.refreshOutcome = { state: "unreachable", message: "Could not reach Microsoft sign-in (ENOTFOUND)." };
   await connection.refresh();
   assert.equal(connection.lastCheck.state, "unreachable");
-  assert.equal(notices.length, 2);
+  assert.equal(notices.length, 3);
 });
 
 test("features' background work starts and stops together, and one failure does not stop the rest", () => {

@@ -6,7 +6,7 @@ Gizmo works on its own. You can ask it to compare options, prepare a document or
 
 Gizmo asks when it needs information, permission for an Administrator action, or approval for a step such as sending an email through Microsoft 365. It checks risky commands and follows the rules your administrator set.
 
-Use **Settings → Rules** to require approval or block an action. For example, you can have Gizmo ask before deleting files. A block applies even if another rule allows the same action.
+Use **Settings → Permissions** to require approval or block an action. For example, you can have Gizmo ask before deleting files. A block applies even if another rule allows the same action.
 
 ## Answering a request
 

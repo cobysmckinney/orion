@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { TOOLS_DIR, MAX_SKILLS_CHARS, TOOL_NAME_PATTERN } from "./constants.js";
 import { botCache, skillFolderLabel } from "./bot-knowledge.js";
 import { ensureExtensionDirs } from "./config.js";
-import { readBuiltInSkills } from "./built-in-skills.js";
+import { BUILT_IN_SKILL_NAMES, readBuiltInSkills } from "./built-in-skills.js";
 import { enabledOptionalSkills } from "./optional-skills/library.js";
 import { activeWorkflows } from "./optional-skills/workflows.js";
 import { parseSkillMetadata } from "./skill-metadata.js";
@@ -24,10 +24,6 @@ export function readBundledSkills(personal) {
   const fixed = readBuiltInSkills();
   return enabled.length ? [...fixed, ...activeWorkflows(enabled, personal ?? readUserSkillFiles().owned)] : fixed;
 }
-
-// computer-use was built in until 27.1, when desktop control was removed: a
-// copy the old computer-use installer left in ~/.edith/skills stays unused.
-const BUILT_IN_SKILL_NAMES = new Set(readBuiltInSkills().map((skill) => skill.name.toLowerCase()));
 
 // Editors can replace a file while preserving its modification time and
 // size. Include its identity and change time for tools and skills alike.
@@ -98,6 +94,8 @@ export function readUserSkillFiles() {
     for (const { name, filename, path, conflict } of files) {
       // A file named like a built-in skill (or the retired computer-use one)
       // is skipped instead of injected twice.
+      // computer-use was built in until 27.1, when desktop control was removed:
+      // a copy its old installer left here stays unused.
       if (name.toLowerCase() === "computer-use") continue;
       if (BUILT_IN_SKILL_NAMES.has(name.toLowerCase())) {
         // A new built-in can collide with an older hand-written file. Leave

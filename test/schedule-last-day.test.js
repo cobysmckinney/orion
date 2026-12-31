@@ -10,7 +10,8 @@ const { CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
 const { saveConfigAsync, schedulingState } = await import("../src/config.js");
 const { addJob, checkScheduleImport, convertJobToBot, describeJob, findJob, isRunNow, jobIdsForPruning, listScheduledTasksTool,
   queueJobRun, readJobs, removeJob, setJobEnabled, updateJob } = await import("../src/schedule.js");
-const { startScheduler } = await import("../src/scheduler.js");
+const { runJobHere, startScheduler } = await import("../src/scheduler.js");
+const { taskHistory, resetTaskHistory } = await import("../src/task-continuity.js");
 const { holdsStoreLock } = await import("../src/store-file.js");
 const { listRuns, writeRunRecord } = await import("../src/run-records.js");
 const { createBot, tasksOf } = await import("../src/bots.js");
@@ -373,4 +374,202 @@ test("a review is single-use, owner-bound and cannot authorize different instruc
   assert.match(create(args, context).error, /preview/);
   assert.equal(create(args, { ...context, headless: () => true }).not_executed, true);
   assert.deepEqual(tasksOf(bot.id), []);
+});
+
+// The real scheduler, run and history. Only the agent's reply is scripted.
+function digests(t, changes, during) {
+  // A run stamps its start and end with new Date().
+  const { Date: Clock } = globalThis;
+  globalThis.Date = class extends Clock { constructor(...args) { super(...(args.length ? args : [now])); } };
+  t.after(() => { globalThis.Date = Clock; });
+  const job = add({ schedule: "0 8,16 * * *", notificationMode: "digest", ...changes });
+  const notices = [], runs = [];
+  const open = (options = {}) => scheduler(t, { ownerNotifies: true, notify: async notice => { notices.push(notice); },
+    runJob: current => {
+      runs.push(now);
+      return runJobHere(current.id, { createAgent: ui => ({
+        approvalMode: "auto", setDirectory() {}, start: async () => {}, quit: async () => {},
+        async submit() { await during?.(); ui.message("GIZMO", "Delivery checked."); ui.endRun("Finished"); },
+        sessionSnapshot: () => ({ messages: [], taskNotes: [] }),
+      }) });
+    }, ...options });
+  const messages = () => notices.map(notice => notice.message.match(/^Daily digest · \d+ runs?/)?.[0] ?? notice.message);
+  return { job, runs, notices, messages, open };
+}
+
+test("the last run of the last day sends the digest, and a later Run once never repeats it (#1557)", async t => {
+  now = local(11, 7);
+  const { job, runs, messages, open } = digests(t);
+  const first = open();
+  await first.tick(local(11, 8));
+  await first.tick(local(11, 16));
+  assert.deepEqual(messages(), []);
+  await first.tick(local(12, 8));
+  assert.deepEqual(messages(), ["Daily digest · 3 runs"]);
+  await first.tick(local(12, 16));
+  assert.deepEqual(messages(), ["Daily digest · 3 runs", "Daily digest · 1 run"]);
+  assert.equal(runs.length, 4);
+  ended(job, 4);
+  assert.match(taskHistory(job.id).digest.summary, /1 run ·/);
+  assert.equal(findJob(job.id).continuity.digest.runs, 0);
+  await first.stop();
+  const later = open();
+  await later.tick(local(13, 8));
+  await later.tick(local(14, 8));
+  assert.equal(messages().length, 2);
+  // That run is new. It reports itself and nothing sent before.
+  queueJobRun(job.id);
+  await later.tick(local(14, 9));
+  await later.tick(local(14, 10));
+  assert.deepEqual(messages().slice(2), ["Daily digest · 1 run"]);
+});
+
+test("a task whose runs all fall on one day sends one digest with the last of them (#1557)", async t => {
+  now = local(12, 7);
+  const { job, messages, open } = digests(t, { schedule: "0 8,12,16 * * *" });
+  const { tick } = open();
+  await tick(local(12, 8));
+  await tick(local(12, 12));
+  assert.deepEqual(messages(), []);
+  await tick(local(12, 16));
+  assert.deepEqual(messages(), ["Daily digest · 3 runs"]);
+  await tick(local(13, 8));
+  assert.equal(messages().length, 1);
+  ended(job, 3);
+});
+
+for (const missed of ["asleep", "restart", "paused task", "skipped on resume"]) {
+  test(`a missed final run still leads to one digest · ${missed} (#1557)`, async t => {
+    now = local(12, 7);
+    const { job, runs, notices, messages, open } = digests(t);
+    let loop = open();
+    await loop.tick(local(12, 8));
+    assert.deepEqual(messages(), []);
+    const reviewed = findJob(job.id).last_run_stem;
+    if (missed === "restart") { await loop.stop(); loop = null; }
+    if (missed === "paused task") setJobEnabled(job.id, false);
+    if (missed === "skipped on resume") {
+      await saveConfigAsync({ SCHEDULER_ENABLED: "0" });
+      now = local(12, 17);
+      await loop.tick(now);
+      await saveConfigAsync({ SCHEDULER_ENABLED: "1" }, { reviewMissed: () => "now" });
+    }
+    // A page that reads the schedule first can be the one to end it.
+    now = local(13);
+    ended(job, 1);
+    if (!loop) {
+      // An owner that cannot announce anything leaves the digest for the next.
+      const silent = open({ notify: null });
+      await silent.tick(local(13, 1));
+      await silent.stop();
+    }
+    loop ??= open();
+    await loop.tick(local(13, 8));
+    assert.deepEqual(messages(), ["Daily digest · 1 run"]);
+    assert.equal(notices[0].job.id, job.id);
+    assert.equal(notices[0].result.runRecord, reviewed + ".md");
+    assert.match(taskHistory(job.id).digest.summary, /1 run ·/);
+    assert.equal(taskHistory(job.id).digest.results.length, 1);
+    await loop.tick(local(13, 9));
+    await loop.stop();
+    await open().tick(local(14, 8));
+    assert.equal(messages().length, 1);
+    assert.equal(runs.length, 1);
+  });
+}
+
+for (const [days, sent] of [[7, 1], [8, 0]]) {
+  test(`a digest left open for ${days} days is ${sent ? "still sent" : "cleared without an alert"} (#1557)`, async t => {
+    now = local(12, 7);
+    const { job, messages, open } = digests(t);
+    const before = open();
+    await before.tick(local(12, 8));
+    await before.stop();
+    const { tick } = open();
+    await tick(local(12 + days, 9));
+    assert.equal(messages().length, sent);
+    assert.equal(findJob(job.id).continuity.digest.runs, 0);
+    assert.match(taskHistory(job.id).digest.summary, /1 run ·/);
+    await tick(local(12 + days, 10));
+    assert.equal(messages().length, sent);
+  });
+}
+
+test("a final run that crashes or loses its folder still delivers the digest it closes (#1557)", async t => {
+  for (const failure of ["crash", "folder"]) {
+    now = local(12, 7);
+    const { job, notices, open } = digests(t, { name: failure, ...(failure === "folder" && { workspace: workspace + "-gone" }) });
+    let crash = false;
+    const run = current => crash ? { outcome: "Crashed", error: "gone" } : runJobHere(current.id, { createAgent: () => assert.fail("no folder") });
+    const loop = open({ runJob: run });
+    crash = failure === "crash";
+    await loop.tick(local(12, 8));
+    await loop.tick(local(12, 16));
+    await loop.tick(local(13, 8));
+    assert.equal(notices.length, 2);
+    assert.doesNotMatch(notices[0].message, /Daily digest/);
+    assert.match(notices[1].message, /^Daily digest · 2 runs .*2 needing attention\. (?:Crashed|Failed)/);
+    await loop.stop();
+    removeJob(job.id);
+  }
+});
+
+test("a final run interrupted with its scheduler sends its digest once, from the next owner (#1557)", async t => {
+  now = local(12, 7);
+  const { job, messages, open } = digests(t);
+  const before = open();
+  await before.tick(local(12, 8));
+  await before.stop();
+  let abandoned;
+  const crashed = open({ notify: null, runJob: async () => { abandoned = disk(); return { outcome: "Finished", quiet: true }; } });
+  await crashed.tick(local(12, 16));
+  await crashed.stop();
+  writeFileSync(SCHEDULE_PATH, JSON.stringify(abandoned));
+  const { tick } = open();
+  await tick(local(12, 17));
+  await tick(local(13, 8));
+  assert.deepEqual(messages(), ["Daily digest · 2 runs"]);
+});
+
+test("extending the last day during the final run keeps counting to the new one (#1557)", async t => {
+  now = local(12, 7);
+  let extend = false;
+  const { job, messages, open } = digests(t, {}, async () => {
+    if (!extend) return;
+    extend = false;
+    const item = scheduleView().jobs[0];
+    const { review } = previewTimes(job.schedule, item, now, "2027-03-13");
+    updateJob(job.id, { lastDay: "2027-03-13", timingReview: review });
+  });
+  const { tick } = open();
+  await tick(local(12, 8));
+  extend = true;
+  await tick(local(12, 16));
+  assert.deepEqual(messages(), []);
+  assert.equal(findJob(job.id).enabled, true);
+  await tick(local(13, 8));
+  assert.deepEqual(messages(), ["Daily digest · 3 runs"]);
+  await tick(local(13, 16));
+  assert.deepEqual(messages(), ["Daily digest · 3 runs", "Daily digest · 1 run"]);
+});
+
+test("a task without a last day waits for the next morning, and a reset history sends nothing (#1557)", async t => {
+  now = local(12, 7);
+  const { job, messages, open } = digests(t);
+  const endless = addJob({ ...fields, name: "Endless", schedule: "0 8,16 * * *", notificationMode: "digest", workspace });
+  const always = add({ name: "Always", schedule: "0 8,16 * * *" });
+  const loop = open();
+  await loop.tick(local(12, 8));
+  assert.equal(messages().length, 1, "only the task that always alerts");
+  await loop.tick(local(12, 16));
+  assert.equal(messages().filter(text => text === "Daily digest · 2 runs").length, 1);
+  assert.equal(findJob(endless.id).continuity.digest.runs, 2);
+  await loop.tick(local(13, 8));
+  assert.equal(messages().filter(text => text === "Daily digest · 3 runs").length, 1, "without a last day the next morning sends it");
+  assert.equal(findJob(always.id).disabled_reason, "ended");
+  // A reset history has nothing left to send.
+  await resetTaskHistory(job.id, taskHistory(job.id).revision);
+  const count = messages().length;
+  await loop.tick(local(13, 9));
+  assert.equal(messages().length, count);
 });

@@ -277,6 +277,20 @@ function reviewed(chats, scope, expected) {
   };
 }
 
+// Keep in History applies to the whole conversation. Stopping also
+// clears the kept flag on earlier saves of the same conversation.
+export function keepConversation(chats, sessionList, chatId, kept) {
+  const summary = chats.keep(chatId, kept);
+  if (!kept) {
+    const saved = chats.get(chatId).agent.reopenSessionId ?? summary.sessionId;
+    if (saved) {
+      const row = sessionList().find(item => item.ids.includes(saved));
+      if (row) updateSavedConversation(row.ids, { kept });
+    }
+  }
+  return summary;
+}
+
 export function installHistoryHandlers({ handle, chats, sessionList, reveal, choose, now }) {
   const { read, check, cancelAll, attachment } = historyReader(chats, now);
   handle('history:search', (chatId, query, filter, offset, scope, from, through) =>
@@ -316,20 +330,8 @@ export function installHistoryHandlers({ handle, chats, sessionList, reveal, cho
     return clearFileChanges(scope, reviewed(chats, scope, expected));
   });
 
-  // Keep in History applies to the whole conversation. Stopping also
-  // clears the kept flag on earlier saves of the same conversation.
-  handle('chats:keep', (chatId, kept) => {
-    const summary = chats.keep(chatId, kept);
-    if (!kept) {
-      const saved = chats.get(chatId).agent.reopenSessionId ?? summary.sessionId;
-      if (saved) {
-        const row = sessionList().find(item => item.ids.includes(saved));
-        if (row) updateSavedConversation(row.ids, { kept });
-      }
-    }
-    return summary;
-  });
+  handle('chats:keep', (chatId, kept) => keepConversation(chats, sessionList, chatId, kept));
 
-  // { conversations, kept, bytes, limits: { conversations, bytes } } (Settings, Data and transfer).
+  // { conversations, kept, bytes, limits: { conversations, bytes } } (Settings, Data).
   handle('sessions:storage', () => historyStorage());
 }

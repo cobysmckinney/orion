@@ -4,6 +4,8 @@ Gizmo runs tools on this computer with your account’s privileges. The shell an
 
 Gizmo loads the browser, bots, connected apps, Microsoft Graph and Windows admin tool groups when a task needs them.
 
+A message that clearly asks for your mail, calendar, trackers or a connected app by name loads that group with the first request, which saves a step. “Check my inbox”, “What meetings do I have tomorrow?” and “Search Slack for the outage thread” do this. The account must be connected and open to the current bot, and scheduled tasks need scheduled access. A scheduled task also starts with the groups that most of its last three successful runs used, until you change its instructions. Loading a group doesn’t give Gizmo permission to do anything. Your approval rules still decide each step.
+
 ## Gizmo feedback
 
 ### submit_gizmo_issue(kind, action, subject, ...)
@@ -124,6 +126,26 @@ The [Trackers tab](bots-and-schedules.md#keep-a-tracker-across-chats) and the `t
 
 Creation, row changes and exports each need interactive approval. Create a blank table or supply the reviewed CSV’s path, `source_sha256` from `extract_document` and all headers in order with their types. A row edit names its `row_id` and `version`. Undo names the tracker revision. Give each creation or change a new `operation_id` and reuse it with identical arguments to retrieve the original receipt on retry. On conflict, read again. Export writes all rows of the specified revision to a new CSV.
 
+### write_document(path, markdown, sheets, overwrite)
+
+Writes a new Word file from Markdown or a new Excel file from rows of values (tool group `documents`, loaded with a turn that names a Word or Excel file). It writes values only, never formulas.
+
+### edit_document(path, destination, cells, add_rows, replace_formulas, replace, overwrite)
+
+Changes part of an existing `.docx`, `.docm`, `.xlsx` or `.xlsm` file and keeps the rest (tool group `documents`). The result goes to a new file at `destination`, with the same extension. To replace the original, `destination` is the same path and `overwrite` is `true`. The approval lists each change with its old and new value. All changes in a request are made, or none.
+
+Everything that is not changed is copied byte for byte: styles, charts, pivot tables, comments, pictures, macros and parts Gizmo does not know. Macros are never created or run, and links to other files are never followed.
+
+- `cells` (Excel): each `{sheet, cell, value}`. `cell` is an address or a name defined in the workbook. The cell keeps its style. A value like `2026-12-30` becomes a date in a cell formatted as one. Text starting with `=` stays text. A cell with a formula is refused unless `replace_formulas` is `true`.
+- `add_rows` (Excel): each `{table, rows}` or `{sheet, rows}`. A table grows with its rows, and its formula columns are filled in when the formula does not depend on the row's address. The request is refused if something is in the way below the table, or if the table has a totals row.
+- `replace` (Word): each `{text}` with one of `find` (exact text, replaced everywhere in the body, headers, footers and notes), `control` (the title or tag of a content control), or `table`, `row` and `cell` as `extract_document` numbers them. Text that Word split into several pieces is found too, and the new text gets the formatting of the first piece. Text in a date, a list of choices or a checkbox is not changed with `find`, nor a table cell that a control with a value stands around: name the `control`, if it is one that takes text.
+
+Gizmo does not calculate. It sets the workbook to recalculate when Excel opens it. Until then the stored formula results are out of date, and the result says so. A pivot table shows its old data until it is refreshed. Charts, formulas, validation and conditional formatting that name a fixed range keep it, so they may not include added rows. The result says that too.
+
+Encrypted and digitally signed files are refused, as are protected sheets and documents, files with a password to modify, anything inside a locked or data-linked content control (except the controls in a locked group), and Word paragraphs with tracked changes. Older `.doc` and `.xls` files and Strict Open XML files must be saved in the current format first. So must a file whose part to change is not written as UTF-8 or ASCII. Limits: 500 cells and 1,000 new rows, or 200 replacements in one request, and 20,000 cells written in all.
+
+Before it saves, Gizmo reads the changed file again. Parts that were not to change must have the same bytes. In the others the XML declaration and every element, attribute and text must be as before, except what the request named. On macOS and Linux the copy's permission bits for the group and for others are never wider than the original's. That is not a promise that nobody else can open it: access lists and the folder it is saved in count too.
+
 ## Artifacts
 
 ### create_artifact(type, title, path, overwrite, html, page, slides, theme)
@@ -138,7 +160,7 @@ The Files panel and PDF printer work offline. They run the page's own scripts bu
 
 The file goes to `path` (its folder must exist), or to `~/.orion/artifacts` (the chat's working folder when one is chosen) under a name made from the title. An existing file is replaced only with `overwrite: true`, which is also how a document is revised; a protected file, or one with several hard links, never is. The request is checked completely before anything is written, and a refused request changed nothing. In Ask mode the approval names the document and its file, not its content. Limits: 100 slides, 3,000,000 characters of HTML.
 
-Word and Excel files are `write_document`'s; a workbook it saves is shown as an artifact too. `extract_document` reads a PDF or a presentation made this way: a deck's slide text, tables and notes, with a warning that its charts were left out. `show_artifact` reads a deck back with its chart data.
+Word and Excel files are made by `write_document` and changed by `edit_document`; a workbook they save is shown as an artifact too. `extract_document` reads a PDF or a presentation made this way: a deck's slide text, tables and notes, with a warning that its charts were left out. `show_artifact` reads a deck back with its chart data.
 
 ### show_artifact(path, title)
 
@@ -158,9 +180,45 @@ Shows a desktop notification: a Windows toast, notify-send on Linux, or osascrip
 - `bot_create`, `bot_list`, `bot_get`, `bot_update`, `bot_run`, `bot_notebook`, `bot_delete`, `schedule_task`, `watch_event`, `list_scheduled_tasks`, `read_scheduled_result`, `update_scheduled_task`, `cancel_scheduled_task` belong to the bots tool group. With your approval, `watch_event` sets up a [repeating trigger](bots-and-schedules.md#set-up-an-event-trigger) for a new file, a matching Outlook or Gmail message, a Linear issue entering a chosen status, or one of the bot’s own task results. Choose `notify` for a ping or `run` for a task with instructions. Each bot can use `read_scheduled_result` to check one of its own saved reports by task id and run time. The desktop links the answer to the report. Unattended tasks cannot change schedules. A specialist running its own instructions can update its notebook. The usual approval rules apply to edits in chat. See [Bots and scheduled tasks](bots-and-schedules.md).
 - `graph_status`, `graph_sign_in`, `graph_sign_out`, `graph_request` (tool group "graph"): see [Microsoft 365](microsoft-365.md).
 - `apps_list(app?)` lists [connected apps](connected-apps.md) available to the current bot and their read operations. Give an app ID to see each operation’s accepted inputs. Scheduled runs only see apps you have allowed for scheduled reads.
-- `app_read(app, action, query?, id?, parent?, limit?)` reads a specific item or list. Use IDs returned by the service. A list defaults to 10 items and accepts up to 25 per call. Only the named operations are available. Sign in from **Settings → Accounts**. [Tanium ARAD](connected-apps.md#tanium-arad) offers `get_question_summary` for an already issued numeric question ID on Tanium Server. Gateway connections offer `get_patch_deployment`, `get_report` and `get_report_summary` with the relevant ID. With Windows CAC and permission for cached counts, `get_c2c_summary` takes only an optional `limit` and returns counts from Tanium Data Service. Check `sampled` and `truncated` before interpreting the result.
+- `app_read(app, action, query?, id?, parent?, limit?)` reads a specific item or list. Use IDs returned by the service. A list defaults to 10 items and accepts up to 25 per call. Only the named operations are available. Sign in from **Settings → Accounts**.
 
 For lists that include `more`, a value of `true` means the result is partial. A value of `null` means the app did not confirm whether another page exists. Narrow the query or raise the limit before drawing conclusions about the whole list.
+
+## Gizmo's own settings and status
+
+These read-only tools belong to [Ask Gizmo about itself](desktop.md#ask-gizmo-about-itself), a Lab that ships switched off.
+
+- `gizmo_status()` reports the version, updates, model, approval mode, scheduled tasks, Labs, administrator limits and recent problems.
+- `gizmo_settings(search?)` gives a setting’s value, default, where the value came from and the Settings page that changes it. Without `search` it lists every setting.
+- `gizmo_help(search?, topic?, section?)` searches this manual or reads one topic or section.
+- `open_gizmo_settings(setting)` shows the page in Settings. Only a chat in the desktop app has it, and it changes nothing.
+
+Keys are reported as configured or not configured, and Microsoft 365 application, cloud and tenant values as set or not set. Addresses are the host name only, or “a custom address” for a private or internal one. A model chosen by its path is only its file name. Recent problems are counts of known kinds from the last seven days. The tools never return conversations, tool arguments or log lines.
+
+## Changing settings and organizing conversations
+
+These belong to [Let Gizmo change itself](desktop.md#let-gizmo-change-itself), a Lab that ships switched off. Only a chat in the desktop app has them.
+
+- `change_gizmo_setting(setting, value)` proposes one of six display settings: `theme`, `text_size`, `notifications`, `usage_display`, `closing_window` or `idle_to_done`. It always asks and returns the saved value and how to undo it.
+- `conversations_list(search?, offset?)` lists this bot’s conversations with title, last activity and state.
+- `conversations_change(changes)` renames, keeps, finishes or reopens up to 50 conversations. One approval lists them all. It is refused as a whole while another Gizmo process has one of them open. It cannot delete.
+- `conversation_open(id)` shows a conversation unless you have an unsent message, are using the browser beside the chat or are looking at something else. If that happens, or you stop it, while a conversation loads from History, it closes there again.
+
+## STIG checklists
+
+These belong to [STIG checklists](desktop.md#stig-checklists), a Lab that ships switched off. They read `.ckl` files (XML, STIG Viewer 2) and `.cklb` files (JSON, STIG Viewer 3) up to 25 MB and 20,000 rules.
+
+- `checklist_read(path)` gives the system, each STIG with its version, and counts by status and severity. A severity override counts as the rule’s severity.
+- `checklist_findings(path, stig?, status?, severity?, rules?, guidance?)` lists rules in pages with status, severity, finding details and comments. `guidance` adds the discussion, check and fix text.
+- `checklist_compare(before, after, status_only?)` lists added, removed and changed rules. It matches rules by STIG and group ID, so it works between the two formats and between releases of a STIG.
+- `checklist_update(path, output_path, changes)` changes the status, finding details or comments of the rules you name and saves a new file in the same format. Every other byte stays as it was, including fields Gizmo does not know. If several STIGs hold a rule, the change must name the STIG.
+- `checklist_export(path, output_path)` saves the filtered list as a `.csv` or `.xlsx` file. An Excel export holds up to 10,000 filled cells of 8,000 characters each.
+
+Setting a rule to Not a Finding needs evidence in the request, which is saved as its finding details. Not Applicable needs a reason in the finding details or comments. `checklist_update` [always asks](approvals.md#when-gizmo-asks) before any change to a rule that ends in one of these, and shows the old and new status with the evidence or reason. A checklist is replaced only with `overwrite`, and that always asks too. A read-only checklist is never replaced. Scheduled runs and subagents cannot do either.
+
+These checks belong to the checklist tools. `edit_file`, `run_shell` and other file tools can change a checklist as text, a status included, under the normal [approval rules](approvals.md#approval-rules).
+
+A checklist with a document type declaration, custom entities or an encoding other than UTF-8 or UTF-16 is refused. Reading one never opens another file or a web address.
 
 ## Optional skill tools
 
@@ -210,4 +268,4 @@ Custom tools are `.js` or `.mjs` modules in `~/.orion/tools`, loaded at startup.
 - Names must be valid and unique, and not built-in or reserved names. A description and an `execute` function are required.
 - `parameters` use a bounded JSON Schema subset: explicit single types, properties, required, boolean additionalProperties, array items, enum, numeric bounds, string and item length bounds, and annotations. References, unions, compositions and unsupported keywords are rejected.
 
-Gizmo excludes a module that fails to load and shows a warning in **Run details** with the file and error. `/tools status` and **Settings → Advanced → Extensions → Custom tools** list each file and its status. `/tools new <name>` writes a working template called `<name>.mjs` and leaves existing files untouched. You can register a tool without adding a package.
+Gizmo excludes a module that fails to load and shows a warning in **Run details** with the file and error. `/tools status` and **Settings → Extensions → Custom tools** list each file and its status. `/tools new <name>` writes a working template called `<name>.mjs` and leaves existing files untouched. You can register a tool without adding a package.

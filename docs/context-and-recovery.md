@@ -4,7 +4,7 @@
 
 Each request has a budget that covers the runtime instructions, guidance, skills, tool definitions and the conversation. It follows the model's context window, or `MAX_CONTEXT_CHARS` and `CONTEXT_TOKENS` when you set them (see [Configuration](configuration.md#requests-and-context)). `/context` shows the window and where it comes from, how much of the budget the conversation uses (instructions and tools, conversation, tool results), and how often older turns were compacted; the desktop shows the same in **Run details**.
 
-Completed older turns may be compacted at whole user-turn boundaries, keeping paired native calls and results, earlier summaries, your requirements and the assistant's task state. `COMPACTION` chooses a model-written summary or only a factual record. The current task is never silently dropped. If the fixed context, the active turn or the kept summary cannot fit, Gizmo says so; raise the budget or use `/new` with a short task. Image attachments count as a fixed allowance.
+Completed older turns may be compacted at whole user-turn boundaries, keeping paired native calls and results, earlier summaries, your requirements and the assistant's task state. `COMPACTION` chooses a model-written summary or only a factual record, which Gizmo makes on this computer without a request. The current task is never silently dropped. If the fixed context, the active turn or the kept summary cannot fit, Gizmo says so; raise the budget or use `/new` with a short task. Image attachments count as a fixed allowance.
 
 Large tool results are shortened as valid JSON, keeping the revision, path, status and paging fields. An explicit omission warning can mean a change already happened: inspect the state rather than retrying blindly. `OLD_RESULT_CHARS` shortens results from earlier tasks; the saved history keeps them whole.
 
@@ -14,7 +14,7 @@ Three identical failing tool operations, or three identical operations with the 
 
 Automatic recovery keeps one atomic checkpoint per running conversation, updated at each finished turn and tool step. Before tools run, a separate snapshot marks every unresolved operation as unconfirmed, with paired native results; each finished result replaces its placeholder. After a crash a tool's effects may be uncertain: not undone, and not proven unexecuted. `/new` and quitting release the checkpoint; they do not erase saved history. `/stop` keeps completed work.
 
-When the desktop reopens a chat, you can read the messages right away. If you chose a working folder for that chat, Gizmo keeps using it while it’s available. If the chat needs the default folder and the original workspace was different or unknown, Gizmo asks before sending your next message. Choose **Continue here** to use the folder shown, or **Cancel** and pick **+ → Work in a folder…**.
+When the desktop reopens a chat, you can read the messages right away. If you chose a working folder for that chat, Gizmo keeps using it while it’s available. If the chat needs the default folder and the original workspace was different or unknown, Gizmo asks before sending your next message. Choose **Continue here** to use the folder shown, or **Cancel** and pick **+ → Work in a folder…**. If the chat was saved while Gizmo worked in a system folder such as `C:\Windows\System32`, this question names that folder and, when Gizmo now works in your home folder, the button is **Use home folder**. When you open such a chat from **History**, or it opens as a read-only preview, Gizmo says only that the folder is different. **Continue here** then uses the current default folder.
 
 `/sessions` lists recovery records with the saved conversations. To reopen one yourself, use `/resume <id>`. Add `--here` to accept the current workspace if the saved one was different or unknown. Gizmo keeps the current endpoint, key and model and restores the saved tool mode for that conversation only. When the desktop reopens a chat with its own provider, it keeps that provider’s current tool mode.
 
@@ -26,7 +26,7 @@ If the active checkpoint changes elsewhere or disappears, Gizmo saves the open c
 
 ## How long conversations are kept
 
-Gizmo keeps up to 1,000 conversations and 1 GB of session files. Check your current totals in **Settings → Data and transfer → Storage**. At either limit Gizmo removes the oldest eligible conversations first, one whole conversation at a time.
+Gizmo keeps up to 1,000 conversations and 1 GB of session files. Check your current totals in **Settings → Data → Storage**. At either limit Gizmo removes the oldest eligible conversations first, one whole conversation at a time.
 
 The latest conversation with each specialist is protected, as are messages needed to reopen a desktop chat and records held by a running or unknown process. To protect another conversation, choose **Keep in History** from the chat’s **⋯** menu where available, or use `/save` in the terminal. Earlier manual saves stay protected too. Find the conversations you keep under **History → Kept**.
 

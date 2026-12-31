@@ -20,7 +20,7 @@ Gizmo works on this computer with your account. It sees what a task needs, when 
 
 An **@mention** in a new message invites a bot or a group to a board for that request. Grouping bots in the sidebar alone shares nothing. Check the names above the message before sending.
 
-On a new assignment, a bot can propose a specialist even without an **@mention**. Gizmo compares your message with public specialties on this computer and checks the name and instructions locally for a blank role. A suggestion can show matching words from your message. It leaves out the specialists’ instructions and notebooks. By default, Gizmo shows you the question and asks before sharing with a new guest. If you choose **Always allow for all bots**, bots can invite others on future assignments without asking. Remove **Bot invitations** in **Settings → Rules** to be asked again.
+On a new assignment, a bot can propose a specialist even without an **@mention**. Gizmo compares your message with public specialties on this computer and checks the name and instructions locally for a blank role. A suggestion can show matching words from your message. It leaves out the specialists’ instructions and notebooks. By default, Gizmo shows you the question and asks before sharing with a new guest. If you choose **Always allow for all bots**, bots can invite others on future assignments without asking. Remove **Bot invitations** in **Settings → Permissions** to be asked again.
 
 Each guest sees your message, its own instructions and notebook, and posts on this board. Guests can read public pages and connected Microsoft 365 data. They use your configured model service, just as the lead bot does.
 
@@ -31,7 +31,7 @@ To continue from another open chat, choose the reply yourself. For a direct chat
 ## What leaves this computer
 
 - **To the AI model services you connected** in Settings, AI model: your messages, and what Gizmo reads to answer them (file contents, page text, search results, the results of its steps). Nothing goes to a model service you did not connect.
-- **To the web**: searches go to the search service in Settings, Web search, and pages are fetched from their sites.
+- **To the web**: searches go to the search service in Settings, Extensions, and pages are fetched from their sites.
 - **To Microsoft**, when you use Microsoft 365.
 - **To GitHub**, when GitHub CLI checks or changes your sign-in, when a bot uses GitHub, or when you open the pstack catalog or preview a workflow. The catalog and preview requests use public links without your GitHub credentials.
 - **To Gizmo’s feedback service**, only when you approve a [public bug report or feature request](when-something-goes-wrong.md#report-a-bug-or-suggest-a-feature). It receives the selected choices, Gizmo release, a checksum of the preview and, for a bug, the technical facts shown in it. The service posts the title and body through its own GitHub App. Like any website, the hosting provider handles connection information such as your IP address. The report excludes it.

@@ -9,6 +9,16 @@
 //   available(): optional. false leaves the feature out entirely, like an
 //                unsupported platform (the embedded browser exists only in the
 //                desktop app). Checked once, when the process starts.
+//   lab:         optional. The id of a Lab in src/labs/list.js: an experiment
+//                people turn on in Settings, Labs. While it is off the feature
+//                has no tools, group, guidance, context, notes, actions,
+//                request hooks or background work, and a call that was already
+//                on its way is refused. It is read again for every request, so
+//                nothing needs a restart. State and session hooks still run,
+//                so saved data survives. Scheduled jobs of its kinds are
+//                skipped without a report until it is on again, so give them a
+//                repeating schedule. A Lab cannot declare parameters or
+//                webRoute, and its tool group is its own.
 //   definitions: tool definitions ({ type: "function", function: {...} }), optional.
 //                Host-only fields beside `function` (never sent to the model):
 //                optionalSkills: offer only for bots with one of the named
@@ -38,6 +48,10 @@
 //                                     and shown like one.
 //                shellCommand: "remote" the `command` argument runs on other hosts:
 //                                     Always allow saves that exact command, on any host.
+//                pathArguments: [name] arguments that are file paths in this tool and
+//                                     may be something else in another, for path rules.
+//                                     path, source, output_path and the like always are
+//                                     (PATH_FIELDS in src/approvals.js).
 //                subagents: false     subagents never get the tool (it changes Gizmo
 //                                     itself: its configuration, hosts, bots).
 //                effect: (args) => "read-only" | "mutating" computes one call's effect
@@ -56,7 +70,7 @@
 //                notebook), so they never leave a task with an unverified action.
 //   readOnly:   names of its tools that never change anything (may run in parallel)
 //   handlers:    { toolName: (args, context) => result } where context has
-//                { signal, state, featureStates, agentId, ui, headless, allows, prompt, holdDeadline, subagent, chatId, replyId };
+//                { signal, state, featureStates, agentId, ui, headless, allows, prompt, holdDeadline, subagent, chatId, replyId, model };
 //                state is this chat's feature state, featureStates every
 //                feature's state, ui the chat's UI (for secure prompts),
 //                headless() is true in scheduled runs, subagent is true when
@@ -71,18 +85,22 @@
 //                chatId is the desktop chat the call is for (assigned by
 //                the host; null outside the desktop), for state kept per
 //                chat such as the browser's tabs. replyId is the host's
-//                receipt id for this turn, when it has one.
+//                receipt id for this turn, when it has one. model() is
+//                { model, providerId } this chat uses (providerId is null
+//                for the saved default).
 //                workFacts() (also in approvalDetail's context) says what
-//                failed lately in this chat: tool names, failure kinds, tools
-//                that asked, the tool mode and the model profile's id. It
-//                never holds arguments, results or conversation text.
+//                failed lately in this conversation: tool names, failure
+//                kinds, tools that asked, the tool mode and the model
+//                profile's id. It never holds arguments, results or
+//                conversation text.
 //   preflight:   { toolName: async (args, { signal }) => null | { findings, details? }
 //                  | { blocked: true, message, errors } }, optional. Runs before
 //                the approval decision, like the run_shell parse preflight:
 //                findings make the call ask (shown as risks), details are shown
 //                in the approval text, blocked refuses the call unrun.
-//   assess:      { toolName: async (args, { headless, signal }) => assessment },
-//                optional approval-time checks (see assessFeatureTool)
+//   assess:      { toolName: async (args, { headless, signal, chatId }) => assessment },
+//                optional approval-time checks (see assessFeatureTool);
+//                chatId is the asking desktop chat, null elsewhere
 //   location:    { toolName: (args, { state }) => path | null | undefined },
 //                optional. For a tool that keeps a current directory of its
 //                own (the persistent session of run_shell): where this call's
@@ -175,9 +193,16 @@
 //                chat reopens its last conversation, however old).
 //   requiredGroups(state, turn): ids of on-demand tool groups this chat's turns
 //                need loaded (a bot's chat needs the bots tools), optional.
-//                turn is { userText }: the initial message or a follow-up, so a
-//                feature can load its group on cues in it (the browser's
-//                tools for a website task).
+//                turn is { userText, request, access }: the initial message or
+//                a follow-up, so a feature can load its group on cues in it (the
+//                browser's tools for a website task). request is the same, or a
+//                scheduled task's instruction without the text around it. A group for an account
+//                loads only when it is connected and this bot may use it:
+//                access is { headless(), allows(name, args), offers(name) }.
+//                Loading a group grants nothing. Every call is still checked.
+//   groupReady(state, access): optional. false when the feature's group cannot
+//                be used now (no connected account), so a scheduled task does
+//                not load it because its earlier runs used it.
 //   conversationRestored(state): a saved conversation was restored into the
 //                chat (/resume) and its history is on screen, optional. For
 //                what a feature shows beside the conversation: the session
@@ -255,13 +280,20 @@ import apps from "./apps.js";
 import optionalSkills from "./optional-skills.js";
 import feedback from "./feedback.js";
 import trackers from "./trackers.js";
+import gizmo from "./gizmo.js";
+import gizmoOpen from "./gizmo-open.js";
+import gizmoChange from "./gizmo-change.js";
+import conversations from "./conversations.js";
+import stigChecklists from "./stig-checklists.js";
 import { loadWindowsAdminPack } from "./windows-admin.js";
 import { declareInteractiveWebRoute } from "../web-routing.js";
 import { declareToolPresentations } from "../tool-presentation.js";
 import { declareToolWaits } from "../tool-results.js";
 import { declareApprovalFormats } from "../ui-helpers.js";
-import { declareCommandTools } from "../approvals.js";
+import { declareCommandTools, declarePathArguments } from "../approvals.js";
 import { declareJobKinds } from "../schedule.js";
+import { findLab } from "../labs/rules.js";
+import { isLabOn, onLabsChanged } from "../labs/store.js";
 
 const admin = await loadWindowsAdminPack();
 
@@ -269,7 +301,7 @@ const admin = await loadWindowsAdminPack();
 // is first: its "batch" group keeps its place at the top of the catalog.
 // New features go last, so the tools before them keep their place.
 const ALL_FEATURES = [batchLedger, shellSession, admin.scriptCheck, admin.health, admin.windowsEvents, learning,
-  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps, optionalSkills, feedback, trackers].filter(Boolean);
+  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps, optionalSkills, feedback, trackers, gizmo, gizmoOpen, gizmoChange, conversations, stigChecklists].filter(Boolean);
 
 // Whether a feature declaration supports a platform (see `platforms` above).
 export function supportsPlatform(feature, platform = process.platform) {
@@ -287,6 +319,33 @@ export function availableFeatures(features) {
 
 const FEATURES = availableFeatures(featuresForPlatform(ALL_FEATURES));
 
+// --- Labs (see `lab` above) -------------------------------------------------
+
+export function checkLabFeatures(features) {
+  for (const feature of features) {
+    if (feature.lab === undefined) continue;
+    if (!findLab(feature.lab)) throw new Error(`Feature ${feature.name} names a Lab that is not in src/labs/list.js.`);
+    if (feature.parameters || feature.webRoute) throw new Error(`Feature ${feature.name} is a Lab, so it cannot change other tools or the web route.`);
+    if (feature.group && features.some((other) => other.group?.id === feature.group.id && other.lab !== feature.lab)) {
+      throw new Error(`Feature ${feature.name} is a Lab, so its tool group cannot be shared.`);
+    }
+  }
+}
+checkLabFeatures(ALL_FEATURES);
+
+const featureOn = (feature) => feature.lab === undefined || isLabOn(feature.lab);
+const activeFeatures = () => FEATURES.filter(featureOn);
+const FEATURE_OF_LAB_TOOL = new Map(FEATURES.filter((feature) => feature.lab !== undefined)
+  .flatMap((feature) => (feature.definitions ?? []).map((definition) => [definition.function.name, feature])));
+
+// A refusal for a tool whose Lab is off, or null.
+function labRefusal(name) {
+  const feature = FEATURE_OF_LAB_TOOL.get(name);
+  if (!feature || featureOn(feature)) return null;
+  return { error: `${findLab(feature.lab).name} is an experimental feature and it is off. The user can turn it on in Settings, Labs. Nothing ran.`,
+    not_executed: true, approval_status: "blocked" };
+}
+
 // For tests only: production code reaches features through the hooks below.
 export function featureList() { return FEATURES; }
 
@@ -301,19 +360,20 @@ for (const feature of ALL_FEATURES) {
   declareToolWaits(feature.wait);
 }
 
-// How the approvals of feature tools read and are decided (formatApproval and
-// shellCommand on their definitions), and what list_scheduled_tasks shows of
+// How the approvals of feature tools read and are decided (formatApproval,
+// shellCommand and pathArguments on their definitions), and what list_scheduled_tasks shows of
 // a direct job kind: core modules never name a feature tool or kind.
 for (const feature of ALL_FEATURES) {
   declareApprovalFormats(feature.definitions ?? []);
   declareCommandTools(feature.definitions ?? []);
+  declarePathArguments(feature.definitions ?? []);
 }
 for (const feature of FEATURES) declareJobKinds(feature.jobKinds);
 
 // Runs a feature action (see `actions` above) on this chat's state of the
 // feature that declares it; undefined when no loaded feature does.
 export function runFeatureAction(states = {}, action, ...args) {
-  for (const feature of FEATURES) {
+  for (const feature of activeFeatures()) {
     const run = feature.actions?.[action];
     if (typeof run === "function") return run(states[feature.name], ...args);
   }
@@ -325,34 +385,65 @@ export function featureJobKind(kind) {
   if (typeof kind !== "string") return null;
   for (const feature of FEATURES) {
     const definition = feature.jobKinds?.[kind];
-    if (definition && typeof definition.run === "function") return definition;
+    if (definition && typeof definition.run === "function") {
+      return featureOn(feature) ? definition : { ...definition, run: async () => ({ outcome: "Finished", quiet: true }) };
+    }
   }
   return null;
 }
 
+// Another process may have changed a Lab: how soon this one notices.
+const LAB_CHECK_MS = 15_000;
+
 // Starts every feature's background work (see `background` above). Returns a
 // function that stops it all. One feature failing to start or stop never
-// affects another, or the process that called this.
-export function startFeatureBackground(features = FEATURES) {
-  const stops = [];
-  for (const feature of features) {
-    if (typeof feature.background !== "function") continue;
-    try {
-      const stop = feature.background();
-      if (typeof stop === "function") stops.push(stop);
-    } catch { /* best effort */ }
+// affects another, or the process that called this. A Lab's work starts and
+// stops with its switch.
+export function startFeatureBackground(features = FEATURES, { checkMs = LAB_CHECK_MS } = {}) {
+  const working = features.filter((feature) => typeof feature.background === "function");
+  const stops = new Map();
+  const end = (feature) => {
+    const stop = stops.get(feature);
+    stops.delete(feature);
+    try { stop?.(); } catch { /* best effort */ }
+  };
+  const follow = (list) => {
+    for (const feature of list) {
+      const on = featureOn(feature);
+      if (!on) end(feature);
+      if (!on || stops.has(feature)) continue;
+      stops.set(feature, null);
+      try {
+        const stop = feature.background();
+        if (typeof stop === "function") stops.set(feature, stop);
+      } catch { /* best effort */ }
+    }
+  };
+  follow(working);
+  const labs = working.filter((feature) => feature.lab !== undefined);
+  let unsubscribe, timer;
+  if (labs.length) {
+    unsubscribe = onLabsChanged(() => follow(labs));
+    timer = setInterval(() => follow(labs), checkMs);
+    timer.unref?.();
   }
-  return () => { for (const stop of stops.splice(0)) { try { stop(); } catch { /* best effort */ } } };
+  return () => {
+    unsubscribe?.();
+    clearInterval(timer);
+    for (const feature of [...stops.keys()]) end(feature);
+  };
 }
 
-export const FEATURE_TOOL_DEFINITIONS = FEATURES.flatMap((feature) => feature.definitions ?? []);
+// Each definition of a Lab carries its id, so the standard list leaves it out.
+export const FEATURE_TOOL_DEFINITIONS = FEATURES.flatMap((feature) =>
+  (feature.definitions ?? []).map((definition) => feature.lab === undefined ? definition : { ...definition, lab: feature.lab }));
 export const FEATURE_READ_ONLY_TOOLS = FEATURES.flatMap((feature) => feature.readOnly ?? []);
 // Names of feature tools declared with `evidence: false` (see `definitions` above).
 export const unrecordedTools = (features) => new Set(features.flatMap((feature) => feature.definitions ?? [])
   .filter((definition) => definition.evidence === false).map((definition) => definition.function.name));
 export const FEATURE_UNRECORDED_TOOLS = unrecordedTools(FEATURES);
 // Guidance of features whose tools are always sent.
-export const FEATURE_CORE_GUIDANCE = FEATURES.filter((feature) => !feature.group).map((feature) => feature.guidance).filter(Boolean);
+export const featureCoreGuidance = () => activeFeatures().filter((feature) => !feature.group).map((feature) => feature.guidance).filter(Boolean);
 
 const GROUP_ID = /^[a-z][a-z0-9-]{0,31}$/;
 const text = (value) => typeof value === "string" && value.trim() ? value.trim() : "";
@@ -360,7 +451,7 @@ const text = (value) => typeof value === "string" && value.trim() ? value.trim()
 function addFeatureToGroup(groups, feature) {
   const { id, title, summary } = feature.group;
   if (typeof id !== "string" || !GROUP_ID.test(id)) throw new Error(`Feature ${feature.name} has an invalid tool group id.`);
-  const group = groups.get(id) ?? { id, title: "", summary: "", tools: [], guidance: [] };
+  const group = groups.get(id) ?? { id, title: "", summary: "", tools: [], guidance: [], ...(feature.lab === undefined ? {} : { lab: feature.lab }) };
   group.title ||= text(title);
   group.summary ||= text(summary);
   group.tools.push(...(feature.definitions ?? []).map((definition) => definition.function.name));
@@ -368,7 +459,7 @@ function addFeatureToGroup(groups, feature) {
   groups.set(id, group);
 }
 
-// On-demand tool groups declared by features: { id, title, summary, tools, guidance }.
+// On-demand tool groups declared by features: { id, title, summary, tools, guidance, lab? }.
 export function collectFeatureGroups(features = FEATURES) {
   const groups = new Map();
   for (const feature of features) if (feature.group) addFeatureToGroup(groups, feature);
@@ -410,7 +501,7 @@ export function notifyConversationRestored(states = {}) {
 
 // A feature's failure never affects the request that just finished.
 export function notifyRequestFinished(states = {}, agentId, event) {
-  for (const feature of FEATURES) {
+  for (const feature of activeFeatures()) {
     if (typeof feature.onRequestFinished !== "function") continue;
     try { feature.onRequestFinished(event, { state: states[feature.name], agentId }); } catch { /* best effort */ }
   }
@@ -418,7 +509,7 @@ export function notifyRequestFinished(states = {}, agentId, event) {
 
 function collectNotes(hook, states, turn) {
   const notes = {};
-  for (const feature of FEATURES) {
+  for (const feature of activeFeatures()) {
     try { Object.assign(notes, feature[hook]?.(states[feature.name], turn) ?? {}); } catch { /* best effort */ }
   }
   return notes;
@@ -428,22 +519,32 @@ export const featureTurnNotes = (states = {}, turn = {}) => collectNotes("turnNo
 export const featureMemoryNotes = (states, turn) => collectNotes("memoryNotes", states, turn);
 
 // On-demand tool group ids the features need loaded for this chat's turns.
-export function featureRequiredGroups(states = {}, turn = {}, features = FEATURES) {
+export function featureRequiredGroups(states = {}, turn = {}, features = activeFeatures()) {
   const ids = [];
   for (const feature of features) {
     try { ids.push(...(feature.requiredGroups?.(states[feature.name], turn) ?? [])); } catch { /* best effort */ }
   }
-  return ids;
+  return [...ids, ...earlierGroups(states, turn, features).filter((id) => !ids.includes(id))];
+}
+
+// The groups a scheduled task's earlier runs used (src/used-tool-groups.js)
+// that this run can use as well.
+function earlierGroups(states, { usedGroups = [], access }, features) {
+  return usedGroups.filter((id) => {
+    const owners = features.filter((feature) => feature.group?.id === id);
+    if (!owners.some((feature) => (feature.definitions ?? []).some((definition) => access?.offers(definition.function.name)))) return false;
+    try { return owners.every((feature) => feature.groupReady?.(states[feature.name], access) !== false); } catch { return false; }
+  });
 }
 
 // Handlers bound to one agent's feature state. extras: { ui, headless, taskId,
 // callModel, prompt, holdDeadline } where taskId() returns the active task's id (or null) at call time
 // and prompt is the agent's promptSerially (src/agent/agent-state.js).
-export function bindFeatureHandlers(states, agentId, { ui = null, headless = () => false, allows, callModel, taskId = () => null, prompt = (show) => show(), holdDeadline = () => () => {} } = {}) {
+export function bindFeatureHandlers(states, agentId, { ui = null, headless = () => false, allows, callModel, model, taskId = () => null, prompt = (show) => show(), holdDeadline = () => () => {} } = {}) {
   const bound = {};
   for (const feature of FEATURES) {
     for (const [name, handler] of Object.entries(feature.handlers ?? {})) {
-      bound[name] = (args, context = {}) => handler(args, { ...context, state: states[feature.name], featureStates: states, agentId, ui, headless, allows, callModel, prompt, holdDeadline, taskId: taskId() });
+      bound[name] = (args, context = {}) => handler(args, { ...context, state: states[feature.name], featureStates: states, agentId, ui, headless, allows, callModel, model, prompt, holdDeadline, taskId: taskId() });
     }
   }
   return bound;
@@ -488,6 +589,8 @@ const hookContext = (states, feature, context) => ({ ...context, state: states[f
 
 // { claims } with each feature's claim by feature name, or { refused: result }.
 export function prepareFeatureCall(states = {}, tool, context = {}) {
+  const off = labRefusal(tool.name);
+  if (off) return { refused: off };
   const claims = {};
   for (const feature of FEATURES) {
     const outcome = feature.dispatch?.prepare?.(tool, hookContext(states, feature, context));
@@ -508,6 +611,9 @@ export function bindFeatureCall(states = {}, tool, claims = {}, action, context 
 
 // A refusal result, or null, immediately before the handler runs.
 export function checkFeatureCall(states = {}, tool, claims = {}, context = {}) {
+  // Its Lab may have been turned off while the approval waited.
+  const off = labRefusal(tool.name);
+  if (off) return off;
   for (const feature of FEATURES) {
     const outcome = feature.dispatch?.beforeRun?.(tool, claims[feature.name], hookContext(states, feature, context));
     if (outcome?.refuse) return outcome.refuse;
@@ -607,7 +713,7 @@ export function featureObservationKey(name, args, result) {
 // Context blocks from features ({ TITLE: text }), skipping empty ones.
 export function featureContextCategories(access = {}) {
   const categories = {};
-  for (const feature of FEATURES) {
+  for (const feature of activeFeatures()) {
     if (typeof feature.context !== "function") continue;
     try {
       const block = feature.context(access);

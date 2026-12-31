@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CloseButton, Icon, IconButton } from './Icons.jsx';
-import { reportId, RunReport } from './RunReport.jsx';
+import { EarlierRuns, reportId, RunReport } from './RunReport.jsx';
+import { groupInARow } from './review-groups.js';
 import { describeSchedule } from './schedule-view.js';
 import { eventLabel } from '../../event-task.js';
 import { resultTime, taskForBot, taskTitle, threadRuns } from './task-thread.js';
@@ -37,6 +38,7 @@ function SourceResult({ bot, task, runs, initial }) {
 function Results({ bot, task, started }) {
   const [limit, setLimit] = useState(3);
   const runs = useMemo(() => threadRuns(task), [task]);
+  const rows = useMemo(() => groupInARow(runs.map(run => ({ ...run, id: reportId(bot.id, task.id, run.started) }))), [runs, bot.id, task.id]);
   if (started) return <SourceResult bot={bot} task={task} runs={runs} initial={started} />;
   return <>
     <div className="thread-heading">
@@ -48,12 +50,13 @@ function Results({ bot, task, started }) {
     </div>
     {!runs.length && <p className="subtext">{task.lastError || 'No results yet.'}</p>}
     <ol className="thread-results" aria-label="Task results">
-      {runs.slice(0, limit).map(run => <li key={run.started}>
+      {rows.slice(0, limit).map(run => <li key={run.started}>
         <time dateTime={run.started} className="caption">{resultTime(run.started)}</time>
-        <div className="thread-body"><RunReport id={reportId(bot.id, task.id, run.started)} entry={run} /></div>
+        <div className="thread-body"><RunReport id={run.id} entry={run} /></div>
+        <EarlierRuns runs={run.repeats} />
       </li>)}
     </ol>
-    {limit < runs.length && <button type="button" className="bot-panel-more" onClick={() => setLimit(count => count + 5)}>Show older results</button>}
+    {limit < rows.length && <button type="button" className="bot-panel-more" onClick={() => setLimit(count => count + 5)}>Show older results</button>}
   </>;
 }
 

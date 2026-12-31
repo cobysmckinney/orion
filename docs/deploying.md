@@ -30,7 +30,7 @@ Only `version` is required. Omitted switches are off and omitted lists are empty
 | `requireApproval` | Asks every time, including in Auto and with a saved allow rule. Unattended runs refuse these calls. User rules can still deny them. |
 | `disableCustomTools` | Prevents Gizmo from importing user JavaScript tools. A disabled tool name alone does not prevent a module from loading. |
 | `disableScheduledRuns` | Pauses scheduled tasks, bots and direct jobs. Disables **Run once in background**. Existing schedules stay on disk. Review overdue jobs before lifting the restriction. |
-| `disableLabs` | Reserved for turning off Labs, the experimental features a later release adds to Settings. It has no effect yet. See [Turn off Labs](#turn-off-labs) before you add it. |
+| `disableLabs` | Keeps every experimental feature in [Labs](desktop.md#labs) off, whatever a user chose. See [Turn off Labs](#turn-off-labs) before you add it. |
 
 Use the exact case-sensitive tool names from the deployed build, up to 256 per list. Names accept ASCII letters, digits and underscores, start with a letter or underscore, and are at most 64 characters. There are no wildcards. A valid name that matches no tool has no effect. The file limit is 32 KiB. A missing file leaves the normal settings in force. An unreadable file, invalid field, unknown setting or unsupported version pauses agent tools, scheduled runs and custom JavaScript. The desktop displays an alert. Fix the file and restart Gizmo.
 
@@ -40,9 +40,9 @@ To turn off public Gizmo issue reports, include `submit_gizmo_issue` in `disable
 
 ### Turn off Labs
 
-`"disableLabs": true` will keep every experimental feature in Labs off for everyone on the computer. The oldest version that accepts the setting is the Gizmo 27.3 beta of 31 December 2026, shown as **Gizmo 27.3 beta (Dec 31)**. Gizmo 27.2, its fixes and the earlier 27.3 betas read the policy but reject this setting: they treat the whole file as invalid and pause agent tools, scheduled runs and custom JavaScript. Gizmo 27.1 and earlier do not read the policy at all.
+`"disableLabs": true` keeps every experimental feature in Labs off for everyone on the computer. Their choices are kept and apply again if you lift the restriction. A feature that has left Labs is no longer an experiment, so this setting does not affect it. The oldest version that accepts the setting is `27.3.0-beta.20261230.2`. The first beta of that day, `27.3.0-beta.20261230`, does not accept it, and Gizmo shows both as **Gizmo 27.3 beta (Dec 30)**, so check the full version recorded for [detection](#detection-rule). Gizmo 27.2, its fixes and the earlier 27.3 betas read the policy but reject this setting: they treat the whole file as invalid and pause agent tools, scheduled runs and custom JavaScript. Gizmo 27.1 and earlier do not read the policy at all.
 
-Do not add `disableLabs` while any computer that receives the policy runs one of those older builds, which includes stable 27.2. Update every computer first, check the version each one records for [detection](#detection-rule), and only then deploy the changed file. Do the same check before you roll a computer back.
+Do not add `disableLabs` while any computer that receives the policy runs one of those older builds, which includes stable 27.2. Update every computer first, check the full version each one records for detection, and only then deploy the changed file. Do the same check before you roll a computer back.
 
 A setting Gizmo does not know always makes the whole policy invalid, in this and later versions. It could be a misspelled restriction, or one that only a newer build can enforce, and Gizmo will not keep running as if that restriction were in place. Each new setting is therefore accepted by a release before it is needed, and this page names the oldest version that accepts it.
 

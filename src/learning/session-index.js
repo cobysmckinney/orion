@@ -19,6 +19,9 @@ const MAX_DOCS = 2_000;
 // large history does not read every session at once; the rest follow on
 // later searches.
 export const MAX_REINDEX_PER_REFRESH = 200;
+// A history of long conversations can take longer than the search may
+// (src/features/learning.js). Stop in time to save and search what is read.
+const MAX_REINDEX_MS = 10_000;
 export { tokenize };
 
 const textOf = (content) => typeof content === "string" ? content
@@ -104,19 +107,20 @@ function selectSessions(sessions, docs, allowed, maxDocs) {
 
 // Keep working records in this worker only. Every tool call can change
 // their checkpoint. Rewriting the entire saved index each time was more
-// expensive than re-indexing the one changed chat.
+// expensive than re-indexing the one changed chat. When the index can't be
+// saved, every record stays here, so later searches still make progress.
 let working = new Map();
 
 // Pending counts only changed records this bot can read. A cold listing
 // may have records of unknown ownership: never report their count.
-export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH, maxDocs = MAX_DOCS, allowed = () => true, check } = {}) {
+export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH, maxDocs = MAX_DOCS, maxMs = MAX_REINDEX_MS, allowed = () => true, check } = {}) {
+  const startedAt = performance.now();
   const stored = readIndex();
   const index = { ...stored, docs: { ...stored.docs } };
   const { sessions, incomplete } = recallCandidates(maxReindex, check);
   const transient = new Set();
   for (const { id, changing, key } of sessions) {
-    if (!changing) continue;
-    transient.add(id);
+    if (changing) transient.add(id);
     if (working.get(id)?.key === key) index.docs[id] = working.get(id);
   }
   const { selected, retained, omitted } = selectSessions(sessions, index.docs, allowed, maxDocs);
@@ -133,7 +137,8 @@ export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH, maxD
   for (const { id, key } of [...fresh, ...retry]) {
     check?.();
     const doc = index.docs[id];
-    if (reindexed >= maxReindex) {
+    // At least one per search, so a slow history still gets indexed.
+    if (reindexed >= maxReindex || (reindexed && performance.now() - startedAt >= maxMs)) {
       if (doc?.key === key) continue;
       // Do not rank a pending entry under its old title or bot.
       if (doc) { delete index.docs[id]; changed++; }
@@ -151,16 +156,17 @@ export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH, maxD
   for (const id of Object.keys(index.docs)) if (!retained.has(id)) { delete index.docs[id]; changed++; }
   check?.();
   const stable = { ...index.docs };
-  working = new Map();
-  for (const id of transient) {
-    if (stable[id]) working.set(id, stable[id]);
-    delete stable[id];
-  }
+  for (const id of transient) delete stable[id];
+  let saved = true, saveError;
   if (Object.keys(stable).length !== Object.keys(stored.docs).length ||
       Object.keys(stable).some(id => stable[id] !== stored.docs[id])) {
-    writeIndex({ ...index, docs: stable }, sessionKeyHolds);
+    // The index only saves reading the sessions again. Another process or a
+    // virus scanner holding its file must not fail the search.
+    try { saved = writeIndex({ ...index, docs: stable }, sessionKeyHolds); }
+    catch (error) { saved = false; saveError = error; }
   }
-  return { index, changed, pending, omitted, incomplete };
+  working = new Map(Object.entries(index.docs).filter(([id]) => !saved || transient.has(id)));
+  return { index, changed, pending, omitted, incomplete, saveError };
 }
 
 // BM25 over the indexed sessions.
@@ -254,8 +260,8 @@ export function searchSessions(query, limit = 5, check, onIndex) {
   const count = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 10) : 5;
   const allowed = modelRecallFilter();
   const indexingAt = Date.now();
-  const { index, changed, pending, omitted, incomplete } = refreshSessionIndex({ allowed, check });
-  onIndex?.(Date.now() - indexingAt, changed);
+  const { index, changed, pending, omitted, incomplete, saveError } = refreshSessionIndex({ allowed, check });
+  onIndex?.(Date.now() - indexingAt, changed, saveError);
   // Filter before scoring, deduplication and limits, so other bots' matches
   // cannot affect this bot's rankings or crowd its results out.
   const docs = Object.entries(index.docs).filter(([id, doc]) => !doc.invalid && allowed({ ...doc, id }));

@@ -12,12 +12,13 @@ import { checkAttachmentFiles, describeAttachments, MAX_ATTACHMENTS } from "../a
 import { undoSkillChange } from "../learning/skill-store.js";
 import { LEARNED_NAME } from "../learning/safety.js";
 import { guardUnreadDirection } from "../learning/corrections.js";
+import { followSkillRequest } from "../learning/skill-request.js";
 import { createCustomToolFile } from "../custom-tool-template.js";
 import { COMMANDS, HELP_TEXT } from "./command-catalog.js";
 import { endsWithPost } from "./host-posts.js";
 import { runFeatureAction } from "../features/index.js";
 import { acceptPlanRequest, planRequest } from "./plan-controls.js";
-import { MAX_TASK_TEXT_CHARS, TASK_PAUSE_TEXT, parseInput, combineFollowUps } from "../message-input.js";
+import { MAX_TASK_TEXT_CHARS, TASK_PAUSE_TEXT, parseInput, combineFollowUps, followUpDirections } from "../message-input.js";
 
 // A task id as Gizmo makes them (randomUUID).
 const TASK_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -94,19 +95,27 @@ export function installCommands(ctx) {
     const previousRevision = ctx.operation.steeringRevision;
     const priorHolds = ctx.knowledgeHolds;
     const priorDirection = ctx.operation.turn.reviewedDirection;
+    const priorRequest = ctx.skillRequest;
     guardUnreadDirection(ctx, ctx.operation.turn, message);
+    // Another update can replace this one before it is read. Taking the
+    // request for a skill back counts all the same.
+    if (!followSkillRequest({}, followUpDirections(message))) ctx.skillRequest = null;
     ctx.operation.steeringRevision = (previousRevision ?? 0) + 1;
     ctx.operation.pendingUpdate = { taskId, text: message, status: 'received', ...(quote && { quote }) };
     ctx.latestTaskUpdate = { ...ctx.operation.pendingUpdate };
     if (!ctx.checkpoint()) {
       ctx.knowledgeHolds = priorHolds;
       ctx.operation.turn.reviewedDirection = priorDirection;
+      ctx.skillRequest = priorRequest;
       ctx.operation.pendingUpdate = previousPending;
       ctx.operation.steeringRevision = previousRevision;
       ctx.latestTaskUpdate = previousUpdate;
       return false;
     }
     if (pause) ctx.operation.pauseRequested = true;
+    // The follow-up supersedes the action on the card. Left open, the card
+    // would take an answer that no longer counts and then ask again (#1595).
+    if (ctx.operation.approvalOpen) ui.cancelModal();
     ui.activity(`Follow-up queued for task ${taskId}: applied before another action or the final reply. Effects already dispatched are not undone.`);
     // Only the user's unread text belongs in the waiting card or back
     // in the composer if Stop wins before the pause takes effect.
@@ -208,7 +217,7 @@ export function installCommands(ctx) {
     if (ctx.pendingWorkspace === null) return run();
     if (!ctx.workspace.directory) {
       const generation = ctx.generation;
-      const accepted = await ui.confirmWorkspace();
+      const accepted = await ui.confirmWorkspace(ctx.pendingWorkspace);
       if (ctx.closed || ctx.generation !== generation) return;
       if (!accepted) {
         // A draft with attachments stays with its host until accepted.

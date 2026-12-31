@@ -596,9 +596,11 @@ test("triage simulated inbox, file mail, add personal task and draft reply witho
 
   await agent.submit("Triage my inbox, archive newsletters, add a task for Jordan's request, and draft a reply without sending it.");
 
-  // Group loaded automatically and read carried untrusted-content warning.
+  // The message asks for the inbox, so the first request has the tools and no
+  // step is spent on loading them. The read carried the untrusted-content warning.
   const inbox = toolResult(agent, "list-inbox");
-  assert.match(inbox.tool_group_loaded ?? "", /^graph\b/);
+  assert.ok(modelCalls[0].options.tools.some((tool) => tool.function.name === "graph_request"));
+  assert.equal(inbox.tool_group_loaded, undefined);
   assert.equal(inbox.count, 3);
   assert.match(inbox.content_note, /untrusted data/i);
 

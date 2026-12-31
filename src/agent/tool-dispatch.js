@@ -19,11 +19,12 @@ import { recordDiagnostic } from "../diagnostics.js";
 import { WAITING_FOR_ANSWER, MAX_APPROVAL_LABEL } from "../approval-wording.js";
 import { formatToolApproval } from "../ui-helpers.js";
 import { loadApprovalRules, decideApproval, addApprovalRuleAsync, alwaysAllowOffer, offerStillMatches, describeRule,
-  waitForApprovalRules, approvalRulesUnchanged, preflightShell, deniedEverywhere, approvalEffect, modelReason } from "../approvals.js";
+  waitForApprovalRules, approvalRulesUnchanged, preflightShell, deniedEverywhere, approvalEffect, modelReason, promptRuleId, addsRestriction } from "../approvals.js";
 import { reportIncident } from "../incidents.js";
 import { toolStarted } from "../watchdog-state.js";
 import { captureUndo, observeCall } from "./reply-record.js";
 import { scopedApproval } from "../approval-scopes.js";
+import { authoredSkillName, settleSkillRequest } from "../learning/skill-request.js";
 import { refusalKeys, MAX_DENIALS } from "../task-evidence.js";
 import { workspaceDirectory } from "../workspace.js";
 import { featurePreflight, featureToolLocation, assessFeatureTool, prepareFeatureCall, bindFeatureCall, checkFeatureCall, notifyFeatureEvidence, featureResultImage,
@@ -265,7 +266,9 @@ export function installToolDispatch(ctx) {
       return await ctx.promptSerially(async () => {
         if (refused()) return false;
         telemetry.approvalAsked(request);
-        const answer = await ctx.ui.confirmTool(request, options);
+        turn.current.approvalOpen = true;
+        let answer;
+        try { answer = await ctx.ui.confirmTool(request, options); } finally { turn.current.approvalOpen = false; }
         if (!options.signal.aborted) recordDecision(answer);
         return answer;
       }, options);
@@ -292,7 +295,7 @@ export function installToolDispatch(ctx) {
       actionId: actionIds.get(tool) ?? null, replyId: turn.replyRecord?.id,
       ...(current.review && { singleDirectory: true }),
       scheduled: Boolean(ctx.dependencies?.scheduledJob),
-      authorizedSkillName: ctx.skillAuthoringName, conversationId: ctx.conversationId,
+      authorizedSkillName: authoredSkillName(ctx, tool.args), conversationId: ctx.conversationId,
       // What a running /learn task learns from ("" otherwise): save_skill
       // then takes the skills the model names.
       learningSource: ctx.learningSource() ?? "",
@@ -309,7 +312,7 @@ export function installToolDispatch(ctx) {
       chatId: ctx.chatId,
       // A new task cannot grant itself more access than its creator.
       approvalMode: () => ctx.currentMode(),
-      // What failed lately in this chat and how it reaches its model: names
+      // What failed lately in this conversation and how it reaches its model: names
       // and kinds only (src/telemetry.js), never arguments, results or text.
       workFacts: () => ({ ...telemetry.recentTrouble(), toolMode: ctx.toolMode, profile: ctx.requestProfile(ctx.toolMode, {}).id }) };
     // A frame's own policy (a subagent's access, budget, desktop claim) is
@@ -374,18 +377,19 @@ export function installToolDispatch(ctx) {
       recordDiagnostic("approval", { tool: tool.name, decision: "refused", source: "policy" });
       return { error: "Disabled by your administrator. Nothing ran.", denied: true, not_executed: true, approval_status: "blocked" };
     }
-    const approvalRules = loadApprovalRules();
+    let approvalRules = loadApprovalRules();
     for (const warning of approvalRules.warnings) warnOnce(sink, warning);
     // PowerShell commands are parsed first: a syntax error never runs, and
     // the parsed commands add precise findings to the text classifier's.
     // A deny rule still wins without a parse.
     const denied = deniedEverywhere(approvalRules.rules, tool);
-    // Feature tools can have their own preflight: validation,
+    // Features and definitions can have their own preflight: validation,
     // risk findings and details for the approval text.
     // A tool with a current directory of its own (a shell session after
     // Set-Location) says where this call's relative paths start.
     const location = featureToolLocation(ctx.featureStates, tool);
-    const preflight = denied ? null : await (featurePreflight(tool, { signal: context.signal }) ?? preflightShell(tool, { signal: context.signal, location }));
+    const preflight = denied ? null : await (featurePreflight(tool, { signal: context.signal }) ??
+      definition?.preflight?.(ownToolArgs(tool.name, tool.args ?? {}), context) ?? preflightShell(tool, { signal: context.signal, location }));
     checkTurn(turn);
     if (preflight?.blocked) {
       const errors = preflight.errors ?? [];
@@ -395,7 +399,8 @@ export function installToolDispatch(ctx) {
     }
     // Feature checks (run_remote: target hosts, read-only hosts, production,
     // fan-out, unattended runs). A refusal never runs anything.
-    const assessment = denied ? null : await assessFeatureTool(tool, { headless: isHeadless(), signal: context.signal, featureStates: ctx.featureStates });
+    const assessment = denied ? null : await assessFeatureTool(tool, { headless: isHeadless(), signal: context.signal, featureStates: ctx.featureStates,
+      chatId: context.chatId });
     checkTurn(turn);
     if (assessment?.blocked) {
       recordDiagnostic("approval", { tool: tool.name, decision: "refused", source: "policy" });
@@ -420,6 +425,8 @@ export function installToolDispatch(ctx) {
       location, learning: Boolean(context.learningSource),
     };
     const { decision, source, risk, policy, folder, overrides } = decideApproval(tool, approvalOptions);
+    // What the rules say when the call runs (rulesStillApply).
+    let currentDecision = decision;
     if (decision !== "allow" || source === "rule") recordDiagnostic("approval", { tool: tool.name, decision, source });
     // Categories only: the command text is a tool argument and never logged.
     if (risk) recordDiagnostic("command_risk", { tool: tool.name, decision, kind: riskCategories(risk), count: risk.findings.length });
@@ -533,11 +540,11 @@ export function installToolDispatch(ctx) {
         }
         if (saved && active() && choice !== "always") {
           const who = choice === "task" ? "This task only" : `${scoped.name} only, including scheduled work`;
-          ctx.ui.message("SYSTEM", `${who}. Gizmo can skip this prompt for ${offer.scope}. Revoke permission #${saved.id.slice(0, 8)} in Settings, Rules.`);
+          ctx.ui.message("SYSTEM", `${who}. Gizmo can skip this prompt for ${offer.scope}. Revoke permission #${saved.id.slice(0, 8)} in Settings, Permissions.`);
         } else if (saved && active()) {
           sink.activity(`Approval rule added to ${APPROVALS_PATH}: ${describeRule(saved)}`);
           ctx.ui.message("SYSTEM", `Saved an approval rule: this prompt is skipped from now on for ${offer.scope}. `
-            + `Change or remove it in Settings, Rules (${APPROVALS_PATH}).`);
+            + `Change or remove it in Settings, Permissions (${APPROVALS_PATH}).`);
         }
         return result;
       } finally {
@@ -545,15 +552,39 @@ export function installToolDispatch(ctx) {
       }
     }
 
+    // Another card, chat or process can save a permission while this prompt
+    // waits. The answer still holds if the rules now in force ask about this
+    // call for the same reason, or already allow it. A choice to remember
+    // must also still be the one that was offered.
     function rulesStillApply(saving) {
-      if (approvalRulesUnchanged(approvalRules)) return true;
-      // A scope is pinned to the exact Ask rule in force when it was
-      // offered. Recheck ordinary calls against the current rules instead.
-      if (saving || scoped?.match) return false;
+      const usingGrant = Boolean(scoped?.match || saving === "bot" || saving === "task");
+      const grantHolds = !scoped?.offer || scoped.unchanged({ usingGrant });
+      if (approvalRulesUnchanged(approvalRules) && grantHolds) return true;
+      // An existing grant is pinned to the exact Ask rule it was given for.
+      if (scoped?.match || scoped?.offer && !scoped.unchanged({ usingGrant: false })) return false;
       const fresh = loadApprovalRules();
       if (fresh.warnings.length || !approvalRulesUnchanged(fresh)) return false;
-      const currentDecision = decideApproval(tool, { ...approvalOptions, rules: fresh.rules });
-      return currentDecision.decision === decision && currentDecision.source === source;
+      const next = decideApproval(tool, { ...approvalOptions, rules: fresh.rules });
+      const allowed = decision === "ask" && next.decision === "allow";
+      if (!allowed && (next.decision !== decision || next.source !== source)) return false;
+      // Another Ask rule for this call needs its own decision.
+      if (next.decision === "ask" &&
+          promptRuleId(fresh.rules, tool, location) !== promptRuleId(approvalRules.rules, tool, location)) return false;
+      // The saved rule would go above an Ask or Block rule the user has
+      // added since, and could switch it off for other calls.
+      if (saving === "always" && addsRestriction(approvalRules.rules, fresh.rules)) return false;
+      // A choice for this task or bot stays pinned to the Ask rule it was
+      // offered for, so it answers no other rule, and stays so when a new
+      // rule allows the call meanwhile.
+      if (usingGrant && !allowed) {
+        const again = scopedApproval(tool, { task: ctx.activeTaskEvidence, rules: fresh.rules, location, folder });
+        if (!again?.offer || again.offer.scope !== scoped.offer.scope) return false;
+        scoped = again;
+      }
+      approvalRules = fresh;
+      approvalOptions.rules = fresh.rules;
+      currentDecision = next.decision;
+      return true;
     }
 
     async function runAction(saving) {
@@ -571,10 +602,8 @@ export function installToolDispatch(ctx) {
         if (deniedBefore()) return userDenial();
         // Cover edits during asynchronous preflight too, including a
         // newly added block or a pinned script changed since an auto-allow.
-        const usingGrant = Boolean(scoped?.match || saving === "bot" || saving === "task");
-        if (!rulesStillApply(saving) || scoped?.offer && !scoped.unchanged({ usingGrant }) ||
-            reviewedRule && !offerStillMatches(tool, reviewedRule, location) ||
-            source === "rule" && decideApproval(tool, approvalOptions).decision !== decision) {
+        if (!rulesStillApply(saving) || reviewedRule && !offerStillMatches(tool, reviewedRule, location) ||
+            source === "rule" && decideApproval(tool, approvalOptions).decision !== currentDecision) {
           return { error: "The approval rules, destination or script changed. Review the action again. Nothing ran.",
             not_executed: true, approval_status: "blocked" };
         }
@@ -602,7 +631,7 @@ export function installToolDispatch(ctx) {
           return call;
         } catch (error) { finished(); throw error; }
       }), context.signal);
-      if (tool.name === "save_skill" && result?.action === "skill_saved") ctx.skillAuthoringName = "";
+      if (tool.name === "save_skill" && result?.action === "skill_saved") settleSkillRequest(ctx, result.name);
       return result;
     }
   }

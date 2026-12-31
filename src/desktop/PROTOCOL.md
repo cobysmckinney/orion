@@ -282,7 +282,7 @@ Conversation storage and window preferences (`window.orion`)
 | `openHistoryChat(chatId, sessionId, reference?)` | ChatSummary | Open a saved specialist conversation in its owning bot. Uses the same scoped reference as the preview. |
 | `revealHistoryFile(chatId, sessionId, id, reference?)` | `true` | Show a saved document, output or attachment copy in its folder. Main rechecks the conversation owner and resolves the file by id. |
 | `stageHistoryAttachment(chatId, sessionId, id, choose = false)` | a staged attachment, `null` if unavailable or `false` on picker cancellation | Add a fresh copy from the active bot’s current results to its draft. With choose, main asks for a replacement file. No path or other bot’s reference is accepted. |
-| `historyStorage()` | `{ conversations, kept, bytes, unreadable: { count, folder }, limits: { conversations, bytes } }` | Conversation storage and limits in Settings, Data and transfer. Scheduled results also count toward storage. |
+| `historyStorage()` | `{ conversations, kept, bytes, unreadable: { count, folder }, limits: { conversations, bytes } }` | Conversation storage and limits in Settings, Data. Scheduled results also count toward storage. |
 | `preferences()` | `{ autoDoneDays, showUsage, modelDone, theme, botLooks, animateBots, botGroups, pinnedBots, automaticChoiceMade, automaticFollowUps, mutedFollowUps, automaticActions, mutedActions }` | The window's own preferences, from `~/.orion/desktop-preferences.json` (not the config, which 6.4 reads). `modelDone` permits a Finish suggestion only. `autoDoneDays`: a chat idle this many days becomes Done by itself, checked hourly (0: never; one of 0, 1, 3, 7, 14, 30; default 7). Never a chat that is working, waiting on the user, has an unread result, is kept in History, is a bot's or is shown. `showUsage`: tokens and cost under replies and in the chat's menu; off for a new install, on for one used before. `theme`: `system`, `light` or `dark` (Settings, General, Appearance), applied by main through `nativeTheme.themeSource` before the window opens, so every page that follows `prefers-color-scheme` (the splash too) has it. |
 | `automaticOptions()` | Bot capabilities and folder choices | Preview the effective permissions in Settings. No folder listing or model request. |
 | `setAutomaticFolder(id, revision, scope)` | Updated bot capabilities and folder choices | Change just this specialist’s separate folder. The host verifies the preview and current permissions. Local choices are never exported. |
@@ -371,7 +371,7 @@ the renderer opens the owner's chat and the report identified by its ISO
 history opens instead. An on-demand mission without a history opens the bot's chat.
 
 Global (not per chat) on `window.orion`: `getSettings()`,
-`saveSettings(values)`, `providers()`, `saveProvider(fields)`, `deleteProvider(id)`,
+`saveSettings(values)`, `labs()`, `setLab(id, on)`, `providers()`, `saveProvider(fields)`, `deleteProvider(id)`,
 `enableProvider(id)`, `setBalancing(enabled)`, `refreshProviderCatalogs()`,
 `providerModels(id)`, `checkProvider(fields)`, `useModel(providerId, model, chatId)`, `usageReport(period)`,
 `openExternal(url)`, `forceQuit()`, `debug()`,
@@ -471,7 +471,17 @@ accessing files. `skills(botId)` includes the built-in skills and that
 bot's personal skills. `memories(botId)`, `saveMemory(botId, fields)` and
 `deleteMemory(botId, name, revision?)` return that bot's memories, newest first:
 `{ name, description, type, updated, content, provenance, project, application,
-observedAt, validThrough?, expired?, status, replaces, replacedBy, learnedFrom, revision, undoVersion? }`.
+observedAt, validThrough?, expired?, status, replaces, replacedBy, learnedFrom, revision, undoVersion?, source?, confirmedAt?, conflictsWith?, recheck? }`.
+`source` is `{ file, at }` or `{ tool, at }`: where the fact was read, never its
+content. `memorySourceStates(botId)` answers `{ [name]: state }` for those with a
+file, off the main thread: `same`, `changed`, `missing` (not on this computer) or
+`unchecked` (too large or unreadable). Ask after showing the list.
+`revealMemorySource(botId, name)` shows that file in its folder; main takes the
+path from the memory. `conflictsWith` names active memories in the same scope
+that may disagree. `keepMemories(botId, name, revision, otherName, otherRevision)`
+stops listing a pair until either text changes. `recheck` marks a fact about a
+system or version that nobody confirmed for 180 days. `confirmMemory(botId,
+name, revision)` records that it is still right. Both return the memories.
 `validThrough` is the inclusive last local day (YYYY-MM-DD). A save omitting
 it keeps any existing date. An empty string clears it. Expiry does not alter
 replacement links or the user's automatic recall preference. `provenance` is
@@ -830,10 +840,9 @@ the user's terminal. The window receives no access token, code verifier or refre
 <!-- BEGIN GENERATED ipc connections: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Resolves to | Notes |
 | --- | --- | --- |
-| `apps.status()` | `{ apps, bots, tasks, storage, googleScopes, taniumCac, pending }` | Local app directory, account labels and bot access. A null botIds includes future bots. Poll until pending is null. No tokens or client credentials. |
+| `apps.status()` | `{ apps, bots, tasks, storage, googleScopes, pending }` | Local app directory, account labels and bot access. A null botIds includes future bots. Poll until pending is null. No tokens or client credentials. |
 | `apps.connect(app, token, remember, scheduled, botIds?)` | `connections.apps.status()` result | Checks the supplied token with a built-in app before saving. Scheduled reads require secure storage. |
 | `apps.google(scopes, remember, scheduled, botIds?)` | `connections.apps.status()` result | Starts the main-process client file chooser and Google consent for the selected app IDs. |
-| `apps.tanium(host, key, remember, scheduled, api?, c2c?, botIds?)` | `connections.apps.status()` result | Verifies Gateway (default), Gateway with a Windows CAC (session only, optional cached C2C counts), or Server REST. The API and HTTPS host are fixed at sign-in. No key, hostname or certificate details return to the renderer. |
 | `apps.cancel()` | `connections.apps.status()` result | Cancels a sign-in or a connection check. |
 | `apps.refresh(app)` | `connections.apps.status()` result | Checks the saved sign-in. |
 | `apps.disconnect(app)` | `connections.apps.status()` result | Removes access locally. |
@@ -997,6 +1006,13 @@ batched per chat). Events without `chatId` are global.
 - `show-chat` `{ id }`: a notification about chat `id` was clicked; main
   has activated it and brought the window forward. The renderer shows the
   chat page on it.
+- `open-settings` `{ id, tab, anchor? }`: chat `id` was asked to show a
+  setting (`open_gizmo_settings`, a Lab). The renderer opens Settings there if
+  that chat is still selected. Main sends it only while the chat is in view
+  with no unsent message and no open question.
+- `settings-changed`: a setting changed outside Settings, after the user
+  approved it in a chat (`change_gizmo_setting`, a Lab). The renderer reads
+  the settings, the preferences and the text size again.
 
 ### Per chat (`chatId`, `seq`)
 
@@ -1063,7 +1079,7 @@ hydration. The window that started a request handles its own IPC result.
 ## Limits and process-wide resources
 
 - Working chats: `MAX_WORKING_CHATS` in `~/.orion/config` (default 8, range 1–16).
-  When the limit is reached the message points to Settings, Behavior, Concurrent tasks.
+  When the limit is reached the message points to Settings, Bots and automation, Concurrent tasks.
 - The clipboard tools use Electron's clipboard in this process
   (`src/clipboard.js`); each call reads or writes at once.
 - `/exit` in any chat closes the window as its close button does (see Closing
@@ -1356,6 +1372,8 @@ in main.
 | `subagents.create(fields)` | `subagent-create` | none | |
 | `subagents.remove(name)` | `subagent-delete` | `name`: text | Invalid subagent. |
 | `customTools()` | `custom-tools` | none | |
+| `labs()` | `labs:get` | none | |
+| `setLab(id, on)` | `labs:set` | `id`: text of at most 80 characters; `on`: a boolean | Invalid Lab. |
 | `libraryCounts()` | `library-counts` | none | |
 | `trackers.list(botId)` | `trackers:list` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
 | `trackers.read(botId, fields)` | `trackers:read` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `fields`: an object | Invalid tracker query. |
@@ -1367,6 +1385,11 @@ in main.
 | `relatedMemories(botId, query)` | `memory-related` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `query`: text of at most 512 characters, not blank | Invalid memory query. |
 | `saveMemory(botId, fields)` | `memory-save` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `fields`: an object | Invalid memory. |
 | `setMemoryRecall(botId, name, revision, enabled)` | `memory-recall` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters; `revision`: text of 64 to 64 characters; `enabled`: a boolean | Invalid memory preference. |
+| `memoryConflicts(botId)` | `memory-conflicts` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
+| `memorySourceStates(botId)` | `memory-sources` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
+| `revealMemorySource(botId, name)` | `memory-source-reveal` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters | Invalid memory. |
+| `confirmMemory(botId, name, revision)` | `memory-confirm` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters; `revision`: text of 64 to 64 characters | Invalid memory. |
+| `keepMemories(botId, name, revision, otherName, otherRevision)` | `memory-keep-both` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters; `revision`: text of 64 to 64 characters; `otherName`: text of 1 to 64 characters; `otherRevision`: text of 64 to 64 characters | Invalid memories. |
 | `deleteMemory(botId, name, revision?)` | `memory-delete` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters; `revision`: text of 64 to 64 characters (optional) | Invalid memory. |
 | `undoMemory(botId, name, version)` | `memory-undo` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text; `version`: a safe integer | Invalid memory. |
 | `skills(botId)` | `skills` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
@@ -1451,7 +1474,6 @@ in main.
 | `connections.apps.status()` | `apps-status` | none | |
 | `connections.apps.connect(app, token, remember, scheduled, botIds?)` | `apps-connect` | `app`: text of 1 to 26 characters, not blank; `token`: text of 6 to 8192 characters, not blank; `remember`: a boolean; `scheduled`: a boolean; `botIds`: `null` or up to 41 distinct bot ids (including `main` for Gizmo) (optional) | Invalid app connection. |
 | `connections.apps.google(scopes, remember, scheduled, botIds?)` | `apps-google` | `scopes`: a list of 1 to 20 distinct app permission IDs; `remember`: a boolean; `scheduled`: a boolean; `botIds`: `null` or up to 41 distinct bot ids (including `main` for Gizmo) (optional) | Invalid Google access request. |
-| `connections.apps.tanium(host, key, remember, scheduled, api?, c2c?, botIds?)` | `apps-tanium` | `host`: text of 4 to 320 characters, not blank; `key`: text of 6 to 8192 characters, not blank; `remember`: a boolean; `scheduled`: a boolean; `api`: `'gateway'`, `'gateway-cac'` or `'server'` (optional); `c2c`: a boolean (optional); `botIds`: `null` or up to 41 distinct bot ids (including `main` for Gizmo) (optional) | Invalid Tanium connection. |
 | `connections.apps.cancel()` | `apps-cancel` | none | |
 | `connections.apps.refresh(app)` | `apps-refresh` | `app`: text of 1 to 26 characters, not blank | Invalid app. |
 | `connections.apps.disconnect(app)` | `apps-disconnect` | `app`: text of 1 to 26 characters, not blank | Invalid app. |

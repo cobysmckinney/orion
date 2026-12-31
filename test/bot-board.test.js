@@ -24,6 +24,7 @@ const { addApprovalRule, decideApproval, loadApprovalRules, readApprovalRules, r
 const { loadSession, saveSession } = await import("../src/sessions.js");
 const { isReplyRole } = await import("../src/ui-roles.js");
 const { measureRequest } = await import("../src/context.js");
+const { SUBMIT_REPORT_DEFINITION } = await import("../src/subagents/report.js");
 const { workspaceDirectory, workspaceConversation } = await import("../src/workspace.js");
 beforeEach(() => {
   process.env.TOOL_MODE = "native";
@@ -53,7 +54,7 @@ async function setup(t, respond, { approval, ...dependencies } = {}) {
       const text = JSON.stringify(messages);
       const bot = /GIZMO BOT BOARD\\nYou are @(\w+)/.exec(text)?.[1] ?? null;
       const request = { bot, messages, text, signal, stream, chars: measureRequest(messages, options.mode === "native" ? options.tools : null).chars,
-        tools: options.tools?.map(tool => tool.function.name), toolChoice: options.toolChoice,
+        tools: options.tools?.map(tool => tool.function.name), definitions: options.tools, toolChoice: options.toolChoice,
         cwd: workspaceDirectory(), conversation: workspaceConversation() };
       requests.push(request);
       return respond(request, requests.length);
@@ -1366,7 +1367,8 @@ for (const mode of ["native", "bridge"]) {
 }
 
 test("@All fits a full bridge batch even when each control character expands into a JSON escape",
-  async t => longBroadcast(t, 16, { mode: "bridge", fill: "\u0001" }));
+  // The fixed prompt and the workspace path, longer on Windows, take part of it.
+  async t => longBroadcast(t, 16, { mode: "bridge", fill: "\u0001", limit: 49_198 + 600 }));
 
 for (const mode of ["native", "bridge"]) {
   for (const tight of [true, false]) {
@@ -1606,6 +1608,65 @@ for (const mode of ["native", "bridge"]) {
   });
 }
 
+// Near the limit of the smallest usual window, the lead's note grows with
+// the reports. It must not take the last of the space for the posts.
+test("no excerpt falls below its minimum as a message nears the size limit", async t => {
+  process.env.TOOL_MODE = "bridge";
+  // A compact line has at least 25 characters after the handle. Its status,
+  // quotes and line break are part of them.
+  const limit = 48_000, minimum = 40, compactMinimum = 25, compactMarks = ' (partial):\\"…\\"\\n'.length;
+  const bots = ["Inbox", "Research", "Calendar", "Writing"].map(make);
+  contextLimit(limit);
+  const partial = { status: "partial", summary: "x".repeat(5_000), gaps: ["Unknown."] };
+  let gaps = false;
+  const { agent, requests } = await setup(t, ({ bot }) => !bot ? answer("Combined.") :
+    gaps ? answer(callTool("bridge", "submit_report", partial).text) : answer("x".repeat(5_000)));
+  const send = async extra => {
+    const text = bots.map(bot => "@" + bot.name).join(" ") + " check the plan. " + "a".repeat(extra);
+    requests.length = 0;
+    await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+    await agent.submit("/new");
+    if (!requests.length) return null;
+    const lead = requests.at(-1);
+    assert.ok(requests.every(request => request.chars + (request.bot ? 0 : 1_024) <= limit), extra + " is over the limit");
+    return { shortest: Math.min(...[...lead.text.matchAll(/x+…/g)].map(([run]) => run.length - 1)), compact: !lead.text.includes("Combine the contributions into one") };
+  };
+  for (gaps of [false, true]) {
+    // Tool lists differ by platform: find the first message that is too long.
+    let fits = 0, refused = 20_000;
+    while (refused - fits > 20) {
+      const middle = (fits + refused) >> 1;
+      if (await send(middle)) fits = middle; else refused = middle;
+    }
+    const seen = new Set();
+    for (let extra = Math.max(0, fits - 700); extra <= fits; extra += 20) {
+      const { shortest, compact } = await send(extra);
+      seen.add(compact);
+      assert.ok(shortest >= (compact ? compactMinimum - compactMarks : minimum), `${extra} more characters leave ${shortest}${gaps ? " with gaps" : ""}`);
+    }
+    assert.deepEqual([...seen], [false, true], "the sweep crosses the compact boundary");
+  }
+});
+
+for (const [name, question, filler] of [["post", "@Orders are these in stock?", "x".repeat(5_900)], ["question", "@Orders are these in stock? ".padEnd(5_800, "x"), "Ready."]]) {
+  test("a guest's whole quote-heavy lookup fits beside a long " + name + " on its return", async t => {
+    process.env.TOOL_MODE = "bridge";
+    const limit = 48_000;
+    const bots = ["Orders", "Files", "Buyer"].map(make);
+    contextLimit(limit);
+    // Every character takes four in the request, up to the most one result can hold.
+    t.mock.method(TOOL_REGISTRY, "web_fetch", () => ({ url: "https://example.com/", content: '"'.repeat(5_960) }));
+    const text = "@Orders @Files @Buyer check the order.";
+    const { agent, requests } = await setup(t, (_request, round) => [answer(filler || "Ready."), answer(filler), answer(question),
+      callTool("bridge", "web_fetch", { url: "https://example.com/" }), answer("All in stock."), answer("Combined.")][round - 1] ?? answer("Unexpected."));
+    await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+    assert.deepEqual(requests.map(request => request.bot).slice(0, 5), ["Orders", "Files", "Buyer", "Orders", "Orders"]);
+    assert.ok(requests.every(request => request.chars <= limit));
+    assert.match(requests.at(-1).text, /All in stock\./);
+    assert.doesNotMatch(requests.at(-1).text, /could not finish its check/);
+  });
+}
+
 test("a guest keeps its reply when the only question for it cannot be shown whole", async t => {
   process.env.TOOL_MODE = "bridge";
   const limit = 48_000;
@@ -1655,6 +1716,7 @@ test("a failed reply leaves both senders' questions unanswered without exposing 
   }
   assert.doesNotMatch(lead, /Private provider error/);
   assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
+  assert.equal(agent.conversation.at(-1).content, "Two checks left.\n\nNote: No report from @Bot0.");
 });
 
 for (const text of ["@All please check.", "@Inbox and @Calendar please check."]) {
@@ -1673,6 +1735,7 @@ for (const text of ["@All please check.", "@Inbox and @Calendar please check."])
     assert.equal(requests[1].toolChoice, "none");
     assert.match(requests[1].text, /used its time budget/);
     assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
+    assert.match(agent.conversation.at(-1).content, /\n\nNote: The time limit was reached before @Calendar finished\.$/);
   });
 }
 
@@ -1730,6 +1793,7 @@ for (const mode of ["native", "bridge"]) {
       if (corrected) {
         assert.match(last.text, /replacement order/);
         assert.doesNotMatch(last.text, /The parcel shipped|Available to invite/);
+        assert.equal(agent.conversation.at(-1).content, "Here is the latest.\n\nNote: The bots stopped when you updated the request.");
         return;
       }
       assert.match(last.text, /The parcel shipped\./);
@@ -1742,6 +1806,8 @@ for (const mode of ["native", "bridge"]) {
       }
       const saved = loadSession(agent.recoveryId);
       assert.equal(saved.replyRecords.at(-1).outcome, expired ? "Partial" : "Finished");
+      assert.equal(agent.conversation.at(-1).content, "Here is the latest." + (!expired ? "" :
+        "\n\nNote: The time limit was reached" + (pending ? " before @Calendar, @Inbox finished." : ".")));
       if (!expired) assert.deepEqual(saved.botHandoff.members.map(member => member.id), [guest.id]);
     });
   }
@@ -2086,6 +2152,95 @@ for (const mode of ["native", "bridge"]) {
     assert.equal(JSON.stringify(events).split("Incomplete report from").length, 2);
   });
 }
+
+for (const mode of ["native", "bridge"]) {
+  test("the host adds up quotes that guests submit as data, in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const submit = quotes => {
+      const reply = callTool(mode, "submit_report", { status: "complete", summary: "Checked.",
+        findings: quotes.map((quote, i) => ({ key: "price " + i, value: "as quoted", quote: { currency: "USD", ...quote } })) });
+      return mode === "native" ? reply : answer(reply.text);
+    };
+    const posts = () => [submit([{ offer: "A", amount: 95 }, { offer: "B", amount: 106, fee: 0 }]), submit([{ offer: "A", fee: 18 }])];
+    const wrong = await verifiedBoard(t, "Compare the supplier quotes.", [...posts(), "A wins at $95."]);
+    assert.match(wrong.requests[0].text, /as a quote in submit_report/);
+    assert.match(wrong.requests[0].text + JSON.stringify(wrong.requests[0].definitions), /fee_unknown/);
+    const lead = wrong.requests.at(-1).messages.map(message => message.content).join("\n");
+    assert.ok(lead.includes('["A: USD 95 + 18 = 113","B: USD 106 + 0 = 106"]. Lowest: ["B"].'), lead.slice(-3_000));
+    assert.equal(wrong.final, "A wins at $95.\n\nNote: Totals with fees from the reports: A USD 113, B USD 106.");
+    assert.equal(wrong.reply.outcome, "Finished");
+  });
+}
+
+test("a blocked guest and one that first asks a question still have their quotes counted", async t => {
+  const quote = (status, summary, quotes) => calls(["submit_report", { status, summary,
+    findings: quotes.map((item, i) => ({ key: "price", value: "quote " + i, quote: { currency: "USD", ...item } })) }]);
+  const b = { offer: "B", amount: 106, fee: 0 };
+  for (const [first, lowest] of [
+    [quote("blocked", "The site needs a login.", [{ offer: "A", amount: 95, fee_unknown: true }]), "These cannot all be compared."],
+    [quote("complete", "@Maple what does B cost?", [{ offer: "A", amount: 80, fee: 5 }]), 'Lowest: ["A"].'],
+  ]) {
+    removeTree(CONFIG_DIR);
+    const { requests, agent } = await setup(t, ({ bot }, i) => i === 1 ? first : bot === "Maple" ? quote("complete", "Checked.", [b, { offer: "C", amount: 120, fee: 0 }]) :
+      answer(bot ? "Nothing to add." : "B is the cheapest."));
+    const ids = ["Cedar", "Maple"].map(name => make(name).id), text = "Compare the supplier quotes. @Cedar @Maple";
+    await agent.submit(text, { board: invitedBots(text, null, ids) });
+    const lead = requests.at(-1).messages.map(message => message.content).join("\n");
+    assert.match(lead, /"A: [^"]*"/);
+    assert.ok(lead.includes(lowest), lead.slice(-2_000));
+  }
+});
+
+// The user never sees Partial without a reason, whatever was asked.
+test("a request without checks also says why it ends Partial", async t => {
+  const partial = calls(["submit_report", { status: "partial", summary: "Step two is unclear.", gaps: ["Who does it."] }]);
+  for (const [first, note] of [
+    [partial, "Incomplete report from @Cedar."],
+    [calls(["submit_report", { status: "complete", summary: "Step. ".repeat(1_100) }]), "@Cedar's report was shortened."],
+  ]) {
+    removeTree(CONFIG_DIR);
+    const { final, reply } = await verifiedBoard(t, "Check the plan.", [first, "Fine.", "The plan is ready."]);
+    assert.equal(reply.outcome, "Partial");
+    assert.equal(final, "The plan is ready.\n\nNote: " + note);
+  }
+});
+
+test("an update while the lead answers keeps the real reason, not that the bots stopped", async t => {
+  for (const [first, note] of [
+    [calls(["submit_report", { status: "partial", summary: "Step two is unclear.", gaps: ["Who does it."] }]), "\n\nNote: Incomplete report from @Cedar."],
+    [answer("Step two is clear."), ""],
+  ]) {
+    removeTree(CONFIG_DIR);
+    const ids = ["Cedar", "Maple"].map(name => make(name).id), text = "Check the plan. @Cedar @Maple";
+    const started = Promise.withResolvers(), finish = Promise.withResolvers();
+    const { agent, requests } = await setup(t, (_request, i) => {
+      if (i === 3) { started.resolve(); return finish.promise; }
+      return i === 1 ? first : answer(i === 2 ? "Fine." : "The new plan is ready.");
+    });
+    const work = agent.submit(text, { board: invitedBots(text, null, ids) });
+    await started.promise;
+    await agent.submit("/update Use the new plan.");
+    finish.resolve(answer("The plan is ready."));
+    await work;
+    assert.deepEqual(requests.map(request => request.bot), ["Cedar", "Maple", null, null]);
+    assert.equal(agent.conversation.at(-1).content, "The new plan is ready." + note);
+    assert.equal(agent.sessionSnapshot().replyRecords.at(-1).outcome, note ? "Partial" : "Finished");
+  }
+});
+
+test("a note after the answer is not part of the lead's draft", async t => {
+  const draft = "Hello Ana, see you on Friday.";
+  const { agent, final } = await verifiedBoard(t, "Prepare a note for Ana.", [draft,
+    calls(["submit_report", { status: "partial", summary: "Ana's address is missing.", gaps: ["The address."] }]), draft]);
+  assert.equal(final, draft + "\n\nNote: Incomplete report from @Maple.");
+  assert.equal(agent.botHandoff.members.find(member => member.id === agent.botHandoff.authorId)?.handle, "Cedar");
+});
+
+test("a guest is offered quotes only when the request compares prices", async t => {
+  const { requests } = await verifiedBoard(t, "Check the plan.", ["Fine.", "Fine.", "The plan is fine."]);
+  assert.doesNotMatch(requests[0].text + JSON.stringify(requests[0].definitions), /fee_unknown|as a quote/);
+  assert.doesNotMatch(JSON.stringify(SUBMIT_REPORT_DEFINITION), /fee_unknown/, "nor is any other subagent");
+});
 
 test("the lead can resolve an unknown delivery fee by asking the actual source once", async t => {
   const result = await verifiedBoard(t, "Compare supplier quotes with all fees.", [

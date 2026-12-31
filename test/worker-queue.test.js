@@ -90,3 +90,44 @@ test("a background worker outliving a timer scope cannot clear the next request'
   t.mock.timers.tick(61_000);
   assert.equal(expired, true);
 });
+
+test("a stopped job that has started gets a short grace, and a queued one does not (#1554)", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const submit = createWorkerQueue(worker, { label: "Save", timeoutMs: 60_000, scoped: false, cooperative: true, stopGraceMs: 2_000 });
+  const a = gate(), b = gate(), stop = new AbortController(), late = new AbortController();
+  const started = submit({ gate: a, value: "kept" }, stop.signal);
+  const queued = submit({ value: "never started" }, stop.signal);
+  const slow = submit({ gate: b, value: "too late" }, late.signal);
+  stop.abort();
+  await assert.rejects(queued, { name: "AbortError" });
+  t.mock.timers.tick(1_900);
+  release(a);
+  assert.equal(await started, "kept");
+  late.abort();
+  t.mock.timers.tick(1_999);
+  assert.equal(await Promise.race([slow, new Promise(resolve => setImmediate(resolve, "waiting"))]), "waiting");
+  t.mock.timers.tick(1);
+  await assert.rejects(slow, { name: "AbortError" });
+  release(b);
+  assert.equal(await submit({ value: "next" }), "next");
+  t.mock.timers.tick(60_000);
+});
+
+test("a queue bounded by size holds many small jobs and refuses only what would pass its limit (#1554)", async () => {
+  const submit = createWorkerQueue(worker, { label: "Save", timeoutMs: 60_000, scoped: false, cooperative: true,
+    sizeOf: input => input.size, maxPendingSize: 100 });
+  const lock = gate();
+  const running = submit({ gate: lock, value: "running", size: 1_000 });
+  const small = Array.from({ length: 50 }, (_, value) => submit({ value, size: 2 }));
+  await assert.rejects(submit({ value: "over", size: 1 }), /busy/);
+  release(lock);
+  assert.equal(await running, "running");
+  assert.deepEqual(await Promise.all(small), Array.from({ length: 50 }, (_, value) => value));
+  // The room comes back, and one job larger than the limit still gets a turn.
+  const next = gate();
+  const first = submit({ gate: next, value: 1, size: 1 });
+  const large = submit({ value: 2, size: 500 });
+  await assert.rejects(submit({ value: 3, size: 1 }), /busy/);
+  release(next);
+  assert.deepEqual(await Promise.all([first, large]), [1, 2]);
+});

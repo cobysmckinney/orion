@@ -97,6 +97,13 @@ function CredentialCard({ prompt, onCredential }) {
   </section>;
 }
 
+// The request's own text. Where a line can hold a title someone else wrote,
+// what wraps is set in, so no row of it starts where a line does (#1542).
+function RequestText({ view }) {
+  if (view.effect?.kind !== 'organize_conversations') return view.details;
+  return view.details.split('\n').map((line, index, lines) => <span key={index} className="request-line">{line}{index < lines.length - 1 && '\n'}</span>);
+}
+
 function ApprovalCard({ prompt, actor, onAnswer }) {
   const view = approvalView(prompt);
   const bot = actor || view.approvalOwner || 'Gizmo';
@@ -130,7 +137,7 @@ function ApprovalCard({ prompt, actor, onAnswer }) {
   const plain = view.lines.length > 0;
   const evidenceLabel = view.details.startsWith('$ ') ? 'Exact command' : 'Exact request';
   const evidence = view.details && <pre id="prompt-label" className="prompt-details" tabIndex={0}
-    role="group" aria-label={evidenceLabel}>{view.details}</pre>;
+    role="group" aria-label={evidenceLabel}><RequestText view={view} /></pre>;
   return <section id="prompt" ref={cardRef} tabIndex={-1} className={`prompt-card approval${view.risky ? ' approval-risky' : ''}${view.elevated ? ' approval-elevated' : ''}`} data-kind="confirm"
     role="alertdialog" aria-modal="false" aria-labelledby="prompt-title"
     aria-describedby={(plain ? 'approval-effect' : 'prompt-description') + (decision ? ' approval-decision' : '')}
