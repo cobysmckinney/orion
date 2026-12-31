@@ -277,6 +277,16 @@ Choose **Notifications** when creating or editing a recurring task. Every run st
 - **Attention only** alerts you to problems, requests for review and outstanding work.
 - **Daily digest** counts runs, changes and alerts. The first run starts the count. The first run to finish on a later local date delivers the digest, including that run. With a **Last day**, the last automatic run delivers what is left. If that run is skipped or missed, Gizmo sends the digest once the schedule has ended, up to seven days after the last day. After that it only appears in **Task history**. Open **Task history → Latest digest** for up to six distinct recent results. Problems and outstanding work still alert you right away.
 
+### See why a run was incomplete
+
+When a step fails, the report names the cause: a sign-in is needed or has expired, access was denied, something was not found, a step timed out, the network was unavailable, an approval rule or a policy blocked the step, or a page changed. Gizmo takes the cause from what its tools returned. It names only the account, the site’s host or the kind of step, never an address, a file name or page content. If something failed and Gizmo then got it another way, the failure isn’t given as the cause. A step that was refused stays the cause unless that same step succeeds later. Any other gap keeps the general note “A step failed or returned incomplete information.”
+
+Choose **Sign in** or **Check access** beside the cause to open **Settings → Accounts**, or **Check permissions** for a blocked step. For a website, sign in once in that bot’s Browser panel before the next run. Failures of one task with the same cause share a row in **Needs review** and in the task’s results. Open **earlier runs with the same cause** to read each report.
+
+As a run starts, Gizmo also checks that the accounts it knows the task uses are still signed in: a daily brief’s account, or the Microsoft 365 and connected app accounts its latest runs read from. It looks only at what is saved on this computer. You get one notification until the sign-in works again, even if Gizmo restarts, and the run goes ahead either way. Tasks started by an event aren’t checked beforehand. Website sign-ins aren’t checked.
+
+Any run that finds an account’s sign-in expired ends as **Partial** and says so in its notification, including one-time tasks, on-demand bots and tasks started by an event.
+
 ### Set up a daily brief
 
 Choose **Tasks → Check my inbox** on any bot. Leave **Include calendar** off for mail only, or turn it on for a daily brief. Under **Required sources**, choose Microsoft 365 or Google Workspace. Check whether this bot can use the selected account on a schedule, then review the next run before saving. A one-time check suggests a time a few minutes ahead and moves it forward if it passes before you save. If you choose the time yourself, it must still be ahead. For Google, [connect Gmail](connected-apps.md#google-workspace) and turn on **Allow scheduled reads**. Include Calendar access if you want meetings too. Both sources use the same account.

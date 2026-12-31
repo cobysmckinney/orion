@@ -2,7 +2,7 @@ import React, { useId, useState } from 'react';
 import { Button, Empty, useLoader, useMinute, useOfferedFilter, Select } from './ui.jsx';
 import { BotAvatar } from './BotAvatar.jsx';
 import { Icon } from './Icons.jsx';
-import { RunReport } from './RunReport.jsx';
+import { EarlierRuns, RunReport } from './RunReport.jsx';
 import { Confirmation } from './Dialogs.jsx';
 import { LoadError } from './LoadError.jsx';
 import { useSubmission } from './EditorForm.jsx';
@@ -11,7 +11,9 @@ import { MAIN_BOT } from './bot-appearance.js';
 import { EXPIRED_ISSUES_PER_JOB, RUNS_KEPT_PER_JOB } from '../../run-report-text.js';
 import { reviewRunCount } from '../../run-outcome.js';
 import { REVIEW_KINDS, reviewLine } from '../../run-review-facts.js';
+import { causesKey, causesText } from '../../run-causes.js';
 import { isSuccess } from '../../outcomes.js';
+import { groupRepeats } from './review-groups.js';
 
 const api = window.orion;
 const states = {
@@ -137,15 +139,19 @@ function ReviewRow({ item, handlers, onMark, saving }) {
     item.gaps > 0 && `${item.gaps} ${item.gaps === 1 ? 'gap' : 'gaps'}`,
     !item.gaps && item.partial && 'Incomplete coverage',
     item.errorCount > 0 && `${item.errorCount} ${item.errorCount === 1 ? 'error' : 'errors'}`].filter(Boolean);
+  const causes = causesKey(item.causes) && causesText(item.causes);
+  const total = item.count ?? 1 + (item.repeats?.length ?? 0);
   return <li className="review-row">
     <div className="review-meta">
       {item.bot !== item.task && <strong>{item.bot}</strong>}<span className="caption">{item.count && 'Through '}{when(item.started)}</span>
       <span className="review-status" data-state={item.continuation}>{item.count ? `${item.count} earlier ${item.count === 1 ? 'issue' : 'issues'}` : issues.join(' · ') || item.outcome}</span>
     </div>
     <h2>{item.task}{item.watch?.subject && ` · ${item.watch.subject}`}</h2>
+    {causes && !open && !item.summary?.startsWith(causes) && <p className="subtext">{causes}</p>}
     {item.expired ? <p className="subtext">{item.count > 1 ? 'These reports have expired.' : 'This report has expired.'}</p>
       : <div id={detailId}>{open ? <RunDetail item={item} handlers={handlers} next={next} disabled={disabled} />
         : <p className="subtext">{item.summary || 'No written report.'}</p>}</div>}
+    <EarlierRuns runs={item.repeats} />
     {followUp.error && <p role="alert">{followUp.error}</p>}
     {next.error && <p role="alert">{next.error}</p>}
     <div className="page-actions">
@@ -157,7 +163,7 @@ function ReviewRow({ item, handlers, onMark, saving }) {
           onClick={() => { next.setError(''); setOpen(!open); }}>{open ? 'Hide report' : item.continuation === 'ready' ? 'Review proposal' : 'View report'}</Button>
       </>}
       <Button small icon="check" disabled={disabled} onClick={() => onMark(item, true)}>
-        {item.count > 1 ? `Mark ${item.count} reviewed` : item.continuation === 'ready' ? 'Dismiss' : 'Mark reviewed'}
+        {total > 1 ? `Mark ${total} reviewed` : item.continuation === 'ready' ? 'Dismiss' : 'Mark reviewed'}
       </Button>
     </div>
   </li>;
@@ -172,10 +178,11 @@ export function ReviewPage({ review, handlers }) {
   const owners = new Map(items.map(item => [item.owner, item.bot]));
   const [owner, setOwner] = useOfferedFilter([...owners.keys()]);
   const filtered = owner ? items.filter(item => item.owner === owner) : items;
-  const visible = filtered.slice(0, limit);
+  const rows = groupRepeats(filtered);
+  const visible = rows.slice(0, limit);
   const count = reviewRunCount(filtered);
   const { run, saving, error } = useSubmission(async (item, done) => {
-    await api.review.mark(item.id, done);
+    for (const { id } of [item, ...(item.repeats ?? [])]) await api.review.mark(id, done);
     setLast(done ? item : null);
     await review.reload();
   });
@@ -213,7 +220,7 @@ export function ReviewPage({ review, handlers }) {
       <Empty title="You’re caught up." />}
     {visible.length > 0 && <ul className="review-list">{visible.map(item =>
       <ReviewRow key={item.id} item={item} handlers={handlers} saving={saving} onMark={run} />)}</ul>}
-    {filtered.length > limit && <Button small onClick={() => setLimit(limit + 25)}>Show more runs</Button>}
+    {rows.length > limit && <Button small onClick={() => setLimit(limit + 25)}>Show more runs</Button>}
     {visible.some(item => item.expired) && <p className="page-note">Gizmo keeps the latest {RUNS_KEPT_PER_JOB} reports per task.
       After reports expire, the latest {EXPIRED_ISSUES_PER_JOB} issues stay listed individually. Earlier issues are grouped by task.</p>}
   </main>;

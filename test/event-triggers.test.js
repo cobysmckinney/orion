@@ -169,6 +169,36 @@ test("offline actions keep their slot and pings still arrive while the provider 
   } finally { await stop(scheduler); }
 });
 
+// A run's steps as the agent reports them, without a provider.
+const finishing = (steps, reply = "Done.") => ui => ({
+  approvalMode: "auto", start: async () => {}, quit: async () => {}, setDirectory() {},
+  async submit() { for (const [tool, result] of steps) ui.toolFinished(tool, result); ui.message("GIZMO", reply); ui.endRun("Finished"); },
+  sessionSnapshot: () => ({ messages: [{ role: "user", content: "Fixture" }], taskNotes: [] }),
+});
+const lapsedMail = [{ name: "graph_request", args: { path: "/me/messages" } },
+  { error: "Sign in again.", sign_in_required: true, sign_in_expired: true, not_executed: true }];
+
+test("a triggered run that finds a sign-in expired says so once and never that the task is complete", async () => {
+  for (const ownerNotifies of [true, false]) {
+    const job = await trigger({ action: "run", prompt: "Log the delivery." });
+    const notices = [], checked = [];
+    const notify = async notice => { notices.push(notice.message); };
+    write(`arrived-${ownerNotifies}.pdf`);
+    const scheduler = startScheduler({ intervalMs: 3600000, ownerNotifies, notify, signInNotice: task => { checked.push(task.id); },
+      runJob: task => runJobHere(task.id, { createAgent: finishing([lapsedMail]), notify: ownerNotifies ? null : notify }) });
+    try {
+      for (let index = 0; index < 4 && !listRuns(job.id, 1).length; index++) { nudge(findJob(job.id)); await scheduler.tick(); }
+    } finally { await stop(scheduler); }
+    const [run] = listRuns(job.id, 1);
+    assert.equal(run.outcome, "Partial");
+    assert.deepEqual(run.causes, [{ cause: "sign_in_expired", account: "microsoft" }]);
+    assert.deepEqual(notices, ["A new file arrived. Sign-in expired: Microsoft 365. Check the report."]);
+    // It starts at every check, so nothing says that it is starting now.
+    assert.deepEqual(checked, []);
+    removeJob(job.id);
+  }
+});
+
 test("a due poll just inside the action cooldown keeps its slot instead of skipping five minutes", async () => {
   const at = Date.now();
   const job = await trigger({ action: "run", prompt: "Check deliveries." }, {}, "ask", { now: () => at - 600000 });
