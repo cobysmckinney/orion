@@ -590,6 +590,8 @@ const deleted = (target, stats) => ({
   size_bytes: stats.isDirectory() ? null : stats.size,
 });
 
+const isGone = (path) => { try { lstatSync(path); return false; } catch (error) { return error.code === "ENOENT"; } };
+
 function sameItem(path, before) {
   try {
     const now = lstatSync(path);
@@ -602,7 +604,7 @@ async function trashPath(target, stats, empty) {
     await moveToTrash(target);
     return { ...deleted(target, stats), moved_to: TRASH_NAME };
   } catch (error) {
-    if (!lstatSync(target, { throwIfNoEntry: false })) {
+    if (isGone(target)) {
       return { path: target, error: `The ${TRASH_NAME} reported a problem (${error.message}), but the item is no longer in its folder. Look for it in the ${TRASH_NAME}.` };
     }
     // Another program may have saved or replaced it meanwhile.

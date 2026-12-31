@@ -118,13 +118,13 @@ test("a failed edit that a later step carried out is settled", async t => {
 });
 
 test("a different edit of the same file does not settle the one that failed", async t => {
-  for (const [old_str, new_str] of [["title = Old", "title = New"], ["price = 1\ntitle = Old", "price = 1\ntitle = New"], ["Old", "New"]]) {
+  for (const [old_str, new_str] of [["title = Old", "title = New"], ["price = 1\ntitle = Old", "price = 1\ntitle = New"], ["Old", "New"], ["title = Old", "title = New price"]]) {
     const path = join(workspace, "product.txt");
     writeFileSync(path, "price = 1\ntitle = Old\n");
     const { agent, outcomes } = await start(t, [callsWith("edit_file", { path, old_str: "price: 1", new_str: "price = 2" }),
       callsWith("edit_file", { path, old_str, new_str }), final("Both are done."), final("Both are done."), final("Both are done.")]);
     await agent.submit("Set the price to 2 and the title to New");
-    assert.equal(readFileSync(path, "utf8"), "price = 1\ntitle = New\n");
+    assert.equal(readFileSync(path, "utf8"), "price = 1\ntitle = Old\n".replace(old_str, new_str));
     assert.ok(!["Verified", "Finished"].includes(outcomes()[0]), outcomes()[0]);
   }
 });
@@ -143,6 +143,9 @@ for (const [what, failed, corrected, before, encoding = "utf8"] of [
   ["an argument it left out", ["run(a, b)", "load(a, b)"], ["run(a, b, opts)", "load(a, b, opts)"], "run(a, b, opts)\n"],
   ["other quotes", ['name = "old"', 'name = "fresh"'], ["name = 'old'", "name = 'fresh'"], "name = 'old'\n"],
   ["a shorter snippet", ["The meeting is on Monday at noon.", "The meeting is on Friday at noon."], ["Monday", "Friday"], "The meeting is on **Monday** at noon.\n"],
+  ["a longer line", ["by Friday", "by Monday"], ["Send it by **Friday** to the finance team, please.", "Send it by **Monday** to the finance team, please."], "Send it by **Friday** to the finance team, please.\n"],
+  ["other old text", ["count: 7", "count: 9"], ["count = 5", "count = 9"], "count = 5\n"],
+  ["a removed part", ["We meet at noon, in the big room, as usual.", "We meet at noon, as usual."], [", in the big room", ""], "We meet at **noon**, in the big room, as usual.\n"],
   ["one-line JSON", ['{"host": "a", "port": 3000}', '{"host": "a", "port": 5000}'], ["3000", "5000"], '{"host":"a","tls":true,"port":3000}\n'],
   ["UTF-16", ["price: 1", "price = 2"], ["price = 1", "price = 2"], "\ufeffprice = 1\n", "utf16le"],
 ]) {
@@ -152,10 +155,23 @@ for (const [what, failed, corrected, before, encoding = "utf8"] of [
     const edit = ([old_str, new_str]) => callsWith("edit_file", { path, old_str, new_str });
     const { agent, outcomes } = await start(t, [edit(failed), edit(corrected), final("Done."), final("Done.")]);
     await agent.submit("Update the line");
-    assert.ok(readFileSync(path, encoding).includes(corrected[1]));
+    assert.equal(readFileSync(path, encoding), before.replace(...corrected));
     assert.deepEqual(outcomes(), ["Verified"]);
   });
 }
+
+test("the same change to another line, or to another word of the line, is not the failed edit", async t => {
+  const path = join(workspace, "other-change.txt");
+  for (const [before, failed, other] of [
+    ["price = 1\nqty = 1\n", ["price: 1", "price: 2"], ["qty = 1", "qty = 2"]],
+    ["Ann sends the *report* on Friday.\n", ["the report on Friday", "the report on Monday"], ["Ann sends the *report* on Friday.", "Bob sends the *report* on Friday."]],
+  ]) {
+    writeFileSync(path, before);
+    const { agent, outcomes } = await start(t, [...[failed, other].map(([old_str, new_str]) => callsWith("edit_file", { path, old_str, new_str })), final("Done."), final("Done.")]);
+    await agent.submit("Make both changes");
+    assert.ok(!["Verified", "Finished"].includes(outcomes()[0]), before);
+  }
+});
 
 test("new instructions can replace an edit that failed", async t => {
   const path = join(workspace, "changed-mind.txt");
