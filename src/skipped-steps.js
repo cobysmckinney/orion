@@ -72,34 +72,19 @@ function allowed(name) {
   return ![machinePolicy(), readMachinePolicy()].some(policy => policy.disableScheduledRuns || toolDisabled(name, policy));
 }
 
-// On Windows a run's commands share one PowerShell session, so a variable may
-// come from an earlier one. The step runs again on its own: a command is kept
-// only if every variable in it is PowerShell's own or set before it on the
-// command ("$d = 'x'; ...").
-const OWN_VARIABLES = /^(?:_|psitem|true|false|null|home|env:(?:userprofile|temp|tmp|appdata|localappdata|programdata|programfiles|systemroot|windir|systemdrive|computername|username))$/i;
-export function standsAlone(command) {
-  if (/\$[?^$]/.test(command)) return false;
-  const known = new Set();
-  for (const statement of command.split(/[;\r\n]+/)) {
-    const [assignment, target] = /^\s*\$([a-z_]\w*)\s*=(?!=)/i.exec(statement) ?? ['', ''];
-    const names = [...statement.slice(assignment.length).matchAll(/\$\{?([\w:]+)|(?<![\w"'])@([a-z_]\w*)/gi)].map(match => (match[1] ?? match[2]).toLowerCase());
-    if (names.some(name => !OWN_VARIABLES.test(name) && !known.has(name))) return false;
-    if (target) known.add(target.toLowerCase());
-  }
-  return true;
-}
-
 // Called by the host where it refuses a call for want of an approval. Returns
 // the call's digest, or null for one that could not be repeated as it was: in
-// a shell session whose folder changed since the run began or that may hold
-// a variable it uses, or too long. location is undefined without a session.
-export function captureStep(job, tool, { workspace, location } = {}) {
+// a shell session (Windows) that an earlier command moved or may have changed,
+// or too long. location is undefined without a session; changed says that a
+// command before it did more than look: a variable or an environment setting
+// from it can decide what this one does, without a word of it in the command.
+export function captureStep(job, tool, { workspace, location, changed = false } = {}) {
   try {
     if (!eligibleJob(job) || !SAVED_TOOLS.includes(tool.name) || botKnowledge().id !== ownerOf(job) || !workspace || !job.workspace ||
         folderKey(workspace) !== folderKey(job.workspace) || canonicalJson(tool.args ?? {}).length > MAX_REQUEST_CHARS) return null;
     if (tool.name === 'run_shell' && !tool.args.cwd?.trim() && location !== undefined &&
         (!location || folderKey(location) !== folderKey(workspace))) return null;
-    if (tool.name === 'run_shell' && location !== undefined && !standsAlone(tool.args.command)) return null;
+    if (tool.name === 'run_shell' && location !== undefined && changed) return null;
     return callKey(tool);
   } catch { return null; }
 }

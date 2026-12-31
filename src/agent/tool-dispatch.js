@@ -419,7 +419,8 @@ export function installToolDispatch(ctx) {
     }
     // Whether the user may approve this very call after the run. A subagent's
     // calls are not in the saved conversation it is read back from.
-    const keepable = () => turn.agent || tool.args?.batch_link || definition?.elevated ? null : { workspace: context.workspace, location };
+    const keepable = async () => turn.agent || tool.args?.batch_link || definition?.elevated ? null
+      : { workspace: context.workspace, location, changed: tool.name === "run_shell" && location !== undefined && await sessionChanged(context.signal) };
     // Feature checks (run_remote: target hosts, read-only hosts, production,
     // fan-out, unattended runs). A refusal never runs anything.
     const assessment = denied ? null : await assessFeatureTool(tool, { headless: isHeadless(), signal: context.signal, featureStates: ctx.featureStates,
@@ -427,7 +428,7 @@ export function installToolDispatch(ctx) {
     checkTurn(turn);
     if (assessment?.blocked) {
       recordDiagnostic("approval", { tool: tool.name, decision: "refused", source: "policy" });
-      const kept = isHeadless() && assessment.blocked.approval_status === "skipped" && ctx.ui.skippedApproval?.(tool, "required", null, keepable());
+      const kept = isHeadless() && assessment.blocked.approval_status === "skipped" && ctx.ui.skippedApproval?.(tool, "required", null, await keepable());
       const blocked = kept ? { ...assessment.blocked, error: assessment.blocked.error + KEPT_STEP } : assessment.blocked;
       return assessment.invalid ? blocked : { approval_status: "blocked", ...blocked };
     }
@@ -494,7 +495,8 @@ export function installToolDispatch(ctx) {
         const eligible = !turn.agent && !reviewRequired && !elevated && !risk &&
           !tool.args.batch_link && (source === "default" || source === "rule");
         const kept = ctx.ui.skippedApproval?.(tool, approvalReason, eligible ? { actionId: context.actionId, workspace: context.workspace } : null,
-          elevated ? null : keepable());
+          elevated ? null : await keepable());
+        checkTurn(turn);
         if (source === "always") return headlessAlwaysConfirmDenial(tool, elevated);
         if (risk) return headlessRiskDenial(risk, kept);
         return headlessApprovalDenial(tool, source, kept);
@@ -654,6 +656,7 @@ export function installToolDispatch(ctx) {
         // Parameters a feature added (a batch_link) are its hooks', not the tool's.
         const args = ownToolArgs(tool.name, tool.args);
         if (current.deadline?.expired) return deadlineRejection();
+        if (tool.name === "run_shell" && isHeadless() && tool.args?.fresh !== true) sessionCommands.push(tool.args?.command);
         // The watchdog names the tool running during a stall (src/watchdog.js).
         const finished = toolStarted(tool.name);
         try {
@@ -954,6 +957,15 @@ export function installToolDispatch(ctx) {
     if (tool.name !== "run_shell" || result?.error || typeof result?.exit_code !== "number" || toolResultState(result, tool) !== "failed") return false;
     if (isHeadless() && (result.exit_code !== 1 || result.stderr?.trim() || !saysWhatWentWrong(tool.args?.command))) return false;
     return commandLooked(tool, signal);
+  }
+
+  // What an unattended run sent to its shell session, and whether any of it
+  // may have left something there for the commands after it.
+  const sessionCommands = [];
+  async function sessionChanged(signal) {
+    if (sessionCommands.length > 20) return true;
+    for (const command of sessionCommands) if (!await commandLooked({ name: "run_shell", args: { command } }, signal)) return true;
+    return false;
   }
 
   // Whether a shell command can only search or read on this computer.

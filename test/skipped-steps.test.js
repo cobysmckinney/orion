@@ -15,7 +15,7 @@ const { runJobHere } = await import('../src/scheduler.js');
 const { lastRun, runStem } = await import('../src/run-records.js');
 const { reviewList, reviewDetail, continueReview, setReviewed } = await import('../src/desktop/run-review.js');
 const { callsWith, final, scripted } = await import('./helpers/model-replies.js');
-const { captureStep, standsAlone } = await import('../src/skipped-steps.js');
+const { captureStep } = await import('../src/skipped-steps.js');
 const { createBot } = await import('../src/bots.js');
 
 const windows = process.platform === 'win32';
@@ -187,24 +187,28 @@ test('a kept step asks even when the bot or everyone was allowed the command sin
   }
 });
 
-test('a command that may use an earlier command’s variables does not stand alone', () => {
-  for (const command of ['Remove-Item -Recurse -Force dist', "$d = 'C:\\work'; Remove-Item \"$d\\*\"", 'gci | % { $_.Name }', 'Copy-Item a $env:TEMP', 'npm publish', "mail 'a@b.test'"]) {
-    assert.equal(standsAlone(command), true, command);
-  }
-  for (const command of ['Remove-Item "$d\\*"', "$d = \"$d\\x\"; Remove-Item $d", 'Remove-Item ${d}', 'Remove-Item @options', 'Remove-Item $env:TARGET', "if ($x) { $d = 'a' }; Remove-Item $d",
-    'Remove-Item $script:d', 'if ($?) { npm publish }']) {
-    assert.equal(standsAlone(command), false, command);
-  }
+test('a command is kept from a shell session only when nothing before it could have changed the session', () => {
+  const job = task();
+  const keep = (location, changed) => captureStep(job, { name: 'run_shell', args: { command: 'aws s3 rm s3://logs --recursive' } }, { workspace, location, changed });
+  assert.ok(keep(undefined, true), 'no session: every command is on its own');
+  assert.ok(keep(workspace, false));
+  assert.equal(keep(workspace, true), null);
+  assert.equal(keep(join(workspace, 'old-notes'), false), null);
+  assert.equal(keep(null, false), null);
 });
 
-test('a command after another in the same shell session is kept only when it stands alone', () => {
-  const job = task();
-  const keep = (command, location) => captureStep(job, { name: 'run_shell', args: { command } }, { workspace, location });
-  assert.ok(keep('Remove-Item "$d\\*"', undefined), 'no session yet');
-  assert.ok(keep('Remove-Item -Recurse dist', workspace));
-  assert.equal(keep('Remove-Item "$d\\*"', workspace), null);
-  assert.equal(keep('Remove-Item -Recurse dist', join(workspace, 'old-notes')), null);
-  assert.equal(keep('Remove-Item -Recurse dist', null), null);
+// The environment setting is not in the command that is skipped.
+test('PowerShell state set earlier in a run keeps a later command from being offered', { skip: !windows, timeout: 120000 }, async () => {
+  const risky = callsWith('run_shell', { command: clear('old-notes') });
+  for (const [before, kept] of [['Get-ChildItem .', true], ["$env:AWS_PROFILE = 'sandbox'", false], ["$d = 'old-notes'", false],
+    ["if (Test-Path .) {\n$d = 'x'\n}", false], ['Set-Location ..', false]]) {
+    const { detail } = await runTask(task(), callsWith('run_shell', { command: before }), risky);
+    assert.equal(detail.review.skipped, 1, before);
+    assert.equal(Boolean(detail.steps), kept, before);
+  }
+  const { detail } = await runTask(task(), callsWith('run_shell', { command: "$env:AWS_PROFILE = 'sandbox'" }),
+    callsWith('run_shell', { command: clear('old-notes'), fresh: true }));
+  assert.equal(detail.steps?.length, 1, 'a command of its own does not see the session');
 });
 
 test('a bot’s step runs only in that bot’s chat', async () => {
