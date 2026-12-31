@@ -71,10 +71,13 @@ function publish(index, text) {
 // The worker may have spent seconds tokenizing a session another thread
 // just deleted. Serialize outside the lock, then recheck each source under
 // the same lock used by deletion. A stale snapshot is never published.
+// Returns whether it was published.
 export function writeIndex(index, current) {
   const text = JSON.stringify(index);
-  withStoreLock(INDEX_PATH, () => {
-    if (Object.entries(index.docs).every(([id, doc]) => current(id, doc.key))) publish(index, text);
+  return withStoreLock(INDEX_PATH, () => {
+    if (!Object.entries(index.docs).every(([id, doc]) => current(id, doc.key))) return false;
+    publish(index, text);
+    return true;
   });
 }
 

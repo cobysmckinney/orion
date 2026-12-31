@@ -10,7 +10,7 @@ import { searchKeyConfigured } from "../search-key.js";
 import { DATA_DIR_LABEL } from "../data-dir.js";
 import { plainLine } from "../approval-wording.js";
 import { SETTINGS, parseSetting, settingDefault, settingSource } from "../settings-registry.js";
-import { changedInTab, findSettings, SETTINGS_TABS, settingsDestination, settingsPointer, settingsTab, settingWords } from "../desktop/renderer/settings-tabs.js";
+import { changedInTab, findSettings, SETTINGS_TABS, settingsDestination, settingsPlace as leadsTo, settingsPointer, settingsTab, settingWords } from "../desktop/renderer/settings-tabs.js";
 import { findLab, labAnchor } from "../labs/rules.js";
 import { readPreferences, readTextSize } from "./preferences.js";
 import { shownAddress, shownModel } from "./shown-values.js";
@@ -58,6 +58,12 @@ function originOf(entry, saved, env) {
   return entry.scope === "provider" ? "this session" : `environment variable ${origin.name}`;
 }
 
+// Without this "not configured" reads as something missing.
+function signsIn(saved, env) {
+  const name = { codex: "Codex", claude: "Claude Code" }[env.MODEL_RUNTIME || saved.MODEL_RUNTIME];
+  return name && { note: `The active provider signs in through ${name} and needs no key.` };
+}
+
 function configSetting(entry, saved, env, policy) {
   const warnings = [];
   const secret = entry.type === "secret";
@@ -72,6 +78,7 @@ function configSetting(entry, saved, env, policy) {
     where: placeOf(entry, tab, row),
     about: entry.description,
     ...(managed && { managed }),
+    ...(entry.key === "API_KEY" && signsIn(saved, env)),
     ...(warnings.length && { problem: "The saved value is not valid, so the default is used." }),
     row, tab, anchor: entry.key,
   };
@@ -147,7 +154,11 @@ export function settingsTarget(name) {
 
 function exactTarget(wanted) {
   const tab = settingsTab(wanted.toLowerCase()) ?? SETTINGS_TABS.find(([, label]) => sameKey(label, wanted));
-  if (tab) return { tab: tab[0], where: settingsPlace(tab[0]) };
+  if (tab) {
+    // A former page, such as "web", is a section of this one now.
+    const { anchor } = leadsTo(wanted.toLowerCase());
+    return { tab: tab[0], ...(anchor && { anchor }), where: settingsPlace(tab[0], settingsDestination(anchor)?.[2]) };
+  }
   const row = settingsDestination(findLab(wanted) ? labAnchor(wanted) : wanted);
   if (row) return { tab: row[0], anchor: row[1], where: settingsPlace(row[0], row[2]) };
   let known = [];

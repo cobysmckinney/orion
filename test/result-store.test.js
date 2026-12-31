@@ -64,8 +64,8 @@ test("a long page is saved whole in the conversation's folder and sent as a prev
   assert.equal(page.error, undefined);
   assert.match(page.content, /## Section 21/);
   // It is the user's chat content: never sent out of the computer.
-  const { isOrionPrivateFile } = await import("../src/shareable-files.js");
-  assert.equal(isOrionPrivateFile(sent.full_output_path), true);
+  const { isGizmoPrivateFile } = await import("../src/shareable-files.js");
+  assert.equal(isGizmoPrivateFile(sent.full_output_path), true);
 });
 
 // The owner's condition for keeping results in the data folder (#963): the

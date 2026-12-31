@@ -107,6 +107,9 @@ export function installCommands(ctx) {
       return false;
     }
     if (pause) ctx.operation.pauseRequested = true;
+    // The follow-up supersedes the action on the card. Left open, the card
+    // would take an answer that no longer counts and then ask again (#1595).
+    if (ctx.operation.approvalOpen) ui.cancelModal();
     ui.activity(`Follow-up queued for task ${taskId}: applied before another action or the final reply. Effects already dispatched are not undone.`);
     // Only the user's unread text belongs in the waiting card or back
     // in the composer if Stop wins before the pause takes effect.

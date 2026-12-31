@@ -31,13 +31,13 @@ export function DataTransferSettings({ values, commit, onError }) {
   const busy = saving || restarting;
   const command = schedulingOff ? preview?.commandSchedulingOff : preview?.command;
   return <SettingsGroup id="settings-transfer" title="Move to another computer"
-    description="Move your bots, their skills, memory and trackers, conversations, scheduled tasks, tools, rules and settings in one folder. On the new computer, choose Import setup on the welcome screen to review it."
+    description="Export your bots, conversations, rules and settings to a folder, then import it there."
     action={<span className="folder-list">
       <Button small icon="folder" disabled={busy} onClick={() => run('export')}> Export…</Button>
       <Button small disabled={busy} onClick={() => run('preview')}>Import…</Button>
     </span>}>
     <Toggle id="export-keys" label="Include API keys" checked={withKeys} disabled={busy} onChange={setWithKeys}
-      description="Off by default. When on, your provider and search keys are saved in plain text. Keep the folder private and delete it once imported." />
+      description="Keys are saved as plain text; keep the folder private and delete it after importing." />
     <FormError>{error}</FormError>
     {busy && <p className="settings-empty" role="status">{restarting ? 'Importing your setup and restarting Gizmo…' : 'Preparing the transfer…'}</p>}
     {exported && <div className="transfer-result" role="status">
@@ -58,8 +58,11 @@ export function DataTransferSettings({ values, commit, onError }) {
       <ul>{preview.categories.map(category => <li key={category.label}>{category.label}{category.conflict && <span className="tag tag-rose">replaces data here</span>}</li>)}</ul>
       {preview.categories.some(category => category.conflict) && <p className="settings-empty">Gizmo backs up the items marked above in <code>{preview.dataFolder}/import-backup-…</code> before replacing them.</p>}
       <p className="settings-empty">{preview.keysIncluded ? 'This export includes API keys.' : <>Re-enter your keys in <SettingsLink tab="models" /> after importing.</>} Reconnect GitHub, Microsoft 365 and websites on this computer.</p>
-      {preview.activeTasks > 0 && <Toggle id="import-scheduling-off" label="Import with scheduling off" checked={schedulingOff} disabled={busy} onChange={setSchedulingOff}
-        description={`${tasksOn(preview.activeTasks)} Both computers will run them unless scheduling is off on one. When on, nothing starts here until you turn on Run scheduled tasks in Settings, Behavior.`} />}
+      {preview.activeTasks > 0 && <>
+        <p className="settings-empty">{tasksOn(preview.activeTasks)} Both computers will run them unless scheduling is off on one.</p>
+        <Toggle id="import-scheduling-off" label="Import with scheduling off" checked={schedulingOff} disabled={busy} onChange={setSchedulingOff}
+          description="Nothing starts here until you turn on Run scheduled tasks." />
+      </>}
       <Button small variant="primary" disabled={busy} onClick={() => run('import')}>Import and restart…</Button>
       <details>
         <summary>What stays on this computer</summary>

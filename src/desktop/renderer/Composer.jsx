@@ -422,8 +422,6 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
     setText(value);
   };
   const restoreIfEmpty = value => {
-    const base = dictationBase.current;
-    if (base && !base.text.trim() && value.trim()) base.fallback ??= value;
     if (!text.trim() && !attachments.length) {
       if (draft.mode) setChosenMode(draft.mode);
       if (draft.review) setReview(draft.review);
@@ -433,9 +431,10 @@ export function Composer({ chatId, chats = [], busy, waiting, covered, answering
   useLayoutEffect(() => {
     if (!draft) return;
     // A new draft can already own files or a recording before the user
-    // types. Never attach an unread follow-up to that separate request.
+    // types. Never attach an unread follow-up to that separate request, or
+    // put text behind a preview: the finished words would replace it.
     if (draft.ifEmpty && draft.text && (text.trim() || quote || attachments.length || staging || review || pendingFiles.current ||
-      ((draft.kind === 'update' || draft.quote) && dictationBase.current))) {
+      dictationBase.current)) {
       onRestored(draft.nonce, true);
       return;
     }

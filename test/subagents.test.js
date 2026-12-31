@@ -171,6 +171,22 @@ test("report checks: redirects, failed reads, conflicts and unsettled changes ke
   assert.equal(failed.status, "failed");
 });
 
+test("another spelling of a page's address cites the page that was read, and only that page", () => {
+  const observed = new Set(readSources({ name: "web_fetch", args: { url: "https://hall.example/" } }, { content: "x" })
+    .concat(readSources({ name: "web_fetch", args: { url: "https://hall.example/hours?day=1" } }, { content: "x" })));
+  const cite = (...refs) => buildReport({ submission: { status: "complete", summary: "s", findings: [{ key: "opening", value: "9", refs }] } },
+    { profile: { name: "@Cedar" }, observed, changes: [], stats: {} });
+  for (const [ref, read] of [["https://hall.example", "https://hall.example/"], ["HTTPS://Hall.example/#today", "https://hall.example/"],
+    ["https://hall.example/hours?day=1#monday", "https://hall.example/hours?day=1"]]) {
+    const report = cite(ref);
+    assert.equal(report.status, "complete", ref);
+    assert.deepEqual(report.findings[0].refs, [read], ref);
+  }
+  assert.deepEqual(cite("https://hall.example", "https://hall.example/").findings[0].refs, ["https://hall.example/"], "one page is one source");
+  for (const ref of ["https://hall.example/hours", "https://hall.example/hours?day=2", "https://hall.example/#/fees",
+    "http://hall.example/", "https://hall.example.invalid/"]) assert.equal(cite(ref).status, "partial", ref);
+});
+
 test("report previews mark every shortened text field and compare full finding keys", () => {
   const report = fields => buildReport({ submission: { status: "complete", summary: "memo", ...fields } },
     { profile: { name: "worker" }, observed: new Set(), changes: [], stats: {} });

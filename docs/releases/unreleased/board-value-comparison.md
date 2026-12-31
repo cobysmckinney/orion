@@ -1,0 +1,1 @@
+When independent bots check the same fact, Gizmo now notices when they give different currencies ("95 US dollars" and "95 Canadian dollars"), different scales ("1.2 million" and "1.2 billion") or different times on one day, and no longer reports a disagreement between "3 PM" and "3:00". Times in two different zones are not compared.

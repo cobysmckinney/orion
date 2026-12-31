@@ -8,7 +8,9 @@ export const REDACTED = "<redacted>";
 // placeholders, variables, prompts. Left in place so procedures stay usable.
 // "your_password", "YOUR-API-KEY-HERE", "example_token": a stand-in names the
 // kind of secret it stands for. "yourMomsMaidenName1" is a real password.
-const STAND_IN = String.raw`(?:your|example|sample|my)[_-]?(?:[a-z]+[_-]?)*?(?:password|passwd|passphrase|pwd|pass|secret|token|key|credential|value)s?(?:[_-]?here)?`;
+// The words between are matched one character at a time. A group repeated
+// inside a group doubles the time with each letter of a long name (#1597).
+const STAND_IN = String.raw`(?:your|example|sample|my)(?:[a-z]|(?<![_-])[_-])*?(?:password|passwd|passphrase|pwd|pass|secret|token|key|credential|value)s?(?:[_-]?here)?`;
 const PLACEHOLDER = new RegExp(String.raw`^["']?(?:<[^>]*>|\$[\w:{}.()-]*|%\w+%|\{\{?[\w. -]+\}?\}|\*+|x{3,}|\.{3}|\(.*|get-credential\b.*|read-host\b.*|redacted|null|none|true|false|${STAND_IN}|placeholder[a-z_-]*)["']?$`, "i");
 const keepPlaceholder = (match, prefix, secret) => (PLACEHOLDER.test(secret) ? match : `${prefix}${REDACTED}`);
 // "The password is in 1Password", "the token: they keep it in Bitwarden":

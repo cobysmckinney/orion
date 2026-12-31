@@ -8,7 +8,7 @@ import { appRequest } from "../src/apps/request.js";
 import { createAppService } from "../src/apps/service.js";
 import { APP_INFO, directoryEntry } from "../src/apps/directory.js";
 import { createAppConnections } from "../src/desktop/app-connections.js";
-import { matchingApps, readMailAccess, relatedApps, sortedApps } from "../src/desktop/renderer/app-directory.js";
+import { matchingApps, readMailAccess, relatedApps, setupChoices, sortedApps } from "../src/desktop/renderer/app-directory.js";
 import { OPTIONAL_SKILLS } from "../src/optional-skills/catalog.js";
 
 const { root } = fixtureHome("connected-apps");
@@ -201,6 +201,26 @@ test("a failed key deletion revokes reads first and can be retried", async () =>
   vault.remove = remove;
   await service.disconnect(app.id);
   assert.equal(secrets.size, 0);
+});
+
+test("a sign-in for an app Gizmo no longer offers is removed, and a locked keyring is retried", async () => {
+  const { accounts, secrets, vault, directory, makeAccounts } = sample();
+  const save = id => accounts.connect(id, { accessToken: secret, granted: ["server"] }, "Tanium Server", { remember: true, scheduled: true });
+  await save("tanium");
+  await save(app.id);
+  const restarted = () => createAppService({ accounts: makeAccounts(), catalog: [app] });
+  const { remove } = vault;
+  vault.remove = async () => { throw new Error("locked"); };
+  await assert.rejects(restarted().removeRetired(), /disabled/);
+  assert.equal(makeAccounts().current("tanium").scheduled, false);
+  assert.equal(secrets.size, 2);
+  vault.remove = remove;
+  await restarted().removeRetired();
+  await restarted().removeRetired();
+  assert.equal(makeAccounts().current("tanium"), null);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(directory, "accounts.json"), "utf8")).accounts), [app.id]);
+  assert.equal(secrets.size, 1);
+  assert.equal(makeAccounts().current(app.id).scheduled, true);
 });
 
 test("a failed Google key rotation cleanup survives a restart and disconnect removes both keys", async () => {
@@ -438,14 +458,12 @@ test("the whole directory connects through the real transport and exposes only g
     cloudflare: { success: true, result: { id: "0123456789abcdef0123456789abcdef", status: "active" } },
     betterstack: { data: [] }, pagerduty: { services: [] },
     sentry: { auth: { scopes: ["org:read", "event:read"] }, user: null },
-    tanium: { data: { currentUserContext: { user: { id: "123" } } } },
   };
   const auth = {
     linear: ["Authorization", secret], clickup: ["Authorization", secret], monday: ["Authorization", secret],
     gitlab: ["Private-Token", secret], figma: ["X-Figma-Token", secret],
     storyblok: ["Authorization", secret], readwise: ["Authorization", "Token " + secret],
     pagerduty: ["Authorization", "Token token=" + secret],
-    tanium: ["session", secret],
     toggl: ["Authorization", "Basic " + Buffer.from(secret + ":api_token").toString("base64")],
   };
   const granted = GOOGLE_SCOPES.map(scope => scope.id);
@@ -456,8 +474,7 @@ test("the whole directory connects through the real transport and exposes only g
       const { id, hosts } = current;
       const url = new URL(address);
       assert.equal(url.protocol, "https:");
-      if (id === "tanium") assert.equal(url.hostname, "gateway.example.org");
-      else assert.ok(hosts.includes(url.hostname), id);
+      assert.ok(hosts.includes(url.hostname), id);
       const [name, value] = auth[id] ?? ["Authorization", "Bearer " + secret];
       assert.equal(headers.get(name), value, id);
       assert.equal(redirect, "error");
@@ -470,7 +487,7 @@ test("the whole directory connects through the real transport and exposes only g
   assert.deepEqual(APP_CATALOG.map(app => app.id).sort(), Object.keys(identities).sort());
   for (current of APP_CATALOG) {
     const input = current.id === "google" ? { accessToken: secret, granted }
-      : current.id === "tanium" ? { accessToken: secret, host: "gateway.example.org" } : secret;
+      : secret;
     await service.connect(current.id, input, remember);
     await service.check(current.id);
   }
@@ -481,7 +498,7 @@ test("the whole directory connects through the real transport and exposes only g
   assert.deepEqual(handlers.apps_list({}, unattended).apps, []);
   const listing = handlers.apps_list().apps;
   assert.deepEqual(listing.map(x => x.app), APP_CATALOG.map(app => app.id));
-  assert.equal(listing.flatMap(x => x.actions).length, 144);
+  assert.equal(listing.flatMap(x => x.actions).length, 141);
   current = APP_CATALOG.find(app => app.id === "slack");
   await service.allowScheduled("slack", true);
   assert.deepEqual(handlers.apps_list({}, unattended).apps.map(item => item.app), ["slack"]);
@@ -584,4 +601,19 @@ test("app IPC rejects unknown input shapes before use and app search stays local
   assert.deepEqual(matchingApps(apps, "", "GOOGLE gmail"), [apps[0]]);
   assert.deepEqual(matchingApps(apps, "connected"), [apps[1]]);
   assert.deepEqual(matchingApps(apps, "Files", "example"), [apps[1]]);
+});
+
+test("a setup form keeps the last try's choices only as far as they still apply (#1547)", () => {
+  const slack = { id: "slack" };
+  const directory = { storage: "in the test vault", bots: [{ id: "main" }, { id: "aaaaaaaa" }] };
+  const defaults = { selected: [], remember: true, scheduled: false, botIds: null };
+  assert.deepEqual(setupChoices(slack, directory), defaults);
+  assert.deepEqual(setupChoices({ ...slack, botIds: ["main"] }, directory).botIds, ["main"], "a reconnected app starts with its previous bots");
+  assert.equal(setupChoices({ ...slack, botIds: ["main"] }, directory, { botIds: null }).botIds, null, "unless the user chose all of them");
+  const tried = { remember: false, botIds: ["aaaaaaaa"] };
+  assert.deepEqual(setupChoices(slack, directory, tried), { ...defaults, remember: false, botIds: ["aaaaaaaa"] });
+  // A removed bot leaves no bot chosen. It never widens to all bots.
+  assert.deepEqual(setupChoices(slack, { ...directory, bots: [{ id: "main" }] }, tried).botIds, []);
+  assert.deepEqual(setupChoices(slack, { ...directory, storage: null }, { remember: true, scheduled: true }),
+    { ...defaults, remember: false }, "nothing can be remembered while secure storage is unavailable");
 });

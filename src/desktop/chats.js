@@ -104,7 +104,7 @@ async function waitUntil(condition, ms, interval = 25) {
 //   waitForDownloads(id, signal)   wait for this chat's downloads without blocking work
 //   downloading(chatId)            recheck for new downloads before a switch
 //   modelDone()                    whether Gizmo may suggest Finish
-//                                  (Settings, Behavior; ./chats/model-done.js)
+//                                  (Settings, General; ./chats/model-done.js)
 //   onScreen()                     whether the window is in front of the user
 //   browserWaiting()               ids of the chats whose browser waits on the user
 //   browserHasTabs(id)             whether this chat has any tabs, even unloaded
@@ -824,7 +824,7 @@ export function createChatManager(options) {
     const limit = readMaxWorking();
     if (workingCount() >= limit) {
       recordChat("limit_reached");
-      throw new Error(`${limit === 1 ? "One task is" : `${limit} tasks are`} already running. Finish or stop a task, or change Concurrent tasks in Settings, Behavior.`);
+      throw new Error(`${limit === 1 ? "One task is" : `${limit} tasks are`} already running. Finish or stop a task, or change Concurrent tasks in Settings, Bots and automation.`);
     }
   }
 
@@ -1189,7 +1189,7 @@ export function createChatManager(options) {
     return null;
   }
 
-  // Makes chats left idle `days` days Done (Settings, Behavior; 0: never).
+  // Makes chats left idle `days` days Done (Settings, General; 0: never).
   // Uses the same browser waits as Finish, including tabs the user
   // has taken over. A caller can supply the waiting ids directly.
   // Returns the ids of the chats it made Done.

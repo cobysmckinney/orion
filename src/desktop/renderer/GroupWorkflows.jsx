@@ -27,9 +27,11 @@ export function ProcedureReview({ original, plan }) {
 }
 
 // A workflow draft never inherits approvals. The final submit is kept
-// separate from the editable form so Enter first opens a preview.
-export function ProcedureEditor({ initial, choose, close, approve, dismiss }) {
-  const { values, change, input } = useFields(initial);
+// separate from the editable form so Enter first opens a preview. draft: the
+// fields, held by a dialog that can show something else in between.
+export function ProcedureEditor({ initial, draft, choose, close, approve, dismiss }) {
+  const own = useFields(initial);
+  const { values, change, input } = draft ?? own;
   const [preview, setPreview] = useState(false);
   const panel = useRef(null);
   useLayoutEffect(() => {

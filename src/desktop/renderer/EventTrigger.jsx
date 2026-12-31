@@ -211,7 +211,7 @@ export function EventDetails({ job }) {
     {event.source === 'file' && <p className="page-note">{fileRuleNote(event.action)}</p>}
     {event.retrying && <p className="page-warning">{event.source === 'file'
       ? 'The watched folder or working folder is unavailable. Gizmo will check again without dropping waiting files.'
-      : 'The inbox was unavailable. Gizmo will try again at the next check.'}</p>}
+      : (event.source === 'linear' ? 'Linear could not be reached.' : 'The inbox was unavailable.') + ' Gizmo will try again at the next check.'}</p>}
     {event.gap && <p className="page-warning">{event.gap}</p>}
     <p className="page-note">Pause stops new checks. {resumeHint(job)}</p>
   </>;

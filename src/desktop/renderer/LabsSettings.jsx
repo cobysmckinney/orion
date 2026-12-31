@@ -19,7 +19,7 @@ function LabRow({ lab, blocked, onSet, onOpen }) {
 export function LabsPage({ view, onSet, onOpen }) {
   const labs = view?.labs.filter(lab => !lab.graduated) ?? [];
   return <SettingsGroup id="settings-labs" title="Experimental features"
-    description="These can change or disappear. Turning one off stops it and keeps its data.">
+    description="These can change or disappear; turning one off keeps its data.">
     {view?.blocked && <p className="settings-empty" role="status">{LABS_BLOCKED}</p>}
     {view && !labs.length && <p className="settings-empty">There are no experiments right now.</p>}
     {labs.map(lab => <LabRow key={lab.id} lab={lab} blocked={view.blocked} onSet={onSet} onOpen={onOpen} />)}

@@ -116,12 +116,12 @@ export const UsageSettings = memo(function UsageSettings({ refresh }) {
         {report.totals.estimated > 0 && <p className="page-note">
           {report.totals.estimated === 1 ? 'One request' : `${report.totals.estimated.toLocaleString('en-US')} requests`} went to a provider that reports no token counts. Their tokens are estimated from the text, at about four characters a token.
         </p>}
-        {!report.priced && <p className="page-note">Add token prices in <SettingsLink tab="model-details" /> to see cost estimates.</p>}
+        {!report.priced && <p className="page-note">Add token prices in <SettingsLink tab="models" anchor="prices" /> to see cost estimates.</p>}
         {report.priced && !report.totals.priced && <p className="page-note">Some requests in this period had no prices, so the total cost is unavailable.</p>}
         {report.unit === 'hour' && <p className="page-note">Hourly totals are kept for the last four days.</p>}
       </>
       : <Empty title="No usage recorded in this period">
-        Token counts appear once a provider reports them. If replies finish but nothing shows here, turn on “Ask for token counts” in <SettingsLink tab="model-details" />.
+        Token counts appear once a provider reports them. If replies finish but nothing shows here, turn on “Ask for token counts” in <SettingsLink tab="models" anchor="STREAM_USAGE" />.
       </Empty>)}
   </div>;
 });

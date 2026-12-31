@@ -81,8 +81,9 @@ const searchInWorker = createWorkerQueue(new URL("../learning/session-search-wor
   { label: "Conversation search", timeoutMs: 30_000, cooperative: true });
 
 function sessionSearch(args = {}, { signal } = {}) {
-  if (signal) return searchInWorker({ query: args.query, limit: args.limit }, signal).then(({ result, indexMs, changes }) => {
+  if (signal) return searchInWorker({ query: args.query, limit: args.limit }, signal).then(({ result, indexMs, changes, saveError }) => {
     recordDiagnostic("session_index", { duration_ms: indexMs, count: changes, items: result.indexed });
+    if (saveError) recordDiagnostic("session_index_unsaved", { error: saveError });
     return result;
   }, error => ({ error: error.message }));
   try { return searchSessions(args.query, args.limit ?? 5); }

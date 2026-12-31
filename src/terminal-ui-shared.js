@@ -128,7 +128,7 @@ export function approvalText(tool, { allowAlways = false, alwaysScope, alwaysUna
     risky, elevated, heading, always, bot, task, effect: effectText(tool?.effect, tool?.reason),
     privileges: elevated ? "Runs as Administrator (elevated, UAC); not a sandbox." : "Runs with your privileges; not a sandbox.",
     alwaysText: bot ? `skips future prompts for ${alwaysScope}. ${task ? "t = this live task only. " : ""}` +
-      `b = only ${approvalOwner}, including scheduled work. a = all bots. Revoke in Settings, Rules.` : always ? `skips this prompt from now on for ${alwaysScope}. Remove it in ${APPROVALS_PATH}.` : "",
+      `b = only ${approvalOwner}, including scheduled work. a = all bots. Revoke in Settings, Permissions.` : always ? `skips this prompt from now on for ${alwaysScope}. Remove it in ${APPROVALS_PATH}.` : "",
     unavailableText: !always && typeof alwaysUnavailable === "string" && alwaysUnavailable ? `Always allow is not offered: ${alwaysUnavailable}` : "",
   };
 }

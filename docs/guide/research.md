@@ -25,7 +25,7 @@ Pages that need a sign-in go to Gizmo's own browser. See [Have Gizmo use a websi
 
 ## If searches are blocked
 
-Some networks limit the default search service. When that happens Gizmo says the search was blocked, not that nothing was found. Choose another search service in Settings, Web search.
+Some networks limit the default search service. When that happens Gizmo says the search was blocked, not that nothing was found. Choose another search service in Settings, Extensions.
 
 ## A report you can check and refresh
 

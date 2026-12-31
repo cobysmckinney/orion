@@ -20,9 +20,28 @@ export function shownAddress(address) {
   } catch { return CUSTOM_ADDRESS; }
 }
 
-// A provider the user did not name is called by its host.
-export function shownProvider({ name, apiUrl }) {
-  try { return name === new URL(apiUrl).hostname ? shownAddress(apiUrl) : name; } catch { return name; }
+// A name as saved is cut to this (cleanName, src/providers.js), and so is a
+// host used as one.
+const NAME_CHARS = 40;
+const HOST_SHAPE = /^([a-z\d_-]+(\.[a-z\d_-]+)*\.?|\[[\da-f:.]+\]?)$/i;
+
+// Whether a provider's name may be a private host's. An edited address keeps
+// the name its old host gave it. One lower-case word can be a computer's name
+// ("jane-pc"), and one cut short no longer shows what it ended in.
+function namesPrivateHost(name) {
+  const host = name.trim().replace(/^[a-z][a-z\d+.-]*:\/\//i, "").replace(/\/.*$/, "").replace(/:\d+$/, "");
+  if (!HOST_SHAPE.test(host)) return false;
+  if (!/[.:]/.test(host)) return host === host.toLowerCase();
+  return name.length >= NAME_CHARS || isPrivateHost(host);
+}
+
+// A provider's own name, or its address's host when that is where the name
+// came from or may have.
+export function shownProvider({ kind, name, apiUrl }) {
+  if (!apiUrl) return !namesPrivateHost(name) ? name : kind === "codex" ? "Codex" : "Claude Code";
+  let host = "";
+  try { host = new URL(apiUrl).hostname.slice(0, NAME_CHARS); } catch { /* no host to compare */ }
+  return name === host || namesPrivateHost(name) ? shownAddress(apiUrl) : name;
 }
 
 // A model's id as it is ("meta-llama/llama-4"), of a path only the last name.

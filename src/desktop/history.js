@@ -332,6 +332,6 @@ export function installHistoryHandlers({ handle, chats, sessionList, reveal, cho
 
   handle('chats:keep', (chatId, kept) => keepConversation(chats, sessionList, chatId, kept));
 
-  // { conversations, kept, bytes, limits: { conversations, bytes } } (Settings, Data and transfer).
+  // { conversations, kept, bytes, limits: { conversations, bytes } } (Settings, Data).
   handle('sessions:storage', () => historyStorage());
 }
