@@ -415,6 +415,23 @@ test("a notice that could not be shown is tried again", async () => {
   assert.equal(await reportSignIns(problem, async () => {}, { now: 1_000 + 3 * 60_000 }), true);
 });
 
+test("a sign-in that worked early in a run does not clear a problem found after it", async () => {
+  const problem = [{ account: "microsoft", cause: "sign_in_expired" }];
+  // The mail is read; the renewal finds the sign-in expired while the run goes on.
+  const createAgent = ui => ({ ...finishing([])(ui), async submit() {
+    ui.toolFinished(...mailRead);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await reportSignIns(problem, async () => {});
+    await new Promise(resolve => setTimeout(resolve, 5));
+    ui.message("GIZMO", "Checked.");
+    ui.endRun("Finished");
+  } });
+  await runJobHere(create().id, { createAgent });
+  let again = 0;
+  await reportSignIns(problem, async () => { again++; });
+  assert.equal(again, 0, "the mark is newer than the step");
+});
+
 test("every unattended run that finds a sign-in expired leads to one notice that says so", async () => {
   const runs = [create({ name: "Recurring" }), create({ name: "Once", schedule: "at 2099-01-01 09:00" }), createBot({ name: "On demand", mission: "Check the mail.", workspace })];
   for (const job of runs) {

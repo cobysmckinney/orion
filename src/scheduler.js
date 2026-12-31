@@ -1234,8 +1234,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   // A digest or a long opening may not get to it.
   if (message && signIns.some(problem => !message.slice(0, 480).includes(causeText(problem)))) message = `${causesText(signIns)} ${message}`;
   message &&= message.slice(0, 480);
-  const working = steps.working();
-  if (working.length) await signInsWork(new Map(working.map(account => [account, Date.now()])));
+  await signInsWork(steps.working());
   if (notify) await announceRun(job, { message, signIns }, notify);
   return { outcome, sessionId, runRecord, reply: reply.slice(0, 2_000), error: reportErrors[0], ...(message && { notice: { message } }), ...(signIns.length && { sign_ins: signIns }),
     ...(!work && { tool_groups: [...groups] }) };

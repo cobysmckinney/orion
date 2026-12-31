@@ -104,16 +104,16 @@ function address(value) {
   } catch { return null; }
 }
 
-export function observeCauses() {
+export function observeCauses({ clock = Date.now } = {}) {
   const failures = new Map(); // what was tried -> { cause, tool, account?, site? }
   const accounts = new Set();
-  const working = new Set(); // the accounts whose latest step had a usable sign-in
+  const working = new Map(); // account -> when (ms) its latest step had a usable sign-in
   const tabs = new Map(); // tab -> { asked, now }: the page last asked for in it, and the one it shows
 
   function settle(keys, account) {
     for (const key of keys) failures.delete(key);
     if (!account) return;
-    working.add(account);
+    working.set(account, clock());
     for (const [key, failure] of failures) if (failure.account === account && isSignInCause(failure.cause)) failures.delete(key);
   }
 
@@ -192,6 +192,6 @@ export function observeCauses() {
     },
     causes: () => runCauses([...failures.values()].sort((a, b) => isSignInCause(b.cause) - isSignInCause(a.cause))),
     accounts: () => [...accounts],
-    working: () => [...working],
+    working: () => new Map(working),
   };
 }
