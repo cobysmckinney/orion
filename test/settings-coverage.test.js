@@ -222,8 +222,24 @@ test("a link to a page that is now a section goes to that section", () => {
   assert.deepEqual(settingsPlace("web"), { tab: "subagents", anchor: "web-search" });
   assert.deepEqual(settingsPlace("behavior", "show-usage"), { tab: "general", anchor: "show-usage" });
   assert.deepEqual(settingsPlace("behavior"), { tab: "behavior", anchor: undefined });
+  // The same names given as the setting to show, on whichever page.
+  for (const tab of ["subagents", "web", "general"]) assert.deepEqual(settingsPlace(tab, "web"), { tab: "subagents", anchor: "web-search" });
+  for (const tab of ["models", "model-details"]) assert.deepEqual(settingsPlace(tab, "model-details"), { tab: "models", anchor: "message-history" });
   assert.match(render("models"), /id="settings-message-history"/);
   assert.match(render("subagents"), /id="settings-web-search"/);
+});
+
+// A row can show several keys: a link to any of them opens the fold it is in.
+test("a link to one of a row's keys finds the row", () => {
+  assert.match(render("models"), /<details class="settings-more"[^]*data-setting="PRICE_INPUT_PER_MTOK [^"]+"/);
+  assert.match(readFileSync(new URL("../src/desktop/renderer/SettingsPanel.jsx", import.meta.url), "utf8"), /\[data-setting~="\$\{key\}"\]/);
+});
+
+test("search finds the old page names and the rows people ask for in their own words", () => {
+  const found = (query) => findSettings(query).map(([, anchor]) => anchor);
+  for (const anchor of ["legacy-roles", "transfer", "storage"]) assert.ok(found("data and transfer").includes(anchor), anchor);
+  assert.equal(found("Move to another computer")[0], "transfer");
+  assert.equal(found("Use a prepared summary at")[0], "AUTO_COMPACT_TOKENS");
 });
 
 // Links in approvals, notices and docs name a tab by an id kept from before

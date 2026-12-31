@@ -32,8 +32,10 @@ export function shownTabs(current, labs = LABS) {
 }
 
 // Where a link to a tab and row leads now: { tab, anchor }. A feature that
-// has left Labs took its switch to another tab; its old link follows it.
+// has left Labs took its switch to another tab; its old link follows it. The
+// former tabs are section names too.
 export function settingsPlace(tab, anchor, labs = LABS) {
+  if (Object.hasOwn(FORMER_TABS, anchor ?? '')) return settingsPlace(anchor, undefined, labs);
   if (Object.hasOwn(FORMER_TABS, tab)) return { tab: FORMER_TABS[tab][0], anchor: anchor || FORMER_TABS[tab][1] };
   if (tab === 'behavior' && MOVED_TO_GENERAL.includes(anchor)) return { tab: 'general', anchor };
   return { tab: tab === LABS_TAB ? labTab(anchor, labs) : tab, anchor };
@@ -82,16 +84,16 @@ const destinations = [
   ['updates', 'tour', 'Tour and feature guide', 'show walkthrough welcome help learn gizmo orion'],
   ['models', 'message-history', 'Message history', 'model details advanced context window tokens compaction summarize messages fill budget'],
   ['models', 'BACKGROUND_COMPACTION', 'Prepare summaries in the background', 'model details advanced automatic compaction summarize long chats'],
-  ['models', 'AUTO_COMPACT_TOKENS', 'Automatic compaction threshold', 'model details advanced summary input tokens model window'],
+  ['models', 'AUTO_COMPACT_TOKENS', 'Automatic compaction threshold', 'model details advanced summary input tokens model window use a prepared summary at'],
   ['models', 'prices', 'Token prices', 'model details advanced usage and cost estimates price input cached output stream counts mtok per ask'],
   ['subagents', 'subagents', 'Subagents', 'advanced delegate delegation helper agent roles profiles tools use'],
   ['subagents', 'web-search', 'Web search', 'advanced provider engine key api url brave tavily searxng duckduckgo address'],
   ['permissions', '', 'Rules', 'allow always block deny shell command approval tool saved automatic bot invitations'],
   ['system', 'storage', 'Storage', 'data and transfer local data folder location logs event diagnostics debug packs files downloads outputs reports history size'],
-  ['system', 'transfer', 'Import and export', 'export import data backup restore transfer migrate include api keys'],
+  ['system', 'transfer', 'Import and export', 'data and transfer export import data backup restore transfer migrate move to another computer include api keys'],
   ['subagents', 'custom-tools', 'Custom tools', 'advanced personal extensions'],
   ['behavior', 'learning', 'Learning', 'behavior advanced learn memory skills auto suggest work mistakes stop'],
-  ['system', 'legacy-roles', 'Earlier bot agreements', 'teamwork pairs roles history review forget'],
+  ['system', 'legacy-roles', 'Earlier bot agreements', 'data and transfer teamwork pairs roles history review forget'],
   ...labDestinations(LABS),
 ];
 

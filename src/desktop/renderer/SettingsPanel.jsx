@@ -407,10 +407,11 @@ function revealSetting(page, anchor) {
   const panel = page.querySelector('.settings-panel');
   const title = panel.querySelector('.settings-panel-title');
   const key = CSS.escape(anchor);
+  // A row can show several keys (data-setting lists them, as class does).
   const find = () => panel.querySelector(`[id="settings-${key}"] > .app-row`)
     ?? document.getElementById(`settings-${anchor}-title`) ?? document.getElementById(`group-${anchor}-title`)
     ?? (anchor.startsWith('update-') ? document.getElementById('settings-update-details-title') : null)
-    ?? panel.querySelector(`[id="${key}"], [data-setting="${key}"]`)?.closest('.setting-row, .setting-toggle');
+    ?? panel.querySelector(`[id="${key}"], [data-setting~="${key}"]`)?.closest('.setting-row, .setting-toggle');
   const reveal = item => {
     const fold = item.closest('details');
     if (fold) fold.open = true;
