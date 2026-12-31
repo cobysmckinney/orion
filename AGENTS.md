@@ -297,10 +297,12 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   SOPs, a document, a page or a described workflow and save skills from it. It
   is an ordinary turn of the one engine, not an importer: the chat shows what
   the user typed and the standards travel in GIZMO TURN CONTEXT, so compaction
-  cannot drop them. `save_skill` takes model-chosen names only while that task
-  is the active one, runs every skill through the learning safety checks, and
-  writes through the versioned skill store (history, undo). Its saves follow
-  the applicable approval rules. Outside `/learn`, `save_skill` always asks. The learning
+  cannot drop them. `save_skill` runs every skill through the learning safety
+  checks and writes through the versioned skill store (history, undo). In a
+  `/learn` task its saves follow the applicable approval rules and may update
+  a skill. Outside `/learn`, when the user asks for a skill in plain words
+  (src/learning/requested-skill.js), `save_skill` always asks with the full
+  text and only creates new skills. The learning
   loop and the curator never rewrite, merge or archive a skill that has a
   `source`.
 - Experimental features ship switched off as Labs (src/labs/list.js, #1537): a
@@ -308,6 +310,18 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   (src/labs/store.js) each time. Off means no tools, prompt text, background
   work or model requests; saved data stays. Never move a shipped feature into
   Labs. See docs/maintaining.md, Labs.
+- What Gizmo can say about itself (src/features/gizmo.js, gizmo-open.js, a Lab,
+  #1540) is read in src/self/. Secrets are only configured or not, an address
+  only its host, problems only the listed sentences (src/self/problems.js):
+  never conversation text, tool arguments or log lines. Name a Settings page
+  only through src/desktop/renderer/settings-tabs.js. A new preference gets a
+  row in src/self/preferences.js (test/gizmo-self.test.js checks).
+  What it may change (a second Lab, #1541, #1542) is the fixed list in
+  src/self/changeable.js and the names, Keep and Done of the asking bot's
+  conversations (src/desktop/conversation-organizer.js). Both always ask, only
+  in a desktop chat, and save through the writers the user's own buttons use.
+  Never add a secret, address, approval rule, account or anything that costs
+  more or lets bots act on their own, and never deletion.
 - Self-contained capabilities (shell session, health, remote hosts, the CSV
   batch ledger, ...) are feature modules in src/features/; the contract is in
   src/features/index.js. A feature reaches dispatch, sessions and recovery only

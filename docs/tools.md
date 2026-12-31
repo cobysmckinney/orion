@@ -4,6 +4,8 @@ Gizmo runs tools on this computer with your account’s privileges. The shell an
 
 Gizmo loads the browser, bots, connected apps, Microsoft Graph and Windows admin tool groups when a task needs them.
 
+A message that clearly asks for your mail, calendar, trackers or a connected app by name loads that group with the first request, which saves a step. “Check my inbox”, “What meetings do I have tomorrow?” and “Search Slack for the outage thread” do this. The account must be connected and open to the current bot, and scheduled tasks need scheduled access. A scheduled task also starts with the groups that most of its last three successful runs used, until you change its instructions. Loading a group doesn’t give Gizmo permission to do anything. Your approval rules still decide each step.
+
 ## Gizmo feedback
 
 ### submit_gizmo_issue(kind, action, subject, ...)
@@ -159,6 +161,26 @@ Shows a desktop notification: a Windows toast, notify-send on Linux, or osascrip
 - `app_read(app, action, query?, id?, parent?, limit?)` reads a specific item or list. Use IDs returned by the service. A list defaults to 10 items and accepts up to 25 per call. Only the named operations are available. Sign in from **Settings → Accounts**.
 
 For lists that include `more`, a value of `true` means the result is partial. A value of `null` means the app did not confirm whether another page exists. Narrow the query or raise the limit before drawing conclusions about the whole list.
+
+## Gizmo's own settings and status
+
+These read-only tools belong to [Ask Gizmo about itself](desktop.md#ask-gizmo-about-itself), a Lab that ships switched off.
+
+- `gizmo_status()` reports the version, updates, model, approval mode, scheduled tasks, Labs, administrator limits and recent problems.
+- `gizmo_settings(search?)` gives a setting’s value, default, where the value came from and the Settings page that changes it. Without `search` it lists every setting.
+- `gizmo_help(search?, topic?, section?)` searches this manual or reads one topic or section.
+- `open_gizmo_settings(setting)` shows the page in Settings. Only a chat in the desktop app has it, and it changes nothing.
+
+Keys are reported as configured or not configured, and Microsoft 365 application, cloud and tenant values as set or not set. Addresses are the host name only, or “a custom address” for a private or internal one. A model chosen by its path is only its file name. Recent problems are counts of known kinds from the last seven days. The tools never return conversations, tool arguments or log lines.
+
+## Changing settings and organizing conversations
+
+These belong to [Let Gizmo change itself](desktop.md#let-gizmo-change-itself), a Lab that ships switched off. Only a chat in the desktop app has them.
+
+- `change_gizmo_setting(setting, value)` proposes one of six display settings: `theme`, `text_size`, `notifications`, `usage_display`, `closing_window` or `idle_to_done`. It always asks and returns the saved value and how to undo it.
+- `conversations_list(search?, offset?)` lists this bot’s conversations with title, last activity and state.
+- `conversations_change(changes)` renames, keeps, finishes or reopens up to 50 conversations. One approval lists them all. It is refused as a whole while another Gizmo process has one of them open. It cannot delete.
+- `conversation_open(id)` shows a conversation unless you have an unsent message, are using the browser beside the chat or are looking at something else. If that happens, or you stop it, while a conversation loads from History, it closes there again.
 
 ## Optional skill tools
 

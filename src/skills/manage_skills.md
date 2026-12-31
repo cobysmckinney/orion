@@ -1,6 +1,6 @@
 # Build and edit skills
 
-Capture a routine from a chat or document, correct a step or find a skill to turn on.
+Save a routine from a chat or document, correct a step or find a skill to turn on.
 
 ## When to use
 
@@ -12,10 +12,10 @@ Confirm which bot will use the procedure. Check its current index for a match. W
 
 ## Procedure
 
-1. For an optional workflow, have the user open Skills in the sidebar, choose the bot and search for the task. Once enabled, check the index and call use_skill to load it. A personal file with the same name takes precedence.
-2. For a new procedure, suggest a concrete command like “/learn how we prepared this report” or “/author-skill check-invoices Walk me through the checks”. The user starts the command. In an active teaching task, follow its save_skill rules.
-3. When drafting, separate stable steps from inputs that change each time. Include when to use it, checks, approval points and how to handle failure. Remove sample identities and secrets. For a source, keep its order and limits.
-4. For a correction, load the skills group. Call update_skill with the personal name alone. Preserve unrelated text, send the complete revision with the version just read, then check the saved result. Re-read after a conflict.
+1. For an optional workflow, have the user open Skills in the sidebar, choose the bot and search for the task. Once enabled, load it with use_skill.
+2. For a new procedure, draft it from this chat, the user’s description or a document read to its end. Ask only for steps you cannot infer. Call save_skill, where the user reviews the text. Suggest /learn for a folder of documents. In an active teaching task, follow its rules.
+3. Write “# Title”, a paragraph on what it does and when to use it, Before starting, numbered Procedure, Pitfalls and Verification. Separate stable steps from inputs that change. Include checks, approval points and how to handle failure. Remove sample identities and secrets. For a document, keep its order and limits and end with “Source: path or URL”.
+4. For a correction, load the skills group. Call update_skill with the personal name alone. Preserve unrelated text, send the complete revision with the version just read, then check the result. Re-read after a conflict.
 
 ## Pitfalls
 
@@ -23,7 +23,7 @@ Built-in and enabled optional workflows are read-only. Use a distinct personal n
 
 ## Report
 
-Provide the saved name and a realistic /skills run example, or the exact next command when setup still needs the user.
+Provide the saved name and a realistic /skills run example, or what setup still needs.
 
 ## Verification
 

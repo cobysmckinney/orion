@@ -124,6 +124,8 @@ For steps that need your approval, a card appears above the message box. Select 
 
 Typing a filename or a path leaves it as ordinary text. Choose **Collapse paths** in a draft or a message to shorten long paths just there. **Expand paths** restores the full spelling. In a draft, click a shortened label to edit the original path. Sending and copying keep the full paths either way. Only files you attach appear as attachments. Typing a paperclip and a filename adds text, and Up recalls that text along with your message.
 
+Without a folder of its own, a chat works in the folder Gizmo was started in: your home folder from a shortcut, or a project when you ran `gizmo desktop` there. The desktop app uses your home folder instead when it was started in the Windows folder, Gizmo's install folder or the top of a drive, as Windows does at sign-in.
+
 Choose **Work in a folder…** from the **+** menu. The folder appears under the message box. Relative paths and shell commands then start there. Use **×** to return to the bot’s usual working folder.
 
 The folder stays with the saved conversation across restarts and `/new`. You can only change it while the bot is idle. Changing it ends the current shell session, so the next command starts in the new folder. Open (the folder's name, or Open Gizmo's workspace without a chosen folder) in the **+** menu shows that folder in the file manager.
@@ -262,6 +264,19 @@ Gizmo's browser stays with the process that is finishing: tabs only you used clo
 Turning a Lab on takes effect with the next request. While it is off, Gizmo has none of its tools, skills or instructions, does no background work for it and makes no model requests for it. Turning one off stops its work in every running Gizmo process within about 15 seconds, with no restart, and keeps its saved data. An action it had already started can finish, and its scheduled checks are skipped until you turn it on again. The usual [approvals](approvals.md) apply to a Lab.
 
 When a feature leaves Labs it is on for everyone and its switch moves to another page of Settings. If you had turned it off, it stays off. Your choices are kept in `labs.json` in the data folder and move with an export. An administrator can [turn off Labs](deploying.md#turn-off-labs).
+
+### Ask Gizmo about itself
+
+With this Lab on, ask Gizmo why your scheduled tasks are paused, which model is active, whether an update is waiting or how to change the text size. It reads its [settings, status and manual](tools.md#gizmos-own-settings-and-status), tells you where to make the change and can open that page of Settings. It stays on the conversation while you have an unsent message or an open question, or while you look at something else, and names the page instead. It works in the terminal and in scheduled runs too, without opening Settings. It changes nothing.
+
+### Let Gizmo change itself
+
+With this Lab on, a chat in the desktop app can propose two kinds of change. Gizmo asks every time, in every approval mode, and there is no option to always allow it.
+
+- **Settings:** theme, text size, bot notifications, usage under replies, what closing the window does and when idle conversations move to Done. The request shows the setting with its old and new value. Keys, provider addresses, approval rules, accounts and everything else stay yours to change in Settings.
+- **Conversations:** ask Gizmo to rename them, keep them in History, move them to Done or reopen them. One request lists every title and change, with the last activity to tell two of the same name apart. It never deletes one. It leaves a conversation in place if it is working, waiting for you, holding an unsent message or showing a result you haven’t seen. Ask to see a conversation and Gizmo opens it.
+
+If something changed while the request was open, Gizmo saves nothing and says so. Each bot sees only its own conversations. Scheduled runs, helpers and the terminal cannot make these changes.
 
 ## Keyboard shortcuts
 

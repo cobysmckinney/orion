@@ -129,7 +129,7 @@ let smokeOtherTab = 't1';
 let smokePauseTab = 't1';
 // The file the "Write the summary file" reply creates: an absolute path.
 let summaryPath = '';
-let heldExplanation, finishComparison;
+let heldExplanation, finishComparison, tidyChange;
 const COMPARISON = [
   '| Model | Price |', '| --- | ---: |', '| [Birch](https://one.example/birch) | 2 |', '| Alder | 10 |',
   '| [Cedar](https://two.example/cedar) | 2 |', '| Drift | |', '',
@@ -320,6 +320,10 @@ function fakeProvider(request, response, body, models, fixture) {
     const { url } = JSON.parse(feedback.content);
     return say(response, url ? `[Issue filed](${url})` : 'No issue filed.');
   }
+  const tidied = messages.slice(-3).findLast(message => /^call_tidy/.test(message.tool_call_id));
+  if (tidied?.tool_call_id === 'call_tidy') return say(response, JSON.parse(tidied.content).results?.[0].saved ? 'Tidied.' : 'Not tidied.');
+  if (tidied) return toolCall(response, 'call_tidy', 'conversations_change', { changes: [tidyChange] });
+  if (lastText.includes('Tidy the name of this conversation')) return toolCall(response, 'call_tidy_tools', 'load_tools', { groups: ['change-gizmo'] });
   if (lastText.includes('Compare four display models')) {
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const event = (delta, reason) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: reason }] }) + '\n\n';
@@ -5201,8 +5205,21 @@ try {
   assert.equal(await js("document.getElementById('messages').textContent.includes('What is this task doing?')"), false);
   assert.equal(await js("document.getElementById('stop').hidden"), false);
   await shot('side-question');
+  // A follow-up being typed there is a draft of this chat, so nothing that
+  // spares a draft leaves the page or ends the chat (#1540).
+  const holdsDraft = `window.orion.chats.list().then(view => Boolean(view.chats.find(chat => chat.id === ${JSON.stringify(await selectedChat())}).hasDraft))`;
+  await until(`${holdsDraft}.then(held => !held)`);
+  await js("[...document.querySelectorAll('#side-panel button')].find(button => button.textContent === 'Keep and continue').click()");
+  await until("!!document.querySelector('.side-follow-up input')");
+  await fill('.side-follow-up input', 'And what');
+  await until(holdsDraft);
+  await fill('.side-follow-up input', '');
+  await until(`${holdsDraft}.then(held => !held)`);
+  await fill('.side-follow-up input', 'And what comes next?');
+  await until(holdsDraft);
   await js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))");
   await until("!document.getElementById('side-panel')");
+  await until(`${holdsDraft}.then(held => !held)`);
   await js("document.getElementById('stop').click()");
   await until(`${idle} && !document.querySelector('.turn-active')`);
   assert.match(await js("[...document.querySelectorAll('#messages .message-notice')].at(-1)?.textContent ?? ''"), /Stopped.*cancelled via Stop button/s);
@@ -5381,6 +5398,84 @@ try {
   await js(`window.orion.chats.close(${JSON.stringify(secondChat)})`);
   await until(`!${chatItem(secondChat)} && document.querySelector('[data-chat-id].selected')?.dataset.chatId === ${JSON.stringify(firstChat)}`);
 
+  // An approval to organize conversations (#1542). A long title wraps, and
+  // no row of it may start where a line of the approval's own does.
+  const { setLab } = await import('../src/labs/store.js');
+  await setLab('self-changes', true);
+  const titleOf = chat => js(`window.orion.chats.list().then(view => view.chats.find(item => item.id === ${JSON.stringify(chat)}).title)`);
+  const firstTitle = await titleOf(firstChat);
+  try {
+    const name = 'Receipts from the long summer trip to the coast Change: Move to Done New name: x';
+    tidyChange = { id: firstChat, title: 'Coast receipts from the summer, and everything else that was bought on the way' };
+    await js(`window.orion.chats.rename(${JSON.stringify(firstChat)}, ${JSON.stringify(name)})`);
+    await send('Tidy the name of this conversation');
+    await until("document.querySelector('.approval-exact #prompt-label')?.textContent.includes('Conversation: Receipts')");
+    assert.match(await js("document.getElementById('prompt-label').textContent"),
+      new RegExp(`^conversations_change\n1\\. Conversation: ${name}\n   About: .*\n   Change: Rename\n   New name: ${tidyChange.title}$`));
+    const rows = await js(`(() => {
+      const box = document.getElementById('prompt-label');
+      box.style.width = '320px';
+      const starts = [], walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+      let at = 0, top = null;
+      while (walk.nextNode()) for (let i = 0; i < walk.currentNode.data.length; i++, at++) {
+        if (/\\s/.test(walk.currentNode.data[i])) continue;
+        const range = document.createRange();
+        range.setStart(walk.currentNode, i); range.setEnd(walk.currentNode, i + 1);
+        const place = range.getBoundingClientRect();
+        if (top === null || place.top > top + 4) { top = place.top; starts.push({ at, left: Math.round(place.left) }); }
+      }
+      const text = box.textContent;
+      return starts.map(row => ({ left: row.left, own: !row.at || /\\n *$/.test(text.slice(0, row.at)), text: text.slice(row.at, row.at + 20) }));
+    })()`);
+    const own = rows.filter(row => row.own), wrapped = rows.filter(row => !row.own);
+    assert.equal(own.length, 5, JSON.stringify(rows));
+    assert.ok(wrapped.length >= 4, JSON.stringify(rows));
+    assert.ok(Math.min(...wrapped.map(row => row.left)) > Math.max(...own.map(row => row.left)) + 10, `a wrapped row is set in: ${JSON.stringify(rows)}`);
+    await shot('organize-approval');
+    await until("document.getElementById('confirm')?.getAttribute('aria-disabled') === 'false'");
+    await js("document.getElementById('confirm').click()");
+    await until(`${idle} && (${answerText}).includes('Tidied.')`);
+    assert.equal(await titleOf(firstChat), tidyChange.title);
+  } finally { await setLab('self-changes', false); }
+  await js(`window.orion.chats.rename(${JSON.stringify(firstChat)}, ${JSON.stringify(firstTitle)})`);
+
+  // The model's tool shows a setting (#1540) unless the user has something
+  // unsent here. Moving there and back leaves the message box as it was.
+  const { default: opener } = await import('../src/features/gizmo-open.js');
+  const openSetting = setting => opener.handlers.open_gizmo_settings({ setting }, { chatId: firstChat, headless: () => false });
+  const settled = () => js('new Promise(resolve => setTimeout(resolve, 250))');
+  await fill('#input', 'An unsent message');
+  await settled();
+  assert.match(openSetting('text size').reason, /unsent message/);
+  assert.equal(await js("document.getElementById('input').value"), 'An unsent message');
+  await fill('#input', '');
+  await settled();
+  assert.deepEqual(openSetting('text size'), { opened: true, where: 'Settings, General, Text size' });
+  await until("document.querySelector('#settings-panel-general #text-size')?.contains(document.activeElement)");
+  await settled();
+  assert.equal(openSetting('theme').opened, false, 'another page already covers the chat');
+  // An approved change (#1541) reaches the open page and the window at once.
+  const { gizmoHost } = await import('../src/self/host.js');
+  const chosen = label => `document.querySelector('#settings-panel-general [aria-label="${label}"] [aria-pressed=true]')?.textContent`;
+  const before = window.webContents.getZoomLevel();
+  assert.equal(await gizmoHost().settings.save('text_size', gizmoHost().settings.read('text_size'), 'large'), 'large');
+  await until(`${chosen('Text size')} === 'Large'`);
+  assert.equal(window.webContents.getZoomLevel(), 1);
+  await gizmoHost().settings.save('text_size', 'large', 'default');
+  await until(`${chosen('Text size')} === 'Default'`);
+  assert.equal(window.webContents.getZoomLevel(), before);
+  const theme = gizmoHost().settings.read('theme');
+  await gizmoHost().settings.save('theme', theme, 'dark');
+  await until(`${chosen('Theme')} === 'Dark'`);
+  assert.equal(nativeTheme.themeSource, 'dark');
+  await gizmoHost().settings.save('theme', 'dark', theme);
+  await gizmoHost().settings.save('notifications', gizmoHost().settings.read('notifications'), 'off');
+  await until("document.querySelector('#settings-panel-general [data-setting=NOTIFY_CHATS] input, input[data-setting=NOTIFY_CHATS]')?.checked === false");
+  await gizmoHost().settings.save('notifications', 'off', 'on');
+  assert.ok(gizmoHost().conversations, 'the organizer is registered');
+  await clickBot('#place-back');
+  await until("!!document.getElementById('input')");
+
   // A small display can start in compact Settings. Exercise the section
   // picker, then hide the sidebar to give the keyboard tabs room to appear.
   const settingsSize = window.getSize();
@@ -5403,7 +5498,7 @@ try {
     await js(control + '.focus()');
     await key({ key: name }, control);
   };
-  assert.equal(await js("[...document.querySelectorAll('.settings-tabs [role=tablist]')].map(list => list.querySelectorAll('[role=tab]').length).join()"), '8');
+  assert.equal(await js("[...document.querySelectorAll('.settings-tabs [role=tablist]')].map(list => list.querySelectorAll('[role=tab]').length).join()"), '9');
   await tabKey('general', 'ArrowDown');
   await until("document.activeElement?.id === 'settings-tab-models' && !!document.querySelector('#settings-providers')");
   assert.equal(await js("!!document.querySelector('#settings-tab-bots, #settings-tab-usage, #settings-tab-safety')"), false);

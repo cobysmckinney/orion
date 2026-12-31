@@ -133,8 +133,8 @@ test("/learn reads a folder and saves one skill per procedure, each with its sou
   await agent.quit();
 });
 
-test("the authority to save skills ends with the /learn task", async () => {
-  const { agent, sent } = scriptedAgent([
+test("saving without asking ends with the /learn task", async () => {
+  const { agent, ui, sent } = scriptedAgent([
     toolCall("save_skill", { name: "customer-refunds", content: refunds() }),
     final("Saved."),
     toolCall("save_skill", { name: "sneaky-skill", content: refunds() }),
@@ -143,14 +143,16 @@ test("the authority to save skills ends with the /learn task", async () => {
   await agent.start();
   await agent.submit(`/learn ${join(sops, "refunds.md")}`);
   assert(existsSync(join(SKILLS_DIR, "customer-refunds.md")));
-  // An ordinary message is a new task: no standards, and save_skill is refused
-  // (it asks first, as save_skill always does outside /learn).
+  // An ordinary message is a new task: no standards, and save_skill shows
+  // the user the skill first, as it always does outside /learn.
+  assert.equal(ui.events.some((event) => event[0] === "approval"), false);
+  ui.confirmTool = async (tool) => { ui.events.push(["approval", tool.name, tool.approval_text]); return false; };
   await agent.submit("Thanks. Now tidy my downloads folder.");
   assert.doesNotMatch(sent.filter((entry) => !entry.reflection).at(-1).text, /LEARNING SKILLS/);
   assert.equal(existsSync(join(SKILLS_DIR, "sneaky-skill.md")), false);
   const refused = agent.conversation.filter((message) => message.role === "tool").map((message) => message.content).at(-1);
-  assert.match(refused, /Start \/author-skill/);
-  assert.match(refused, /\/learn <source>/);
+  assert.match(refused, /"approval_status":"denied"/);
+  assert.match(ui.events.find((event) => event[0] === "approval")[2], /^Save the new skill sneaky-skill\n/);
   await agent.quit();
 });
 
@@ -169,8 +171,12 @@ test("/continue of the /learn task keeps saving; /new ends it", async () => {
   await agent.submit(`/continue ${taskId} keep going with the refund SOP`);
   assert.equal(readSkillFile("customer-refunds").meta.version, 1);
   assert.match(sent.filter((entry) => !entry.reflection).at(-1).text, /LEARNING SKILLS/);
+  // In a new conversation a save asks again.
+  assert.equal(ui.events.some((event) => event[0] === "approval"), false);
+  ui.confirmTool = async (tool) => { ui.events.push(["approval", tool.name]); return false; };
   await agent.submit("/new");
   await agent.submit("save another skill");
+  assert.equal(ui.events.filter((event) => event[0] === "approval").length, 1);
   assert.equal(existsSync(join(SKILLS_DIR, "after-new.md")), false);
   await agent.quit();
 });
@@ -264,12 +270,12 @@ test("save_skill outside /learn always asks; during /learn it follows the approv
   assert.equal(decide({ confirmTools: false, learning: true, rules: [{ tool: "save_skill", decision: "deny" }] }), "deny");
 });
 
-test("the save_skill definition describes both ways of saving and keeps its two parameters", () => {
+test("the save_skill definition describes every way of saving and keeps its two parameters", () => {
   const definition = TOOL_DEFINITIONS.find((tool) => tool.function.name === "save_skill");
   assert.deepEqual(Object.keys(definition.function.parameters.properties), ["name", "content"]);
   assert.match(definition.function.description, /\/author-skill/);
   assert.match(definition.function.description, /\/learn/);
-  assert.equal(definition.approvalDetail({ name: "x", content: "y" }, {}), null);
+  assert.equal(definition.approvalDetail({ name: "x", content: "y" }, { authorizedSkillName: "x" }), null);
 });
 
 // --- Saving ------------------------------------------------------------------
@@ -362,7 +368,7 @@ test("unsafe or malformed /learn skills are refused with what to fix", () => {
 });
 
 test("save_skill keeps its /author-skill rules when no /learn task is running", () => {
-  assert.match(saveSkillTool({ name: "customer-refunds", content: refunds() }).error, /Start \/author-skill/);
+  assert.match(saveSkillTool({ name: "customer-refunds", content: refunds() }, { authorizedSkillName: "exact-name" }).error, /Start \/author-skill/);
   assert.equal(saveSkillTool({ name: "exact-name", content: "Steps" }, { authorizedSkillName: "exact-name" }).action, "skill_saved");
   // Only names a learned skill may have.
   assert.match(saveSkillTool({ name: "Exact_Name", content: "Steps" }, { authorizedSkillName: "Exact_Name" }).error, /Start \/author-skill/);

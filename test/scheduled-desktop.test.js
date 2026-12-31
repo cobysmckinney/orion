@@ -56,7 +56,7 @@ for (const control of ["tray", "Settings", "Tasks"]) {
     const host = {
       handle: (channel, fn) => handlers.set(channel, fn), window: {}, inTray: control === "tray",
       readTunables, saveConfigAsync, readSavedConfig, reviewMissedItems, withSearchKeyOwner, orderedSettingsWriter, desktopSettingsChanges, changesNeedIdleChats,
-      assertIdle() {}, settingsSnapshot: () => readTunables().tunables, chats: { afterSettingsChange() {} },
+      saveSettings: null, assertIdle() {}, settingsSnapshot: () => readTunables().tunables, chats: { afterSettingsChange() {} },
       sendEvent() {}, trayIcon: { refresh() {}, explain() {} }, recordDiagnostic: () => assert.fail("Tray error"),
       dialog: { showMessageBox: async (...args) => {
         assert.equal(args.length, host.inTray ? 1 : 2);
@@ -73,7 +73,7 @@ for (const control of ["tray", "Settings", "Tasks"]) {
     runInNewContext([
       between("const schedulingPaused =", "// The tray icon, its menu"),
       between("async function togglePause()", "// Quit stops every chat"),
-      between("handle('save-settings'", "// Providers, load balancing"),
+      between("const writeSettings = orderedSettingsWriter(", "// Providers, load balancing"),
     ].join("\n"), host);
     installAutomationHandlers({ handle: host.handle, reviewMissed: host.reviewMissed, withBackground: view => view });
     const toggle = enabled => control === "tray" ? host.togglePause()

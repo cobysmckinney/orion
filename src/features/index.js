@@ -66,7 +66,7 @@
 //                notebook), so they never leave a task with an unverified action.
 //   readOnly:   names of its tools that never change anything (may run in parallel)
 //   handlers:    { toolName: (args, context) => result } where context has
-//                { signal, state, featureStates, agentId, ui, headless, allows, prompt, holdDeadline, subagent, chatId, replyId };
+//                { signal, state, featureStates, agentId, ui, headless, allows, prompt, holdDeadline, subagent, chatId, replyId, model };
 //                state is this chat's feature state, featureStates every
 //                feature's state, ui the chat's UI (for secure prompts),
 //                headless() is true in scheduled runs, subagent is true when
@@ -81,14 +81,17 @@
 //                chatId is the desktop chat the call is for (assigned by
 //                the host; null outside the desktop), for state kept per
 //                chat such as the browser's tabs. replyId is the host's
-//                receipt id for this turn, when it has one.
+//                receipt id for this turn, when it has one. model() is
+//                { model, providerId } this chat uses (providerId is null
+//                for the saved default).
 //   preflight:   { toolName: async (args, { signal }) => null | { findings, details? }
 //                  | { blocked: true, message, errors } }, optional. Runs before
 //                the approval decision, like the run_shell parse preflight:
 //                findings make the call ask (shown as risks), details are shown
 //                in the approval text, blocked refuses the call unrun.
-//   assess:      { toolName: async (args, { headless, signal }) => assessment },
-//                optional approval-time checks (see assessFeatureTool)
+//   assess:      { toolName: async (args, { headless, signal, chatId }) => assessment },
+//                optional approval-time checks (see assessFeatureTool);
+//                chatId is the asking desktop chat, null elsewhere
 //   location:    { toolName: (args, { state }) => path | null | undefined },
 //                optional. For a tool that keeps a current directory of its
 //                own (the persistent session of run_shell): where this call's
@@ -181,9 +184,16 @@
 //                chat reopens its last conversation, however old).
 //   requiredGroups(state, turn): ids of on-demand tool groups this chat's turns
 //                need loaded (a bot's chat needs the bots tools), optional.
-//                turn is { userText }: the initial message or a follow-up, so a
-//                feature can load its group on cues in it (the browser's
-//                tools for a website task).
+//                turn is { userText, request, access }: the initial message or
+//                a follow-up, so a feature can load its group on cues in it (the
+//                browser's tools for a website task). request is the same, or a
+//                scheduled task's instruction without the text around it. A group for an account
+//                loads only when it is connected and this bot may use it:
+//                access is { headless(), allows(name, args), offers(name) }.
+//                Loading a group grants nothing. Every call is still checked.
+//   groupReady(state, access): optional. false when the feature's group cannot
+//                be used now (no connected account), so a scheduled task does
+//                not load it because its earlier runs used it.
 //   conversationRestored(state): a saved conversation was restored into the
 //                chat (/resume) and its history is on screen, optional. For
 //                what a feature shows beside the conversation: the session
@@ -261,6 +271,10 @@ import apps from "./apps.js";
 import optionalSkills from "./optional-skills.js";
 import feedback from "./feedback.js";
 import trackers from "./trackers.js";
+import gizmo from "./gizmo.js";
+import gizmoOpen from "./gizmo-open.js";
+import gizmoChange from "./gizmo-change.js";
+import conversations from "./conversations.js";
 import { loadWindowsAdminPack } from "./windows-admin.js";
 import { declareInteractiveWebRoute } from "../web-routing.js";
 import { declareToolPresentations } from "../tool-presentation.js";
@@ -277,7 +291,7 @@ const admin = await loadWindowsAdminPack();
 // is first: its "batch" group keeps its place at the top of the catalog.
 // New features go last, so the tools before them keep their place.
 const ALL_FEATURES = [batchLedger, shellSession, admin.scriptCheck, admin.health, admin.windowsEvents, learning,
-  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps, optionalSkills, feedback, trackers].filter(Boolean);
+  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps, optionalSkills, feedback, trackers, gizmo, gizmoOpen, gizmoChange, conversations].filter(Boolean);
 
 // Whether a feature declaration supports a platform (see `platforms` above).
 export function supportsPlatform(feature, platform = process.platform) {
@@ -499,17 +513,27 @@ export function featureRequiredGroups(states = {}, turn = {}, features = activeF
   for (const feature of features) {
     try { ids.push(...(feature.requiredGroups?.(states[feature.name], turn) ?? [])); } catch { /* best effort */ }
   }
-  return ids;
+  return [...ids, ...earlierGroups(states, turn, features).filter((id) => !ids.includes(id))];
+}
+
+// The groups a scheduled task's earlier runs used (src/used-tool-groups.js)
+// that this run can use as well.
+function earlierGroups(states, { usedGroups = [], access }, features) {
+  return usedGroups.filter((id) => {
+    const owners = features.filter((feature) => feature.group?.id === id);
+    if (!owners.some((feature) => (feature.definitions ?? []).some((definition) => access?.offers(definition.function.name)))) return false;
+    try { return owners.every((feature) => feature.groupReady?.(states[feature.name], access) !== false); } catch { return false; }
+  });
 }
 
 // Handlers bound to one agent's feature state. extras: { ui, headless, taskId,
 // callModel, prompt, holdDeadline } where taskId() returns the active task's id (or null) at call time
 // and prompt is the agent's promptSerially (src/agent/agent-state.js).
-export function bindFeatureHandlers(states, agentId, { ui = null, headless = () => false, allows, callModel, taskId = () => null, prompt = (show) => show(), holdDeadline = () => () => {} } = {}) {
+export function bindFeatureHandlers(states, agentId, { ui = null, headless = () => false, allows, callModel, model, taskId = () => null, prompt = (show) => show(), holdDeadline = () => () => {} } = {}) {
   const bound = {};
   for (const feature of FEATURES) {
     for (const [name, handler] of Object.entries(feature.handlers ?? {})) {
-      bound[name] = (args, context = {}) => handler(args, { ...context, state: states[feature.name], featureStates: states, agentId, ui, headless, allows, callModel, prompt, holdDeadline, taskId: taskId() });
+      bound[name] = (args, context = {}) => handler(args, { ...context, state: states[feature.name], featureStates: states, agentId, ui, headless, allows, callModel, model, prompt, holdDeadline, taskId: taskId() });
     }
   }
   return bound;
