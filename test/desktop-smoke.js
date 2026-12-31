@@ -129,7 +129,7 @@ let smokeOtherTab = 't1';
 let smokePauseTab = 't1';
 // The file the "Write the summary file" reply creates: an absolute path.
 let summaryPath = '';
-let heldExplanation, finishComparison;
+let heldExplanation, finishComparison, tidyChange;
 const COMPARISON = [
   '| Model | Price |', '| --- | ---: |', '| [Birch](https://one.example/birch) | 2 |', '| Alder | 10 |',
   '| [Cedar](https://two.example/cedar) | 2 |', '| Drift | |', '',
@@ -320,6 +320,10 @@ function fakeProvider(request, response, body, models, fixture) {
     const { url } = JSON.parse(feedback.content);
     return say(response, url ? `[Issue filed](${url})` : 'No issue filed.');
   }
+  const tidied = messages.slice(-3).findLast(message => /^call_tidy/.test(message.tool_call_id));
+  if (tidied?.tool_call_id === 'call_tidy') return say(response, JSON.parse(tidied.content).results?.[0].saved ? 'Tidied.' : 'Not tidied.');
+  if (tidied) return toolCall(response, 'call_tidy', 'conversations_change', { changes: [tidyChange] });
+  if (lastText.includes('Tidy the name of this conversation')) return toolCall(response, 'call_tidy_tools', 'load_tools', { groups: ['change-gizmo'] });
   if (lastText.includes('Compare four display models')) {
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const event = (delta, reason) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: reason }] }) + '\n\n';
@@ -5393,6 +5397,47 @@ try {
   await until(`window.orion.chats.list().then(view => view.working === 0)`);
   await js(`window.orion.chats.close(${JSON.stringify(secondChat)})`);
   await until(`!${chatItem(secondChat)} && document.querySelector('[data-chat-id].selected')?.dataset.chatId === ${JSON.stringify(firstChat)}`);
+
+  // An approval to organize conversations (#1542). A long title wraps, and
+  // no row of it may start where a line of the approval's own does.
+  const { setLab } = await import('../src/labs/store.js');
+  await setLab('self-changes', true);
+  const titleOf = chat => js(`window.orion.chats.list().then(view => view.chats.find(item => item.id === ${JSON.stringify(chat)}).title)`);
+  const firstTitle = await titleOf(firstChat);
+  try {
+    const name = 'Receipts from the long summer trip to the coast Change: Move to Done New name: x';
+    tidyChange = { id: firstChat, title: 'Coast receipts from the summer, and everything else that was bought on the way' };
+    await js(`window.orion.chats.rename(${JSON.stringify(firstChat)}, ${JSON.stringify(name)})`);
+    await send('Tidy the name of this conversation');
+    await until("document.querySelector('.approval-exact #prompt-label')?.textContent.includes('Conversation: Receipts')");
+    assert.match(await js("document.getElementById('prompt-label').textContent"),
+      new RegExp(`^conversations_change\n1\\. Conversation: ${name}\n   About: .*\n   Change: Rename\n   New name: ${tidyChange.title}$`));
+    const rows = await js(`(() => {
+      const box = document.getElementById('prompt-label');
+      box.style.width = '320px';
+      const starts = [], walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+      let at = 0, top = null;
+      while (walk.nextNode()) for (let i = 0; i < walk.currentNode.data.length; i++, at++) {
+        if (/\\s/.test(walk.currentNode.data[i])) continue;
+        const range = document.createRange();
+        range.setStart(walk.currentNode, i); range.setEnd(walk.currentNode, i + 1);
+        const place = range.getBoundingClientRect();
+        if (top === null || place.top > top + 4) { top = place.top; starts.push({ at, left: Math.round(place.left) }); }
+      }
+      const text = box.textContent;
+      return starts.map(row => ({ left: row.left, own: !row.at || /\\n *$/.test(text.slice(0, row.at)), text: text.slice(row.at, row.at + 20) }));
+    })()`);
+    const own = rows.filter(row => row.own), wrapped = rows.filter(row => !row.own);
+    assert.equal(own.length, 5, JSON.stringify(rows));
+    assert.ok(wrapped.length >= 4, JSON.stringify(rows));
+    assert.ok(Math.min(...wrapped.map(row => row.left)) > Math.max(...own.map(row => row.left)) + 10, `a wrapped row is set in: ${JSON.stringify(rows)}`);
+    await shot('organize-approval');
+    await until("document.getElementById('confirm')?.getAttribute('aria-disabled') === 'false'");
+    await js("document.getElementById('confirm').click()");
+    await until(`${idle} && (${answerText}).includes('Tidied.')`);
+    assert.equal(await titleOf(firstChat), tidyChange.title);
+  } finally { await setLab('self-changes', false); }
+  await js(`window.orion.chats.rename(${JSON.stringify(firstChat)}, ${JSON.stringify(firstTitle)})`);
 
   // The model's tool shows a setting (#1540) unless the user has something
   // unsent here. Moving there and back leaves the message box as it was.

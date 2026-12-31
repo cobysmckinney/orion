@@ -178,7 +178,7 @@ These belong to [Let Gizmo change itself](desktop.md#let-gizmo-change-itself), a
 - `change_gizmo_setting(setting, value)` proposes one of six display settings: `theme`, `text_size`, `notifications`, `usage_display`, `closing_window` or `idle_to_done`. It always asks and returns the saved value and how to undo it.
 - `conversations_list(search?, offset?)` lists this bot’s conversations with title, last activity and state.
 - `conversations_change(changes)` renames, keeps, finishes or reopens up to 50 conversations. One approval lists them all. It is refused as a whole while another Gizmo process has one of them open. It cannot delete.
-- `conversation_open(id)` shows a conversation unless you have an unsent message, are using the browser beside the chat or are looking at something else.
+- `conversation_open(id)` shows a conversation unless you have an unsent message, are using the browser beside the chat or are looking at something else. If that happens, or you stop it, while a conversation loads from History, it closes there again.
 
 ## Optional skill tools
 
