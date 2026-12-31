@@ -65,6 +65,7 @@ Before broad deployment, use a managed test computer and a disposable account wi
 | Mail and calendar requests | With a test account connected, ask in a new chat to send a mail to a test address, and in another to create a calendar event. Gizmo uses the right tools on the first request, without being told which, and asks before it sends the mail. |
 | Several bots together | Ask three bots together with a real provider. The steps on screen match what each bot did. |
 | Office and STIG files | Open documents and workbooks Gizmo changed in Word and Excel: no repair prompt. Open updated `.ckl` and `.cklb` files in STIG Viewer 2 and 3. |
+| Read scanned pages (a Lab) | On a computer with application whitelisting, turn on the Lab and read real scanned documents: a fax, a stamped page and an invoice. Compare every name, date and amount with the page. They agree, or Gizmo marks the word or lists the page. Record any text that was missed or misread without a mark. |
 | Files behind links | Use memory sources behind a junction, on a mapped drive and in OneDrive. Changes to the source are noticed. |
 | Support | Verify accessibility with the assistive technologies in use, review local diagnostic contents and confirm how to collect a report with the user's consent. |
 

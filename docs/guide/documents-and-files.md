@@ -29,6 +29,6 @@ Documents are saved in Gizmo's data folder, unless you name a place ("save it to
 
 ## Working with your own files
 
-Select **+** in the message box to attach files or choose **Work in a folder…** to set the bot’s working folder. Gizmo can read Word, Excel, PowerPoint and PDF files. It saves routine edits automatically. Use **Settings → Permissions** to require approval for particular changes.
+Select **+** in the message box to attach files or choose **Work in a folder…** to set the bot’s working folder. Gizmo can read Word, Excel, PowerPoint and PDF files. To read scanned PDFs and pictures of pages too, turn on **Read scanned pages** in **Settings → Labs**. It saves routine edits automatically. Use **Settings → Permissions** to require approval for particular changes.
 
 The reference is in [Desktop app](../desktop.md#files).

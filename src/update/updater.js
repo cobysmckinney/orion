@@ -13,7 +13,7 @@ import { copyFile, readdir } from "node:fs/promises";
 import { removeTree as removeTreeAsync, removeTreeSync } from "../core/remove-tree.js";
 import { basename, dirname, join, resolve } from "node:path";
 import { CONFIG_DIR } from "../constants.js";
-import { removeUnusedFiles, removeUnusedModules, trimPdfDistribution } from "./unused-modules.js";
+import { removeUnusedFiles, removeUnusedModules, trimOcrDistribution, trimPdfDistribution } from "./unused-modules.js";
 import { elevatedPowerShellHost, powerShellChildEnv, windowsSystemTool } from "../windows-system.js";
 import { asNodeEnvironment } from "../launcher-executable.js";
 import { pause } from "../core/wait.js";
@@ -231,6 +231,7 @@ export async function installModules(directory, node, run = spawn) {
     const modules = join(directory, "node_modules");
     removeUnusedModules(modules);
     trimPdfDistribution(modules);
+    trimOcrDistribution(modules);
     removeUnusedFiles(modules);
     return;
   }
