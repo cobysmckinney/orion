@@ -11,11 +11,12 @@ const {
   filterMemories, sourcesOf, scopesOf, visibleMemories, sortMemories, relatedRows,
   countInferredMemories, relatedMemory, willReactivateOnDelete,
   reactivatedAfterDelete, canConfirmMemory, confirmMemoryPayload, prepareMemorySave,
+  conflictPairsOf, needsCheck, canShowSource,
 } = await import("../src/desktop/renderer/memory-view.js");
 
 const {
   MEMORY_TYPES, MemoryPage, MemoryEditor, MemoryDetails, MemoryRow,
-  MemoryNotice, MemoryFilters, SuggestedMemory, SuggestedInstructions,
+  MemoryNotice, MemoryFilters, ConflictList, ConflictPair, SuggestedMemory, SuggestedInstructions,
 } = await import("../src/desktop/renderer/MemoryPage.jsx");
 
 const NOOP = () => {};
@@ -363,4 +364,79 @@ test("MemoryDetails, MemoryEditor, MemoryNotice, MemoryFilters and SuggestedMemo
   const source = readFileSync(new URL("../src/desktop/renderer/MemoryPage.jsx", import.meta.url), "utf8");
   assert.match(source, /useOfferedFilter\(/);
   assert.doesNotMatch(source, /dangerouslySetInnerHTML/);
+});
+
+const HOST = { name: "scan-server", description: "Scanner runs on SCAN01", content: "The scanner runs on SCAN01.", type: "fact", status: "active",
+  provenance: "user-explicit", updated: "2026-12-01T10:00:00.000Z", revision: "1" };
+const OTHER = { ...HOST, name: "scanner-host", description: "Scanner runs on SCAN02", content: "The scanner runs on SCAN02.",
+  provenance: "inferred", updated: "2026-12-20T10:00:00.000Z", revision: "2" };
+
+test("a pair of possible conflicts is listed newest first, with both facts in full", () => {
+  const found = [[HOST, OTHER].map(({ name, revision }) => ({ name, revision }))];
+  assert.deepEqual(conflictPairsOf([HOST, OTHER], found).map(pair => pair.map(memory => memory.name)), [["scanner-host", "scan-server"]]);
+  // One that is gone or was edited meanwhile waits for the next comparison.
+  assert.deepEqual(conflictPairsOf([HOST], found), []);
+  assert.deepEqual(conflictPairsOf([HOST, { ...OTHER, revision: "3" }], found), []);
+  assert.deepEqual(conflictPairsOf(FIXTURES), []);
+  const html = markup(ConflictPair, { pair: [OTHER, HOST], onEdit: NOOP, onDelete: NOOP, onKeep: NOOP });
+  for (const text of ["The scanner runs on SCAN01.", "The scanner runs on SCAN02.", "Keep both", "Forget Scanner runs on SCAN01", "Edit Scanner runs on SCAN02"]) {
+    assert.ok(html.includes(text), text);
+  }
+});
+
+test("a list of conflicts that could not be made says so and offers another try", () => {
+  const props = { conflicts: [], isBusy: () => false, onRetry: NOOP, onEdit: NOOP, onDelete: NOOP, onKeep: NOOP };
+  const failed = markup(ConflictList, { ...props, failed: true });
+  assert.match(failed, /role="alert">Couldn’t compare the memories[\s\S]*Try again/);
+  assert.doesNotMatch(failed, /Every pair has been reviewed/);
+  const loading = markup(ConflictList, { ...props, loading: true });
+  assert.match(loading, /Comparing the memories/);
+  assert.doesNotMatch(loading, /Every pair has been reviewed/);
+  assert.match(markup(ConflictList, props), /Every pair has been reviewed/);
+  assert.match(markup(ConflictList, { ...props, conflicts: [[OTHER, HOST]], more: true }), /Only the first 1 pairs[\s\S]*Keep both/);
+});
+
+test("the review buttons appear beside Review inferred only when there is something to review", () => {
+  const props = { sources: ["inferred", "user-explicit"], source: "", onSource: NOOP, scopes: { choices: [], labels: {} }, scope: "", onScope: NOOP,
+    sort: "newest", onSort: NOOP, totalActive: 2, shownActive: 2, shownReplaced: 0, expiredCount: 0, inferredCount: 1, hasFilters: false,
+    onReview: NOOP, onReviewInferred: NOOP, onClear: NOOP };
+  const none = markup(MemoryFilters, props);
+  assert.doesNotMatch(none, /Possible conflicts|Facts to check|Show all/);
+  const some = markup(MemoryFilters, { ...props, conflictCount: 1, checkCount: 3 });
+  assert.match(some, /Review inferred \(1\)[\s\S]*Possible conflicts \(1\)[\s\S]*Facts to check \(3\)/);
+  const open = markup(MemoryFilters, { ...props, conflictCount: 1, review: "conflicts" });
+  assert.match(markup(MemoryFilters, { ...props, conflictCount: 100, moreConflicts: true }), /Possible conflicts \(100\+\)/);
+  assert.match(markup(MemoryFilters, { ...props, conflictsFailed: true }), /Possible conflicts</);
+  assert.match(open, /Show all memories/);
+  assert.doesNotMatch(open, /Possible conflicts/);
+});
+
+test("a memory shows its source, what became of the file and how to confirm it", () => {
+  const memory = { ...HOST, source: { file: "/work/servers.csv", at: "2026-12-01T10:00:00.000Z" } };
+  const facts = state => Object.fromEntries(memoryFacts(memory, [memory], value => value, state))["Read from"];
+  assert.equal(facts("same"), "/work/servers.csv");
+  assert.equal(facts("changed"), "/work/servers.csv · Source changed since this was saved.");
+  assert.equal(facts("missing"), "/work/servers.csv · Not on this computer.");
+  assert.equal(canShowSource(memory, "missing"), false);
+  assert.equal(facts("unchecked"), "/work/servers.csv · Not checked.");
+  for (const state of [undefined, "unchecked"]) assert.equal(canShowSource(memory, state), false);
+  assert.equal(canShowSource(memory, "changed"), true);
+  const tool = { ...HOST, source: { tool: "run_shell", at: "2026-12-01" } };
+  assert.deepEqual(memoryFacts(tool, [tool]).find(([label]) => label === "Read from"), ["Read from", "The run_shell tool, 2026-12-01"]);
+  // Only a changed file or a long time without confirmation asks for a check.
+  assert.equal(needsCheck(memory, { "scan-server": "changed" }), true);
+  for (const state of ["same", "missing", "unchecked"]) assert.equal(needsCheck(memory, { "scan-server": state }), false);
+  assert.equal(needsCheck({ ...HOST, recheck: true }), true);
+  assert.equal(needsCheck({ ...HOST, recheck: true, status: "replaced" }), false);
+  const row = sourceState => markup(MemoryRow, { memory, memories: [memory], sourceState, onEdit: NOOP, onDelete: NOOP, onStillRight: NOOP });
+  assert.match(row("changed"), /Source changed/);
+  assert.doesNotMatch(row("missing"), /Source changed/);
+  const checking = markup(MemoryRow, { memory, memories: [memory], checking: true, onEdit: NOOP, onDelete: NOOP, onStillRight: NOOP });
+  assert.match(checking, /Still right[\s\S]*Update[\s\S]*Delete/);
+  const details = markup(MemoryDetails, { memory, memories: [memory], sourceState: "changed", onEdit: NOOP, onDelete: NOOP, onStillRight: NOOP, onShowSource: NOOP });
+  assert.match(details, /Still right[\s\S]*Show file in folder/);
+  // The open row under Facts to check offers each action once.
+  const open = markup(MemoryRow, { memory, memories: [memory], sourceState: "changed", checking: true, onEdit: NOOP, onDelete: NOOP, onStillRight: NOOP });
+  assert.equal(open.match(/Still right/g).length, 1);
+  assert.doesNotMatch(markup(MemoryDetails, { memory, memories: [memory], sourceState: "changed", checking: true, onEdit: NOOP, onDelete: NOOP, onStillRight: NOOP }), /Still right|Forget| Edit/);
 });

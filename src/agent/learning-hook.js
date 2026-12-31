@@ -32,7 +32,7 @@ export function installLearningHook(ctx) {
     // reviewer to suggest the same change a second time.
     if (!failed && isKnowledgeWrite(tool.name) &&
         ["memory_suggested", "notebook_suggested", "skill_suggested"].includes(result?.action)) turn.suggested = true;
-    turn.toolLog.push({ name: tool.name, args: tool.args, failed, error: failed ? String(summary ?? "").slice(0, 400) : "" });
+    turn.toolLog.push({ name: tool.name, args: tool.args, at: new Date().toISOString(), failed, error: failed ? String(summary ?? "").slice(0, 400) : "" });
   }
 
   function finalReply(history, start) {
