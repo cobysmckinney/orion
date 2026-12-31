@@ -29,7 +29,7 @@ import { listSessions } from '../sessions.js';
 import { desktopTask, schedulerView, shortText, jobModeView, jobTimingView } from './data.js';
 import { reportHistory, markResultsSeen, retainedStarts, taskHistory, RECENT_REPORTS } from './run-summaries.js';
 import { reportView } from './run-summary-reader.js';
-import { sharingFields } from './shared-results.js';
+import { reviewedSharing, sharingFields } from './shared-results.js';
 import { MORNING_BRIEFING } from '../daily-brief.js';
 import { addBriefingSkill, briefingOptions, hasBriefingSkill } from './briefing-starter.js';
 
@@ -347,7 +347,7 @@ async function removeBot(bot, review, closeBot, clearBotProfile) {
   if (!validRemoval(review)) throw new Error('Invalid bot removal.');
   const profile = review?.clearBrowser ? checkProfileKey(bot.computer?.key) : null;
   if (profile && !clearBotProfile) throw new Error('The bot’s browser is unavailable.');
-  const check = botRemovalCheck(bot, review, profile);
+  const check = botRemovalCheck(bot, review, profile, reviewedSharing(bot.id, review));
   check();
   await closeBot?.(bot.id);
   if (profile) {

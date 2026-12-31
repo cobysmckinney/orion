@@ -5,7 +5,7 @@ import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
 import { listBots } from '../bots.js';
 import { isLabOn } from '../labs/store.js';
 import { readJobs } from '../schedule.js';
-import { createSharedResult, publishedBy, publishingTasks, removeSharedResult, setSharedExpiry, setSharedReader, SHARED_RESULTS_LAB, sharedResultsList } from '../shared-results.js';
+import { createSharedResult, publishedBy, publishingTasks, removeSharedResult, setSharedExpiry, setSharedReader, SHARED_RESULTS_LAB, sharedResultsList, sharingCheck } from '../shared-results.js';
 
 const idOf = owner => owner === MAIN_BOT_IDENTITY.id ? null : owner;
 const expiry = (entry, item) => entry.expires_hours === null ? null : new Date(Date.parse(item.published) + entry.expires_hours * 3_600_000).toISOString();
@@ -30,12 +30,21 @@ export function sharedResultsView(botId) {
   return { bots, results, tasks: publishingTasks(botId, jobs).map(({ id, name }) => ({ id, name })) };
 }
 
-// id => { sharedResults: names } for a bot or task that publishes, else {}.
-// Its Delete button names them. A file that cannot be read now hides no list.
+// id => { sharedResults: [{ id, name }] } for a bot or task that publishes,
+// else {}. Its Delete button names them and sends back their ids. A file that
+// cannot be read now hides no list: the check before the removal refuses.
 export function sharingFields() {
-  let names;
-  try { names = publishedBy(); } catch { return () => ({}); }
-  return id => { const sharedResults = names(id); return sharedResults.length ? { sharedResults } : {}; };
+  let published;
+  try { published = publishedBy(); } catch { return () => ({}); }
+  return id => { const sharedResults = published(id); return sharedResults.length ? { sharedResults } : {}; };
+}
+
+// The check for a removal the window confirmed. review.resultIds: the results
+// it named. Without them it named none.
+export function reviewedSharing(id, review) {
+  const ids = review?.resultIds ?? [];
+  if (!Array.isArray(ids) || !ids.every(item => typeof item === 'string')) throw new Error('Invalid review of the shared results.');
+  return sharingCheck(id, ids);
 }
 
 // The kept versions, newest first, exactly as other bots get them.

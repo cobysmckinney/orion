@@ -181,7 +181,11 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onS
     try {
       tasks.setData(await api.scheduleAction(id, action, payload));
       if (action === 'remove') bots.reload();
-    } catch (problem) { onError(problem); }
+    } catch (problem) {
+      onError(problem);
+      // What the removal was reviewed against is out of date.
+      if (action === 'remove') tasks.reload();
+    }
   };
   // The bot's tasks show the same folder. After a refusal, show it as it is now.
   const botFolder = (id, action, folder) => act(id, action, folder).catch(() => bots.reload()).then(tasks.reload);

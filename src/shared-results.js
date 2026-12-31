@@ -13,7 +13,6 @@
 // and tasks of now by id and creation time: once the publisher is deleted
 // nobody can read the result, whoever deleted it. 6.4 does not know the file.
 import { randomUUID } from "node:crypto";
-import { BLANKS, plainLine } from "./approval-wording.js";
 import { MAIN_BOT_IDENTITY } from "./bot-mentions.js";
 import { isBotId, isBotJob, ownerOf } from "./bot-tasks.js";
 import { SHARED_RESULTS_PATH } from "./constants.js";
@@ -25,6 +24,7 @@ import { containsSecret, redactText, redactValue } from "./learning/redact.js";
 import { jobRunMode, readJobs } from "./schedule.js";
 import { MAX_EXPIRY_HOURS, MAX_NAME, SHARED_RESULTS_LAB } from "./shared-result-limits.js";
 import { canonicalJson } from "./tool-results.js";
+import { visibleLine, visibleText } from "./visible-text.js";
 
 export { MAX_EXPIRY_HOURS, MAX_NAME, SHARED_RESULTS_LAB };
 export const MAX_RESULTS = 30;
@@ -62,7 +62,7 @@ const validVersion = item => isRecord(item) && positive(item.version) && validDa
   isRecord(item.data) && Array.isArray(item.sources) && item.sources.every(source => typeof source === "string") && validRun(item.run);
 // A damaged or hand-edited entry gives nobody access. It stays in the file.
 const validEntry = (id, entry) => isRecord(entry) && RESULT_ID.test(id) && entry.id === id && typeof entry.name === "string" &&
-  plainLine(entry.name, MAX_NAME) === entry.name && entry.name !== "" && validPublisher(entry.publisher) &&
+  visibleLine(entry.name, MAX_NAME) === entry.name && entry.name !== "" && validPublisher(entry.publisher) &&
   Array.isArray(entry.readers) && entry.readers.every(validPerson) && validExpiry(entry.expires_hours) && positive(entry.next) &&
   Array.isArray(entry.versions) && entry.versions.every(validVersion);
 
@@ -90,9 +90,11 @@ function sharingTask(id, owner, jobs) {
 function publisherNow({ publisher }, jobs) {
   const bot = grantOwner(publisher.owner, jobs);
   if (!bot || !sameOwner(publisher, bot)) return null;
-  if (publisher.task === null) return { bot: nameLine(bot.name), task: null };
+  // The model names bots and tasks, and a reader gets those names too.
+  const name = visibleLine(jobs.find(job => job.id === publisher.owner)?.name ?? bot.name, 100) || publisher.owner;
+  if (publisher.task === null) return { bot: name, task: null };
   const task = sharingTask(publisher.task, publisher.owner, jobs);
-  return task?.created_at === publisher.taskCreated ? { bot: nameLine(bot.name), task: nameLine(task.name) || task.id } : null;
+  return task?.created_at === publisher.taskCreated ? { bot: name, task: visibleLine(task.name, 100) || task.id } : null;
 }
 
 const refuse = message => { throw Object.assign(new Error(message), { refused: true }); };
@@ -158,35 +160,22 @@ export function readSharedResult(bot, id, { version, now = Date.now() } = {}) {
 
 // --- Publishing -----------------------------------------------------------
 
-// What cannot be seen when the user looks at a result must not be in it:
-// control characters, marks that change the direction text is read in, and
-// characters that look like nothing (BLANKS). The two joiners and the style
-// marks stay, but no run of them: words and emoji are written with them. So
-// do the three flags that emoji write with tag characters.
-const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
-const FLAGS = ["gbeng", "gbsct", "gbwls"].map(code => "\u{1f3f4}" + [...code, "\x7f"].map(char => String.fromCodePoint(0xe0000 + char.charCodeAt(0))).join(""));
-const BLANK_OR_FLAG = new RegExp(`${FLAGS.join("|")}|${BLANKS.source}`, "gu");
-// One that takes up room separates what is beside it. The others do not show.
-const WIDE = /[\u115f\u1160\u2800\u3164\uffa0]/;
-const visible = text => text.replace(/\r\n?/g, "\n").replace(HIDDEN, " ")
-  .replace(BLANK_OR_FLAG, found => FLAGS.includes(found) ? found : WIDE.test(found) ? " " : "")
-  .replace(/([\u200c\u200d\ufe00-\ufe0f]{2})[\u200c\u200d\ufe00-\ufe0f]+/g, "$1");
-// The model names tasks and bots, and a reader gets those names too.
-const nameLine = text => plainLine(visible(text), 100);
-
 // Free-form data with every string cleaned and without secrets. key: the
 // name a value has, since "password" says what its value is.
 function cleanData(value, key = "", depth = 0) {
-  if (typeof value === "string") return redactValue({ [key]: visible(value) }, Infinity)[key];
+  if (typeof value === "string") return redactValue({ [key]: visibleText(value) }, Infinity)[key];
   if (value === null || typeof value === "boolean" || Number.isFinite(value)) return value;
   if (typeof value !== "object") refuse("Data can hold text, numbers, true, false, null, lists and objects.");
   if (depth >= MAX_DATA_DEPTH) refuse(`Data can be nested ${MAX_DATA_DEPTH} levels deep at most.`);
   if (Array.isArray(value)) return value.map(item => cleanData(item, key, depth + 1));
-  return Object.fromEntries(Object.entries(value).map(([field, item]) => {
-    const name = visible(field);
+  const cleaned = {};
+  for (const [field, item] of Object.entries(value)) {
+    const name = visibleText(field), shown = redactText(name);
     if (name === "__proto__") refuse("Data has a field name that is not allowed.");
-    return [redactText(name), cleanData(item, name, depth + 1)];
-  }));
+    if (Object.hasOwn(cleaned, shown)) refuse("Two data fields have the same name once hidden characters and secrets are taken out. Rename one.");
+    cleaned[shown] = cleanData(item, name, depth + 1);
+  }
+  return cleaned;
 }
 
 // { content, redacted }: what is saved, and whether a secret was taken out.
@@ -196,7 +185,7 @@ export function checkContent({ summary, data = {}, sources = [] } = {}) {
   if (!Array.isArray(sources) || sources.length > MAX_SOURCES || sources.some(source => typeof source !== "string" || !source.trim() || source.length > MAX_SOURCE)) {
     refuse(`Give at most ${MAX_SOURCES} sources of up to ${MAX_SOURCE} characters.`);
   }
-  const plain = { summary: visible(summary).trim(), sources: sources.map(source => plainLine(visible(source), MAX_SOURCE)).filter(Boolean) };
+  const plain = { summary: visibleText(summary).trim(), sources: sources.map(source => visibleLine(source, MAX_SOURCE)).filter(Boolean) };
   if (!plain.summary) refuse("Give a summary.");
   const content = { summary: redactText(plain.summary), data: cleanData(data), sources: plain.sources.map(redactText) };
   if (content.summary.length > MAX_SUMMARY) refuse(`The summary is longer than ${MAX_SUMMARY} characters. Shorten it.`);
@@ -261,7 +250,7 @@ function changeEntry(id, change) {
 }
 
 function checkName(value, entries) {
-  const name = plainLine(visible(value), MAX_NAME + 1);
+  const name = visibleLine(value, MAX_NAME + 1);
   if (!name || name.length > MAX_NAME) refuse(`Give the result a name of up to ${MAX_NAME} characters.`);
   if (containsSecret(name)) refuse("The name looks like a password or key. Bots see the name, so choose another one.");
   if (entries.some(entry => entry.name.toLowerCase() === name.toLowerCase())) refuse("Another shared result has this name.");
@@ -318,11 +307,23 @@ export function sharedResultsList(jobs = readJobs()) {
     readers: entry.readers.filter(reader => sameOwner(reader, grantOwner(reader.owner, jobs))).map(reader => reader.owner) }));
 }
 
-// The names of what would be deleted with a bot or task: id => names. The
-// Lab does not matter, since the saved results go whether it is on or off.
+// What would be deleted with a bot or task: id => [{ id, name }]. The Lab
+// does not matter, since the saved results go whether it is on or off.
 export function publishedBy() {
   const entries = entriesOf(store.read());
-  return id => entries.filter(entry => publishedUnder(entry, id)).map(entry => entry.name);
+  return id => entries.filter(entry => publishedUnder(entry, id)).map(({ id: result, name }) => ({ id: result, name }));
+}
+
+// Binds a confirmation to the results it named (their ids, [] for none). The
+// returned check runs again just before the removal, under the schedule lock.
+export function sharingCheck(id, shown) {
+  const expected = new Set(shown);
+  return () => {
+    let ids;
+    try { ids = publishedBy()(id).map(result => result.id); }
+    catch { throw new Error("The shared results could not be checked. Nothing was deleted."); }
+    if (ids.length !== expected.size || ids.some(result => !expected.has(result))) throw new Error("The shared results changed. Review again.");
+  };
 }
 
 // A deleted bot or task takes what it published with it, and its place among

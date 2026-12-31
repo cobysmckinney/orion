@@ -8,7 +8,8 @@
 // check and the changes. No Electron.
 import { modelRecallFilter } from '../learning/recall.js';
 import { botKnowledge } from '../bot-knowledge.js';
-import { BLANKS, plainLine } from '../approval-wording.js';
+import { plainLine } from '../approval-wording.js';
+import { BLANKS } from '../visible-text.js';
 import { cleanConversationTitle, heldSessions, listSessions, groupSessionsByConversation, savedSessionInfo, updateSavedConversation } from '../sessions.js';
 import { keepConversation } from './history.js';
 

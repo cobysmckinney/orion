@@ -220,15 +220,16 @@ export function DeleteBotDialog({ bot, onDelete, onCancel }) {
   // Live activity can refresh the list under the user's pointer. Ask
   // the host to check the set they opened, even if the new tasks have
   // already rendered. A failed attempt reloads the list for review.
-  const [taskIds, setTaskIds] = useState(() => tasks.map(task => task.id));
+  const seen = () => ({ taskIds: tasks.map(task => task.id), resultIds: (bot.sharedResults ?? []).map(result => result.id) });
+  const [review, setReview] = useState(seen);
   useLayoutEffect(() => {
-    if (!taskIds) setTaskIds(tasks.map(task => task.id));
-  }, [taskIds, tasks]);
+    if (!review) setReview(seen());
+  }, [review, tasks]);
   const remove = async () => {
     if (!onDelete) return;
     const clearBrowser = Boolean(clear && bot.hasPrivateBrowser);
-    try { await onDelete({ tasks: taskIds.length, taskIds, clearBrowser }); }
-    catch (error) { setClear(false); setTaskIds(null); throw error; }
+    try { await onDelete({ tasks: review.taskIds.length, ...review, clearBrowser }); }
+    catch (error) { setClear(false); setReview(null); throw error; }
   };
   const label = `Delete ${bot.qualifiedName ?? bot.name}?`;
   return <EditorDialog label={label} className="task-dialog" onCancel={onCancel}>

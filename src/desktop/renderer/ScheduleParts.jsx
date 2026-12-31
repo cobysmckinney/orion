@@ -186,13 +186,15 @@ export function ScheduleFooter({ bot, job, onAction, onOpenSession }) {
   // A mission row is only the profile's original schedule. Removing it
   // keeps the bot and all its other tasks.
   const mission = bot && { ...bot, recentRuns: bot.recentRuns?.filter(run => !run.taskId) };
+  // A change to what the task shares takes back a first press.
+  const resultIds = (job?.sharedResults ?? []).map(result => result.id);
   return <>
     <ScheduleReports bot={mission} job={job} onOpenSession={onOpenSession} />
     {!bot && job.sharedResults && <p className="page-note">{sharingLoss(job.sharedResults, 'Deleting this task')}</p>}
     <div className="row-actions">
       {job?.lastSession && <Button small onClick={() => onOpenSession(job.lastSession)}>Open last run</Button>}
       {bot ? <ConfirmButton confirmLabel="Confirm removal" onConfirm={() => onAction(bot.id, 'timing', null)}>Remove schedule</ConfirmButton>
-        : <ConfirmButton confirmLabel={job.sharedResults ? 'Delete with what it shares' : 'Confirm delete'} onConfirm={() => onAction(job.id, 'remove')}>
+        : <ConfirmButton key={resultIds.join()} confirmLabel={job.sharedResults ? 'Delete with what it shares' : 'Confirm delete'} onConfirm={() => onAction(job.id, 'remove', { resultIds })}>
           {job.event ? 'Delete trigger' : job.watch ? job.watch.closed ? 'Delete watch' : 'Cancel watch' : 'Delete task'}
         </ConfirmButton>}
     </div>

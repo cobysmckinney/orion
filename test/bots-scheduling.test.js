@@ -422,8 +422,11 @@ test("update_scheduled_task changes a task from chat, and unattended runs cannot
 test("unattended runs cannot create or cancel scheduled tasks either", () => {
   for (const name of ["schedule_task", "cancel_scheduled_task"]) {
     assert.match(botsFeature.assess[name]({ id: "x" }, { headless: true }).blocked.error, /not available in unattended runs/, name);
-    assert.equal(botsFeature.assess[name]({ id: "x" }, { headless: false }), null, name);
   }
+  assert.equal(botsFeature.assess.schedule_task({ id: "x" }, { headless: false }), null);
+  const task = schedule.addJob({ name: "Plain", schedule: "every 4h", prompt: "x" });
+  assert.equal(botsFeature.assess.cancel_scheduled_task({ id: task.id }, { headless: false }), null);
+  assert.match(botsFeature.assess.cancel_scheduled_task({ id: "x" }, { headless: false }).blocked.error, /No scheduled task with id x/);
 });
 
 test("the legacy conversion API still recognizes existing missions and their reports", async () => {

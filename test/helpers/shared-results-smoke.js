@@ -53,8 +53,7 @@ export async function checkSharedResults({ js, until, click, open, back, shot, b
   assert.throws(() => readSharedResult(null, entry.id), /available to this bot/);
 
   // Deleting the bot or its task names what goes with it, the change just made included.
-  const { addJob } = await import('../../src/schedule.js');
-  const { removeScheduledJobAsync } = await import('../../src/scheduler.js');
+  const { addJob, findJob } = await import('../../src/schedule.js');
   const job = addJob({ botId: bot.id, name: 'Smoke publisher', schedule: '0 8 * * *', prompt: 'Publish the figures.' });
   await createSharedResult({ name: 'Task figures', publisher: bot.id, task: job.id, readers: [bot.id] });
   await js("document.querySelector('.shared-results details input').click()");
@@ -78,9 +77,21 @@ export async function checkSharedResults({ js, until, click, open, back, shot, b
   await click('.bot-editor .delete-profile');
   await until("document.querySelector('.delete-bot')?.textContent.includes('This also deletes the shared results “Smoke figures” and “Task figures”')");
   await shot('shared-result-bot-delete');
+  // One created while the dialog is open is not deleted unnamed.
+  await createSharedResult({ name: 'Late figures', publisher: bot.id, task: job.id });
+  await click('.delete-bot [type=submit]');
+  await until("document.querySelector('.delete-bot .form-error')?.textContent.includes('The shared results changed. Review again.') && document.querySelector('.delete-bot').textContent.includes('“Late figures”')");
+  assert.ok(findJob(bot.id));
   await click('.delete-bot .editor-actions .text-button');
   await until("!document.querySelector('.delete-bot')");
-  await removeScheduledJobAsync(job.id);
+  await js("[...document.querySelectorAll('.bot-sections button')].find(item => item.textContent === 'Tasks').click()");
+  await until(`!!document.querySelector('${taskRow} .row-head')`);
+  await js(`document.querySelector('${taskRow} .row-head[aria-expanded=false]')?.click()`);
+  await until(`document.querySelector('${taskRow}').textContent.includes('“Task figures” and “Late figures”')`);
+  await js(`${button(taskRow, 'Delete task')}.click()`);
+  await until(`!!${button(taskRow, 'Delete with what it shares')}`);
+  await js(`${button(taskRow, 'Delete with what it shares')}.click()`);
+  await until(`!document.querySelector('${taskRow}')`);
   await until("window.orion.sharedResults.view(null).then(view => view.results.length === 1)");
   await js(`${tab}.click()`);
   await js(`${button('.shared-results', 'Refresh')}.click()`);

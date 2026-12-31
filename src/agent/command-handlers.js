@@ -181,9 +181,9 @@ export function installCommandHandlers(ctx) {
       return `Removed the schedule for ${updateBot(job.id, { schedule: null }).name}. The bot can still run on demand.`;
     }
     let shared = [];
-    try { shared = publishedBy()(job.id); } catch { /* the task is removed all the same */ }
     const removed = removeScheduledJob(job.id, (_, target) => {
       if (isBotJob(target)) throw new Error("This task became a bot. Review its schedule again.");
+      try { shared = publishedBy()(job.id); } catch { /* the task is removed all the same */ }
     });
     return [`Removed ${removed.name}.`, sharingLoss(shared)].filter(Boolean).join(" ");
   }

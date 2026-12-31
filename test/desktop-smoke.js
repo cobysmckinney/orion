@@ -940,8 +940,17 @@ try {
     await until(`JSON.parse(localStorage.getItem('orion.botLooks'))['${bot.id}']?.shape.tilt === -17`);
     assert.equal(await js(`document.querySelector('[data-bot-id="${bot.id}"] .bot-avatar path').getAttribute('d')`), silhouette);
     await closeBotConversation();
+    // Deleting a bot that shares something names it and takes it along.
+    const { createSharedResult, sharedResultsList } = await import('../src/shared-results.js');
+    await createSharedResult({ name: 'Briefing figures', publisher: bot.id });
+    await botOptions(bot.id, 'Bot settings');
+    await until(`window.orion.bots.view().then(view => view.bots.find(item => item.id === '${bot.id}').sharedResults.length === 1)`);
+    await clickBot('#place-back');
     await botOptions(bot.id, 'Delete');
+    await until("document.querySelector('.delete-bot')?.textContent.includes('the shared result “Briefing figures”')");
     await clickBot('.delete-bot [type=submit]');
+    await until("!document.querySelector('.delete-bot')");
+    assert.deepEqual(sharedResultsList(), []);
     await until(`!document.querySelector('.delete-bot, [data-bot-id="${bot.id}"]')`);
   }
 
