@@ -5,6 +5,8 @@ import {
   acknowledgedHandoff, acknowledgesWork, beforeRevisionLookups, completedHandoff, failedHandoff, MAX_BOT_POST,
   recordContribution, retryDirection, savedBotHandoff,
 } from "../bot-handoff.js";
+import { guestPace } from "./guest-pace.js";
+import { mapLimit } from "../map-limit.js";
 import { endsTurnWithDone, withoutDoneText } from "./mark-done.js";
 import {
   checkInstructions, contributionPlan, leadChecks, NO_ANSWER, noteForAnswer, planChecks, possibleChecks, recordQuotes, recordReport,
@@ -23,6 +25,8 @@ import { addApprovalRuleAsync, approvalRulesUnchanged, decideApproval, loadAppro
 
 const ASK = "ask_bot";
 const INVITE = { name: ASK, args: { operation: "invite" } };
+// Independent reviewers that work at the same time.
+export const MAX_GUESTS_AT_ONCE = 3;
 const BOARD_TOOLS = ["delegate_task", ASK];
 const MAX_QUESTION = 800;
 // Allow for a label and a short excerpt even on a crowded board. A
@@ -786,7 +790,9 @@ export async function startBotBoard(ctx, turn, offered) {
     throw new Error("There isn’t room for the invited bots’ replies. No invitations were sent. Shorten your message or start a new chat.");
   }
 
-  async function respond(member, followUp, signal, step) {
+  // One visit to a guest, without putting its reply on the board. Returns
+  // what settle() needs for that. pace: shared by guests that work together.
+  async function consult(member, followUp, signal, step, pace) {
     ctx.checkTurn(turn);
     const incoming = pending.get(member.id) ?? [];
     pending.delete(member.id);
@@ -813,13 +819,8 @@ export async function startBotBoard(ctx, turn, offered) {
     let current;
     try { if (stillAllowed()) current = previous ? board.approvedMember(previous) : member; } catch { /* unavailable */ }
     if (!current) {
-      board.partial("@ could not be asked, because an invitation, a bot or its group changed.", member);
-      replies.delete(member.id);
-      for (const post of incoming) unanswered(post, member);
-      const post = { from: tag(member), ...blocked(previous ? "This bot is no longer available for this follow-up." :
-        "The group or its saved duties changed. Review the invitation.") };
-      posts.push(post);
-      return { post };
+      return { member, incoming, post: { from: tag(member), ...blocked(previous ? "This bot is no longer available for this follow-up." :
+        "The group or its saved duties changed. Review the invitation.") } };
     }
     member = current;
     const visible = visibleTo(member, followUp, incoming);
@@ -828,12 +829,9 @@ export async function startBotBoard(ctx, turn, offered) {
       : JSON.stringify(visible);
     const round = followUp ? "reply" : followUps ? "first" : "only";
     const prompt = () => brief(board, member, history, round, round === "first" ? hint() : "");
-    turn.boardCurrent = dispatch => dispatch ? stillAllowed() : currentProfile();
-    let report;
-    try {
-      report = await runInWorkspace({ directory: member.directory, conversationId: null },
-        () => ctx.runBoardMember(turn, step, member, prompt, signal, board.checks.delivery));
-    } finally { delete turn.boardCurrent; }
+    const report = await runInWorkspace({ directory: member.directory, conversationId: null },
+      () => ctx.runBoardMember(turn, step, member, { brief: prompt, signal, pace, quotes: board.checks.delivery,
+        current: dispatch => dispatch ? stillAllowed() : currentProfile() }));
     ctx.checkTurn(turn);
     // A guest that ran out of replies was still asked for the edit.
     // Cancelling the parent request throws before reaching this point.
@@ -841,15 +839,24 @@ export async function startBotBoard(ctx, turn, offered) {
     // An invitation rule changed after a permitted call affects the
     // next dispatch. Still deliver that call's reply for the same identity.
     const result = currentProfile() ? postOf(report) : blocked("The bot, group or saved duties changed. Review the invitation.");
-    if (!result.message) {
-      for (const post of incoming) unanswered(post, member);
+    return { member, followUp, incoming, report, result, post: { from: tag(member), ...result } };
+  }
+
+  // Puts a reply on the board. Returns whom its opening question is for.
+  function settle({ member, followUp, incoming, report, result, post }) {
+    posts.push(post);
+    if (!post.message) {
+      for (const question of incoming) unanswered(question, member);
+    }
+    if (!report) {
+      board.partial("@ could not be asked, because an invitation, a bot or its group changed.", member);
+      replies.delete(member.id);
+      return { post };
     }
     // A clarification can close its own gap. It cannot clear another
     // guest's failure or an unrelated helper's incomplete result.
     if (result.status === "complete") turn.current.incompleteGuests?.delete(member.id);
     else (turn.current.incompleteGuests ??= new Set()).add(member.id);
-    const post = { from: tag(member), ...result };
-    posts.push(post);
     // A second question for a guest already queued for approval must
     // also get back to its sender. Reservation still happens only once.
     const target = followUps && !followUp && post.message && addressedTo(report.summary, [...members, ...(board.candidates ?? [])]);
@@ -861,23 +868,67 @@ export async function startBotBoard(ctx, turn, offered) {
     return { post, target };
   }
 
-  async function visit(member, followUp) {
+  const respond = async (...visit) => settle(await consult(...visit));
+
+  async function visit(member, followUp, pace) {
     const step = { name: "bot_board", args: { bot: tag(member) }, botId: member.id };
     turn.sink.toolStarted(step);
     let result;
     try {
-      result = await respond(member, followUp, turn.signal, step);
+      result = await consult(member, followUp, turn.signal, step, pace);
       return result;
     } finally { turn.sink.toolFinished(step, result?.post ?? blocked("Stopped")); }
+  }
+
+  // Independent reviewers don't see each other's posts, so they can work at
+  // the same time. Their replies join the board together, in the order the
+  // user picked. Returns the replies and how many guests were started.
+  async function visitTogether(guests) {
+    const pace = guestPace();
+    let started = 0;
+    // Wait for everyone before passing on a stop: no visit outlives the board.
+    const ended = await mapLimit(guests, MAX_GUESTS_AT_ONCE, async ({ member }) => {
+      if (!ready() || turn.signal.aborted) return null;
+      started++;
+      try { return { reply: await visit(member, false, pace) }; } catch (error) { return { error }; }
+    });
+    ctx.checkTurn(turn);
+    const failed = ended.find(item => item?.error);
+    if (failed) throw failed.error;
+    return { started, replies: ended.slice(0, started).map(({ reply }) => ({ member: reply.member, ...settle(reply) })) };
   }
 
   // A guest asking a question can finish its own work after the answer.
   // Use the same single reply that ask_bot would spend. A final post
   // cannot invite anyone, so even a cycle stays within two visits each.
   let outstanding;
-  async function contribute(queue) {
+  async function contribute(queue, firstRound) {
     const waiting = [];
     let index = 0;
+    // Sends a guest's question on, or returns one that already had its visit.
+    // Someone new still needs an invitation.
+    function route(member, { post, target }) {
+      if (target && target !== member.id) ask(target, post);
+      // For a broadcast the lead chooses which answers need a follow-up.
+      // A smaller assignment can return to its author as soon as a peer replies.
+      if (!board.inviteAll && target && target !== member.id) waiting.push({ member, target, after: posts.length });
+      if (target && replies.delete(target)) {
+        queue.push({ member: members.find(bot => bot.id === target), followUp: true });
+      } else {
+        const request = invitations.reserve(member, target, post.message, matches);
+        if (request) queue.push(request);
+      }
+    }
+    if (firstRound && board.checks.independent && queue.length > 1) {
+      const { started, replies: first } = await visitTogether([...queue]);
+      index = started;
+      const posted = first.filter(({ post }) => post.message);
+      // Everyone has had a first visit. Questions go out one at a time.
+      if (followUps) {
+        for (const { member } of posted) replies.add(member.id);
+        for (const reply of posted) route(reply.member, reply);
+      }
+    }
     for (; index < queue.length; index++) {
       ctx.checkTurn(turn);
       if (!ready()) break;
@@ -901,19 +952,11 @@ export async function startBotBoard(ctx, turn, offered) {
         if (remember) await rememberInvitations(ctx, turn, remember, ready, {});
         continue;
       }
-      const { post, target } = await visit(member, item.followUp);
+      const reply = settle(await visit(member, item.followUp));
+      const { post } = reply;
       if (remember) await rememberInvitations(ctx, turn, remember, ready, post);
       if (!followUps || item.followUp || !post.message) continue;
-      if (target && target !== member.id) ask(target, post);
-      // For a broadcast the lead chooses which answers need a follow-up.
-      // A smaller assignment can return to its author as soon as a peer replies.
-      if (!board.inviteAll && target && target !== member.id) waiting.push({ member, target, after: posts.length });
-      if (target && replies.delete(target)) {
-        queue.push({ member: members.find(bot => bot.id === target), followUp: true });
-      } else {
-        const request = invitations.reserve(member, target, post.message, matches);
-        if (request) queue.push(request);
-      }
+      route(member, reply);
       replies.add(member.id);
     }
     // If A needed B and B needed C, finish B before returning to A.
@@ -927,7 +970,7 @@ export async function startBotBoard(ctx, turn, offered) {
       }
       if (!peer || !posts.slice(after).some(post => post.from === tag(peer) && post.status === "complete")) continue;
       replies.delete(member.id);
-      await visit(member, true);
+      settle(await visit(member, true));
     }
     // A correction supersedes the posts. A deadline still allows the
     // lead to use them, including a guest invited later in the task.
@@ -949,7 +992,7 @@ export async function startBotBoard(ctx, turn, offered) {
     }
     return true;
   }
-  if (!await contribute(members.map(member => ({ member })))) return interrupted();
+  if (!await contribute(members.map(member => ({ member })), true)) return interrupted();
   // Keep questions in guest briefs. The lead already sees its own tool
   // calls in history. A direct invitation exists only on the board.
   const askedByLead = new WeakSet();

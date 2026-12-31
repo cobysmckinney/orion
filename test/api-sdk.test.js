@@ -251,6 +251,17 @@ test('HTTP retries have one budget and auth failures do not retry', async () => 
   assert.equal(calls, 1);
 });
 
+test('a rate limit that is retried is reported, and other failures are not', async () => {
+  for (const [status, expected] of [[429, 1], [503, 0]]) {
+    let calls = 0, limits = 0;
+    globalThis.fetch = async () => ++calls === 1
+      ? Response.json({ error: { message: 'Busy' } }, { status, headers: { 'retry-after': '0.01' } })
+      : sse([chunk({ content: 'Ready' }, 'stop')]);
+    await executeLlmCall([], () => {}, undefined, { ...options, retries: 1, onRateLimit: () => limits++ });
+    assert.equal(limits, expected, `HTTP ${status}`);
+  }
+});
+
 test('stream failure after visible text never replays the request', async () => {
   let calls = 0; let visible = '';
   globalThis.fetch = async () => { calls++; return sse([chunk({ content: 'Partial' }), { error: { message: 'stream broke' } }]); };
