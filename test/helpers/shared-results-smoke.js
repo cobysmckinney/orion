@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 
 export async function checkSharedResults({ js, until, click, open, back, shot, bot }) {
   const { setLab } = await import('../../src/labs/store.js');
-  const { publishSharedResult, readSharedResult, sharedResultsList } = await import('../../src/shared-results.js');
+  const { createSharedResult, publishSharedResult, readSharedResult, sharedResultsList } = await import('../../src/shared-results.js');
   const text = selector => js(`document.querySelector(${JSON.stringify(selector)})?.textContent ?? ''`);
   const tab = "[...document.querySelectorAll('.bot-sections button')].find(button => button.textContent === 'Shared results')";
   const button = (within, label) => `[...document.querySelectorAll('${within} button')].find(button => button.textContent.trim() === ${JSON.stringify(label)})`;
@@ -51,8 +51,43 @@ export async function checkSharedResults({ js, until, click, open, back, shot, b
   await js("document.querySelector('.shared-results details input').click()");
   await until("document.querySelector('.shared-results [role=status]').textContent.includes('can no longer read it')");
   assert.throws(() => readSharedResult(null, entry.id), /available to this bot/);
+
+  // Deleting the bot or its task names what goes with it, the change just made included.
+  const { addJob } = await import('../../src/schedule.js');
+  const { removeScheduledJobAsync } = await import('../../src/scheduler.js');
+  const job = addJob({ botId: bot.id, name: 'Smoke publisher', schedule: '0 8 * * *', prompt: 'Publish the figures.' });
+  await createSharedResult({ name: 'Task figures', publisher: bot.id, task: job.id, readers: [bot.id] });
+  await js("document.querySelector('.shared-results details input').click()");
+  await until("document.querySelector('.shared-results [role=status]').textContent.includes('may read it now')");
+  const row = "[...document.querySelectorAll('#shared-results-readable .setting-row')].find(item => item.textContent.includes('Task figures') && [...item.querySelectorAll('button')].some(button => button.textContent === 'Stop'))";
+  await publishSharedResult(bot.id, sharedResultsList().find(item => item.entry.name === 'Task figures').entry.id, { summary: 'Up' }, { run: { task: job.id, started: new Date().toISOString() } });
+  await js(`${button('.shared-results', 'Refresh')}.click()`);
+  await until(`${row}?.querySelectorAll('button').length === 2`);
+  const gap = await js(`(() => { const [view, stop] = [...${row}.querySelectorAll('button')].map(item => item.getBoundingClientRect()); return stop.top >= view.bottom ? stop.top - view.bottom : stop.left - view.right; })()`);
+  assert.ok(gap >= 6, `View and Stop are ${gap}px apart`);
+  await shot('shared-results-reader');
+  await js("[...document.querySelectorAll('.bot-sections button')].find(item => item.textContent === 'Tasks').click()");
+  const taskRow = `.row[data-task-id="${job.id}"]`;
+  await until(`!!document.querySelector('${taskRow} .row-head')`);
+  await click(`${taskRow} .row-head`);
+  await until(`document.querySelector('${taskRow}').textContent.includes('Deleting this task also deletes the shared result “Task figures”')`);
+  await js(`${button(taskRow, 'Delete task')}.click()`);
+  await until(`!!${button(taskRow, 'Delete with what it shares')}`);
+  await shot('shared-result-task-delete');
+  await js("[...document.querySelectorAll('.bot-sections button')].find(item => item.textContent === 'Profile').click()");
+  await click('.bot-editor .delete-profile');
+  await until("document.querySelector('.delete-bot')?.textContent.includes('This also deletes the shared results “Smoke figures” and “Task figures”')");
+  await shot('shared-result-bot-delete');
+  await click('.delete-bot .editor-actions .text-button');
+  await until("!document.querySelector('.delete-bot')");
+  await removeScheduledJobAsync(job.id);
+  await until("window.orion.sharedResults.view(null).then(view => view.results.length === 1)");
+  await js(`${tab}.click()`);
+  await js(`${button('.shared-results', 'Refresh')}.click()`);
+  await until("!document.querySelector('.shared-results').textContent.includes('Task figures')");
+
   const remove = "document.querySelector('.shared-results .danger-button')";
-  await js(`${remove}.click()`);
+  await js(`${remove}.focus(); ${remove}.click()`);
   await until(`${remove}.textContent === 'Delete for all bots'`);
   await js(`${remove}.click()`);
   await until("document.querySelector('.shared-results').textContent.includes('Nothing shared yet.')");

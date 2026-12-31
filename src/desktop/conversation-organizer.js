@@ -8,7 +8,7 @@
 // check and the changes. No Electron.
 import { modelRecallFilter } from '../learning/recall.js';
 import { botKnowledge } from '../bot-knowledge.js';
-import { plainLine } from '../approval-wording.js';
+import { BLANKS, plainLine } from '../approval-wording.js';
 import { cleanConversationTitle, heldSessions, listSessions, groupSessionsByConversation, savedSessionInfo, updateSavedConversation } from '../sessions.js';
 import { keepConversation } from './history.js';
 
@@ -18,8 +18,7 @@ const SHOWN_TITLE = 120;
 const HELD = 'Another Gizmo process has this conversation open.';
 // A title as an approval shows it, and as a new name is saved: one line that
 // cannot look like the end of the title or like a line of its own. plainLine
-// drops controls, line breaks and most direction marks; the rest look blank.
-const BLANKS = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0\ufff9-\ufffb\u{e0000}-\u{e0fff}]/gu;
+// drops controls, line breaks and most direction marks; the rest are BLANKS.
 const QUOTES = /[\p{Pi}\p{Pf}"‚„″‶〝〞〟＂❛-❠]/gu;
 const shownTitle = (title, limit = SHOWN_TITLE) => plainLine(plainLine(title, limit).replace(BLANKS, ' ').replace(QUOTES, "'"), limit);
 // The same to the eye: an emoji's style mark does not show.

@@ -13,6 +13,7 @@ import { previewTimes } from './schedule-preview-view.js';
 import { MorningPreview, StarterChoice } from './MorningBriefing.jsx';
 import { briefFields, FOLLOW_UP_SCOPE, isBriefFollowUp, isDailyBrief, MAIL_ONLY, requiredBriefSources } from '../../daily-brief.js';
 import { WAIT_HOURS } from '../../sign-in-wait.js';
+import { sharingLoss } from '../../shared-result-limits.js';
 import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
 import { templateSpecialty, MAX_SPECIALTY_CHARS, CONTRIBUTION_FIELDS } from '../../bot-profile.js';
@@ -235,6 +236,7 @@ export function DeleteBotDialog({ bot, onDelete, onCancel }) {
       onSubmit={remove} submitDisabled={!onDelete} cancelLabel={onDelete ? 'Cancel' : 'Close'}>
       <div className="profile-header"><h2><BotAvatar id={bot.id} size={36} />{label}</h2></div>
       <p className="row-text">This stops work in progress and deletes {tasks.length ? `${taskCountText(bot)}, ` : ''}the notebook, skills, memory, trackers and reports.</p>
+      {bot.sharedResults && <p className="row-text">{sharingLoss(bot.sharedResults)}</p>}
       <p className="row-text">Saved messages, files and shared sign-ins stay on this computer.</p>
       {onDelete && bot.hasPrivateBrowser && <Toggle id="delete-bot-browser" label="Clear this bot’s separate browser" checked={clear} onChange={setClear}
         description="Sign out of websites and clear site data, cache and browsing history for this bot only." />}

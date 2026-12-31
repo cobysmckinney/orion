@@ -119,14 +119,17 @@ export function SharedResultsList({ bot, botId, view, now, actions }) {
     {readable.length > 0 && <SettingsGroup id="shared-results-readable" title={`What ${bot.name} may read`}
       description="Stopping takes effect the next time the bot reads. What it has already read stays in that conversation.">
       {readable.map(result => <SettingRow key={result.id} label={result.name} description={`${publisherLine(result)} ${versionLine(result.latest, now)}`}>
-        {result.latest && <Button small aria-label={`View ${result.name}`} onClick={() => actions.show(result)}>View</Button>}
-        <ConfirmButton label={`Stop ${bot.name} from reading ${result.name}`} confirmLabel="Stop reading" onConfirm={() => actions.setReader(result.id, botId, false)}>Stop</ConfirmButton>
+        <div className="wrap-row">
+          {result.latest && <Button small aria-label={`View ${result.name}`} onClick={() => actions.show(result)}>View</Button>}
+          <ConfirmButton label={`Stop ${bot.name} from reading ${result.name}`} confirmLabel="Stop reading" onConfirm={() => actions.setReader(result.id, botId, false)}>Stop</ConfirmButton>
+        </div>
       </SettingRow>)}
     </SettingsGroup>}
   </>;
 }
 
-export function SharedResults({ api, bot, botId, refresh }) {
+// onChanged: what this bot and its tasks publish may have changed.
+export function SharedResults({ api, bot, botId, refresh, onChanged }) {
   const request = useLoader(() => api.sharedResults.view(botId), refresh, bot.id);
   const { data: view, setData, reload } = request;
   const [dialog, setDialog] = useState(null);
@@ -143,6 +146,7 @@ export function SharedResults({ api, bot, botId, refresh }) {
       saved.current = true;
       setData(next);
       setNotice(said);
+      onChanged?.();
     }, failure => { setProblem(failure.message); reload(); });
   };
   // Deleting takes the button in use away with its row.
@@ -161,6 +165,7 @@ export function SharedResults({ api, bot, botId, refresh }) {
     setData(await api.sharedResults.create(botId, ...fields));
     setNotice('Created. The bot can publish to it from its next message or run.');
     setDialog(null);
+    onChanged?.();
   };
   return <section className="shared-results" aria-label="Shared results" ref={section} tabIndex={-1}>
     <PageHeader description="Let this bot or one of its tasks publish a result that other bots may read. Only you can create one or choose who reads it.">

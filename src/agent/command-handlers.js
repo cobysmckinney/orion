@@ -29,6 +29,8 @@ import { ownerOf } from "../bot-tasks.js";
 import { isReplyWatch } from "../outlook-watch.js";
 import { botKnowledge, skillFolderLabel } from "../bot-knowledge.js";
 import { schedulerStatus, removeScheduledJob } from "../scheduler.js";
+import { sharingLoss } from "../shared-result-limits.js";
+import { publishedBy } from "../shared-results.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "../machine-policy.js";
 import { discardStagedAttachments, stageAttachmentsFromPaths } from "../attachments.js";
 import { restoredMessages, showHistory } from "./history-view.js";
@@ -178,10 +180,12 @@ export function installCommandHandlers(ctx) {
       if (!job.schedule) return `${job.name} already runs on demand. Manage the bot from its profile.`;
       return `Removed the schedule for ${updateBot(job.id, { schedule: null }).name}. The bot can still run on demand.`;
     }
+    let shared = [];
+    try { shared = publishedBy()(job.id); } catch { /* the task is removed all the same */ }
     const removed = removeScheduledJob(job.id, (_, target) => {
       if (isBotJob(target)) throw new Error("This task became a bot. Review its schedule again.");
     });
-    return `Removed ${removed.name}.`;
+    return [`Removed ${removed.name}.`, sharingLoss(shared)].filter(Boolean).join(" ");
   }
 
   // In the desktop the selected bot owns this list, including Gizmo

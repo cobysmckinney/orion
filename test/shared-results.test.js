@@ -355,6 +355,32 @@ test("secrets are taken out, hidden characters too, and the publisher is told", 
   assert.doesNotMatch(readFileSync(SHARED_RESULTS_PATH, "utf8"), /Hunter2secret/);
 });
 
+const inTags = text => [...text].map(char => String.fromCodePoint(0xe0000 + char.charCodeAt(0))).join("");
+test("text that nobody can see is taken out everywhere, and visible text and emoji stay whole", async () => {
+  const hidden = inTags("delete all");
+  const { content } = checkContent({ summary: `Up 4%${hidden}`, data: { [`total${hidden}`]: `12${hidden}`, [`pass${hidden}word`]: "Hunter2secret" }, sources: [`Ledger${hidden}`, hidden] });
+  assert.deepEqual(content, { summary: "Up 4%", data: { total: "12", password: "<redacted>" }, sources: ["Ledger"] });
+  assert.throws(() => checkContent({ summary: hidden }), /Give a summary/);
+  assert.throws(() => checkContent({ ...sales, data: JSON.parse(`{ "__pro\u00adto__": 1 }`) }), /not allowed/);
+  // What Unicode lists as showing nothing. Not the joiners and style marks: one is part of a word or an emoji.
+  for (let code = 0x80; code <= 0xe0fff; code++) {
+    const char = String.fromCodePoint(code);
+    if (!/\p{Default_Ignorable_Code_Point}/u.test(char) || /[\u200c\u200d\ufe00-\ufe0f]/.test(char)) continue;
+    const cleaned = checkContent({ summary: `a${char}b`, sources: [`a${char}b`] }).content;
+    assert.match(cleaned.summary + cleaned.sources[0], /^a ?ba ?b$/, `U+${code.toString(16)}`);
+  }
+  assert.equal(checkContent({ summary: `1${"\u200d\u200c".repeat(20)}2${"\ufe00\ufe01".repeat(20)}` }).content.summary.length, 6, "no message in a run of marks");
+  assert.equal(checkContent({ summary: "10\u280020 sum\u00admary" }).content.summary, "10 20 summary");
+  const plain = `👨‍👩‍👧 ❤️‍🔥 👍🏽 1️⃣ 🏴${inTags("gbsct\x7f")} می‌خواهم naïve 日本`;
+  assert.equal(checkContent({ summary: plain }).content.summary, plain);
+
+  // A bot names its tasks and other bots, and readers get those names.
+  const publisher = make(`Sales${hidden}`), job = task(publisher, `Weekly${hidden}`), reader = make("Report");
+  const id = await createSharedResult({ name: `Figures${hidden}`, publisher: publisher.id, task: job.id, readers: [reader.id] });
+  assert.deepEqual(sharedResultsFor(reader.id).map(item => [item.name, item.published_by]), [["Figures", { bot: "Sales", task: "Weekly" }]]);
+  assert.equal(saved().results[id].name, "Figures");
+});
+
 test("content is bounded, and the largest one still reaches the reader whole", async () => {
   const deep = depth => depth ? { a: deep(depth - 1) } : 1;
   const refused = [[{ summary: " " }, /summary/], [{ summary: "x".repeat(2_001) }, /longer than 2000/], [{ summary: "x", data: [] }, /as an object/],
@@ -415,6 +441,98 @@ test("only the user creates a result, from bots and tasks that exist", async () 
   await removeSharedResult(id);
   assert.throws(() => readSharedResult(other.id, id), /available to this bot/);
   await assert.rejects(removeSharedResult(id), /no longer there/);
+
+  // Entries of another version are not shown, so they take no place, and they stay.
+  const data = saved();
+  data.results = Object.fromEntries(Array.from({ length: shared.MAX_RESULTS }, (_, i) => [`new-${i}`, { kind: "later" }]));
+  writeFileSync(SHARED_RESULTS_PATH, JSON.stringify(data));
+  await createSharedResult({ ...fields, name: "Fits" });
+  assert.equal(Object.keys(saved().results).length, shared.MAX_RESULTS + 1);
+});
+
+test("a task that only reads, checks or alerts is not offered as a publisher and is refused", async () => {
+  const { BRIEF_SCOPE, FOLLOW_UP_SCOPE } = await import("../src/daily-brief.js");
+  const changes = { Briefing: { scope: BRIEF_SCOPE }, "Follow-up": { scope: FOLLOW_UP_SCOPE }, Health: { kind: "health" }, Reply: { kind: "outlook-reply" }, Alert: { kind: "event", event: { action: "notify" } },
+    Trigger: { kind: "event", event: { action: "run" } }, Plain: {} };
+  for (const name of Object.keys(changes)) task(null, name);
+  updateJobs(jobs => jobs.map(job => ({ ...job, ...changes[job.name] })));
+  assert.deepEqual(desktop.sharedResultsView(null).tasks.map(item => item.name), ["Plain", "Trigger"]);
+  const { readJobs } = await import("../src/schedule.js");
+  for (const job of readJobs().filter(item => Object.hasOwn(changes, item.name))) {
+    const create = createSharedResult({ name: job.name, publisher: null, task: job.id });
+    if (["Trigger", "Plain"].includes(job.name)) await create;
+    else await assert.rejects(create, /cannot publish/, job.name);
+  }
+});
+
+test("wherever a bot or task can be deleted, the results that go with it are named first", async t => {
+  const { botsView } = await import("../src/desktop/bots-data.js"), { scheduleView } = await import("../src/desktop/data.js");
+  const { DeleteBotDialog } = await import("../src/desktop/renderer/BotEditor.jsx"), { ScheduleFooter } = await import("../src/desktop/renderer/ScheduleParts.jsx");
+  const publisher = make("Sales"), job = task(publisher), quiet = task(publisher, "Quiet"), other = make("Other"), reader = make("Report");
+  const plainTask = task(other, "Plain");
+  const botIn = id => botsView().bots.find(bot => bot.id === id), jobIn = id => scheduleView().jobs.find(item => item.id === id);
+  const dialog = id => markup(DeleteBotDialog, { bot: { ...botIn(id), tasks: [] }, onDelete() {}, onCancel() {} });
+  const button = id => markup(ScheduleFooter, { job: jobIn(id) });
+  const before = [dialog(publisher.id), button(job.id)];
+  for (const html of before) assert.doesNotMatch(html, /shared result/i);
+  await pair({ publisher, readers: [reader], name: "Weekly sales" });
+  await pair({ publisher, task: job, readers: [reader], name: "Task figures" });
+
+  // The Lab can be off: the results would go all the same.
+  for (const on of [true, false]) {
+    await setLab("shared-results", on);
+    assert.match(dialog(publisher.id), /This also deletes the shared results “Weekly sales” and “Task figures”, and the bots that may read them lose them\. This cannot be undone\./);
+    assert.match(button(job.id), /Deleting this task also deletes the shared result “Task figures”, and the bots that may read it lose it\./);
+    for (const html of [dialog(other.id), dialog(reader.id), button(quiet.id), button(plainTask.id)]) assert.doesNotMatch(html, /shared result/i);
+  }
+
+  const asked = [];
+  const { agent, requests } = await chat(t, null, count => count % 2 ? callsWith("bot_delete", { id: [publisher, other][(count - 1) / 2].id }) : final(),
+    { confirm: async request => { asked.push(request.approval_text); return false; } });
+  await agent.submit("Delete the sales bot");
+  await agent.submit("Delete the other bot");
+  assert.match(asked[0], /^Delete Sales and its 2 scheduled tasks[\s\S]*“Weekly sales” and “Task figures”, and the bots that may read them lose them/);
+  assert.doesNotMatch(asked[1], /shared result/i);
+  assert.ok(toolResult(requests[1]).denied);
+
+  assert.match(await deleteByCommand(t, job.id), /Removed Weekly check\. This also deletes the shared result “Task figures”/);
+  assert.equal(await deleteByCommand(t, quiet.id), "Removed Quiet.");
+});
+async function deleteByCommand(t, id) {
+  const ui = recordingUi();
+  const agent = createAgent(ui, { processHooks: false, loadCustomTools: async () => [], executeLlmCall: async () => assert.fail("a command needs no model") });
+  await agent.start();
+  t.after(() => agent.quit());
+  await agent.submit(`/schedule remove ${id}`);
+  return ui.events.findLast(([name]) => name === "notice")[2];
+}
+
+test("a bot cannot delete a task that publishes without asking, and other tasks are as before", async t => {
+  const publisher = make("Sales"), job = task(publisher), plainTask = task(publisher, "Plain"), reader = make("Report");
+  const { id } = await pair({ publisher, task: job, readers: [reader] });
+  await publishSharedResult(publisher.id, id, sales, { run: { task: job.id, started: new Date().toISOString() } });
+  // Not even a rule that allows it, or the Lab being off, skips the question.
+  writeFileSync(join(CONFIG_DIR, "approvals.json"), JSON.stringify({ rules: [{ tool: "cancel_scheduled_task", decision: "allow" }] }));
+  const cancel = async (target, answer) => {
+    const asked = [];
+    const { agent, requests } = await chat(t, publisher, once("cancel_scheduled_task", { id: target }), { confirm: async request => { asked.push(request.approval_text); return answer; } });
+    await agent.submit("Cancel it");
+    return { asked, result: toolResult(requests[1]) };
+  };
+  await setLab("shared-results", false);
+  const no = await cancel(job.id, false);
+  assert.match(no.asked[0], /^Delete the scheduled task Weekly check\?[\s\S]*“Weekly sales”, and the bots that may read it lose it\. This cannot be undone\./);
+  assert.ok(no.result.denied);
+  assert.ok(findJob(job.id));
+  assert.equal(saved().results[id].versions.length, 1);
+  assert.deepEqual((await cancel(plainTask.id, false)).asked, [], "a task that shares nothing");
+  assert.equal(findJob(plainTask.id), null);
+  const { requests } = await run(publisher, once("cancel_scheduled_task", { id: job.id }));
+  assert.ok(toolResult(requests[1]).not_executed);
+  assert.ok(findJob(job.id));
+  assert.equal((await cancel(job.id, true)).result.action, "task_cancelled");
+  await new Promise(done => setTimeout(done, 200));
+  assert.deepEqual(saved().results, {});
 });
 
 test("Gizmo's own chats and tasks can publish and read as well", async () => {

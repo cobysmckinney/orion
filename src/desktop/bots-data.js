@@ -29,6 +29,7 @@ import { listSessions } from '../sessions.js';
 import { desktopTask, schedulerView, shortText, jobModeView, jobTimingView } from './data.js';
 import { reportHistory, markResultsSeen, retainedStarts, taskHistory, RECENT_REPORTS } from './run-summaries.js';
 import { reportView } from './run-summary-reader.js';
+import { sharingFields } from './shared-results.js';
 import { MORNING_BRIEFING } from '../daily-brief.js';
 import { addBriefingSkill, briefingOptions, hasBriefingSkill } from './briefing-starter.js';
 
@@ -248,7 +249,7 @@ function notebookView(id) {
   return { notebook: info.text, notebookRevision: info.revision, notebookUpdated: info.updated, notebookHasPrevious: info.hasPrevious };
 }
 
-function botView(bot, jobs, history, folders) {
+function botView(bot, jobs, history, folders, sharing) {
   const mission = missionResults(bot, history);
   const unreadReports = jobs.reduce((n, job) => n + (job.ownerBotId === bot.id ? history.get(job.id).newResults : 0), mission.newResults);
   const specialty = savedSpecialty(bot.specialty);
@@ -271,7 +272,7 @@ function botView(bot, jobs, history, folders) {
     ...jobTimingView(bot), computer: computerSettings(bot), locations, ...(folderUnavailable && { folderUnavailable }),
     lastStatus: bot.last_status, lastError: typeof bot.last_error === 'string' ? bot.last_error : null,
     lastSession: history.get(bot.id).lastSession, runs: bot.runs ?? 0, createdAt: bot.created_at ?? null, ...jobModeView(bot),
-    ...(hasBotProfile(bot.computer?.key) ? { hasPrivateBrowser: true } : {}),
+    ...sharing(bot.id), ...(hasBotProfile(bot.computer?.key) ? { hasPrivateBrowser: true } : {}),
     ...notebookView(bot.id),
     recentRuns: recentBotReports(bot.id, jobs, history), teachPrompt: botTeachPrompt(),
     ...mission, unreadReports,
@@ -286,8 +287,8 @@ export function botsView(prepared) {
   try {
     const jobs = readJobs();
     const history = reportHistory(jobs.filter(ownerOf), prepared);
-    const folders = new Map();
-    bots = { bots: listBots(jobs).map(bot => botView(bot, jobs, history, folders)), mainNotebook: notebookView(MAIN_BOT_IDENTITY.id) };
+    const folders = new Map(), sharing = sharingFields();
+    bots = { bots: listBots(jobs).map(bot => botView(bot, jobs, history, folders, sharing)), mainNotebook: notebookView(MAIN_BOT_IDENTITY.id) };
   }
   catch (error) { bots = { bots: [], error: error.message }; }
   return { scheduler: schedulerView(), ...bots, limits, workspace: process.cwd() };

@@ -339,6 +339,8 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   and tasks by id and creation time, and the run comes from the host
   (`access.run`), never from arguments. A reader gets the published content
   only, marked as untrusted data from another bot. Publishing starts nothing.
+  Deleting a bot or task deletes what it publishes: every place that offers
+  it names those results first (sharingLoss), and a tool always asks.
 - Self-contained capabilities (shell session, health, remote hosts, the CSV
   batch ledger, ...) are feature modules in src/features/; the contract is in
   src/features/index.js. A feature reaches dispatch, sessions and recovery only

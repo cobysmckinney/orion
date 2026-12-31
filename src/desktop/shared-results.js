@@ -2,11 +2,10 @@
 // what it may read, and the user's choices about both. The window names a
 // result, a bot or a task by id. src/shared-results.js looks each one up.
 import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
-import { isBotJob, ownerOf } from '../bot-tasks.js';
 import { listBots } from '../bots.js';
 import { isLabOn } from '../labs/store.js';
 import { readJobs } from '../schedule.js';
-import { createSharedResult, removeSharedResult, setSharedExpiry, setSharedReader, SHARED_RESULTS_LAB, sharedResultsList } from '../shared-results.js';
+import { createSharedResult, publishedBy, publishingTasks, removeSharedResult, setSharedExpiry, setSharedReader, SHARED_RESULTS_LAB, sharedResultsList } from '../shared-results.js';
 
 const idOf = owner => owner === MAIN_BOT_IDENTITY.id ? null : owner;
 const expiry = (entry, item) => entry.expires_hours === null ? null : new Date(Date.parse(item.published) + entry.expires_hours * 3_600_000).toISOString();
@@ -28,7 +27,15 @@ export function sharedResultsView(botId) {
     readers: readers.map(idOf), expiresHours: entry.expires_hours,
     latest: latest && { version: latest.version, published: latest.published, expires: expiry(entry, latest) },
   })).filter(result => result.publishes || result.readers.includes(botId) || (!result.publisher && botId === null));
-  return { bots, results, tasks: jobs.filter(job => !isBotJob(job) && ownerOf(job) === botId).map(({ id, name }) => ({ id, name })) };
+  return { bots, results, tasks: publishingTasks(botId, jobs).map(({ id, name }) => ({ id, name })) };
+}
+
+// id => { sharedResults: names } for a bot or task that publishes, else {}.
+// Its Delete button names them. A file that cannot be read now hides no list.
+export function sharingFields() {
+  let names;
+  try { names = publishedBy(); } catch { return () => ({}); }
+  return id => { const sharedResults = names(id); return sharedResults.length ? { sharedResults } : {}; };
 }
 
 // The kept versions, newest first, exactly as other bots get them.

@@ -32,8 +32,10 @@ import { readScheduledResult } from "../task-results.js";
 import { assessEvent, watchEvent, watchEventDefinition } from "../event-tool.js";
 import { eventLabel, isEventTask } from "../event-task.js";
 import { RUNS_KEPT_PER_JOB } from "../run-report-text.js";
-import { readJobs, SCHEDULE_TOOL_DEFINITIONS, scheduleTaskTool, listScheduledTasksTool, cancelScheduledTaskTool, updateScheduledTaskTool, jobModeFromChat, newJobApproval, assessTaskTiming } from "../schedule.js";
+import { findJob, readJobs, SCHEDULE_TOOL_DEFINITIONS, scheduleTaskTool, listScheduledTasksTool, cancelScheduledTaskTool, updateScheduledTaskTool, jobModeFromChat, newJobApproval, assessTaskTiming } from "../schedule.js";
 import { removeScheduledJob } from "../scheduler.js";
+import { sharingLoss } from "../shared-result-limits.js";
+import { publishedBy } from "../shared-results.js";
 import { botChatField } from "./session-fields.js";
 import { toolDefinition as definition, param } from "./tool-definition.js";
 
@@ -126,8 +128,9 @@ const definitions = [
       const bot = requireBot(args.id);
       const check = botRemovalCheck(bot);
       const count = check();
+      const loss = sharingLoss(publishedBy()(bot.id));
       deletionReviews.set(args, check);
-      return { approval_text: `Delete ${bot.name} and its ${count} scheduled ${count === 1 ? "task" : "tasks"}? Its notebook, personal skills, memories, trackers and run records will also be removed. Saved messages stay on disk.` };
+      return { approval_text: `Delete ${bot.name} and its ${count} scheduled ${count === 1 ? "task" : "tasks"}? Its notebook, personal skills, memories, trackers and run records will also be removed. Saved messages stay on disk.${loss && `\n\n${loss}`}` };
     },
   }),
 ];
@@ -136,6 +139,15 @@ definitions[0].approvalDetail = (args = {}, context) => {
   const specialty = checkSpecialty(args.specialty === undefined ? "" : args.specialty) ||
     templateSpecialty(args.mission) || (args.suggest_specialty === true ? suggestionNotice : "");
   return newJobApproval({ name: args.name, schedule: args.schedule, instruction: args.mission, specialty }, context);
+};
+// Deleting a task that publishes takes its shared results from other bots, so
+// the user always confirms it. Any other task follows the approval rules.
+const cancelTask = {
+  approval: args => (publishedBy()(args.id).length ? "always" : undefined),
+  approvalDetail: args => {
+    const loss = sharingLoss(publishedBy()(args.id));
+    return loss ? { approval_text: `Delete the scheduled task ${findJob(args.id)?.name ?? args.id}?\n\n${loss}` } : null;
+  },
 };
 // Subagents never create, change, run or delete bots (src/features/index.js).
 for (const entry of definitions) if (entry.function.name !== "bot_list" && entry.function.name !== "bot_get") entry.subagents = false;
@@ -460,7 +472,7 @@ export default {
     about: "Create and change bots, scheduled tasks and event triggers, and read their results.",
   },
   // One-off scheduled tasks share the bots' schedule store and tool group.
-  definitions: [...definitions, ...SCHEDULE_TOOL_DEFINITIONS],
+  definitions: [...definitions, ...SCHEDULE_TOOL_DEFINITIONS.map(entry => entry.function.name === "cancel_scheduled_task" ? { ...entry, ...cancelTask } : entry)],
   readOnly: ["bot_list", "bot_get", "list_scheduled_tasks", "read_scheduled_result"],
   handlers: { ...handlers, list_scheduled_tasks: listScheduledTasksTool, read_scheduled_result: readScheduledResult },
   assess: Object.fromEntries(UNATTENDED_REFUSED.map(name => [name, (args, options) =>

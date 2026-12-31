@@ -24,7 +24,7 @@ import { orion, botChatAfterSave, FOLDER_SETTINGS, libraryOwnerProps } from './b
 
 const api = window.orion;
 
-function BotDetails({ bot, section, profile, skills, memory, trackers, refresh, onComputer, onFolder, onEditTask, children }) {
+function BotDetails({ bot, section, profile, skills, memory, trackers, refresh, onComputer, onFolder, onEditTask, onShared, children }) {
   const [chosen, setTab] = useState(section);
   const sharing = useSharedResultsLab(api, refresh);
   const [visited, setVisited] = useState([section]);
@@ -57,7 +57,7 @@ function BotDetails({ bot, section, profile, skills, memory, trackers, refresh, 
     {visited.includes('skills') && <div hidden={tab !== 'skills'}>{skills}</div>}
     {visited.includes('memory') && <div hidden={tab !== 'memory'}>{memory}</div>}
     {visited.includes('trackers') && <div hidden={tab !== 'trackers'}>{trackers}</div>}
-    {sharing && visited.includes('shared') && <div hidden={tab !== 'shared'}><SharedResults api={api} bot={bot} botId={primary ? null : bot.id} refresh={refresh} /></div>}
+    {sharing && visited.includes('shared') && <div hidden={tab !== 'shared'}><SharedResults api={api} bot={bot} botId={primary ? null : bot.id} refresh={refresh} onChanged={onShared} /></div>}
     {visited.includes('tools') && <div hidden={tab !== 'tools'}><StartingTools api={api} bot={bot} refresh={refresh} /></div>}
     <div hidden={tab !== 'computer'}><FolderSettings api={api} bot={bot} active={tab === 'computer'} onSave={onComputer} onFolder={onFolder} /></div>
     {tab === 'tasks' && <>
@@ -205,7 +205,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit, onS
           onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => onEdit(target, 'delete')} onInstructionsChanged={bots.reload} />;
     if (target === 'new' || ['duplicate', 'appearance'].includes(section)) return form;
     const library = libraryOwnerProps(profile.id, onLibraryChanged);
-    return <BotDetails key={profile.id} bot={profile} section={section} profile={form} refresh={refresh} onComputer={act} onFolder={botFolder} onEditTask={editTask}
+    return <BotDetails key={profile.id} bot={profile} section={section} profile={form} refresh={refresh} onComputer={act} onFolder={botFolder} onEditTask={editTask} onShared={() => { bots.reload(); tasks.reload(); }}
       skills={<SkillsPage embedded owner={profile} {...library} refresh={refresh} onError={onError} onCompose={onCompose} />}
       memory={<MemoryPage embedded {...library} directory={bots} refresh={refresh} onError={onError} onOpenSession={onOpenSession} />}
       trackers={<Trackers api={api} botId={library.botId} refresh={refresh} />}>

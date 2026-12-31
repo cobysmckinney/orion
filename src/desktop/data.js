@@ -23,6 +23,7 @@ import { reportView } from './run-summary-reader.js';
 import { keepSystemFolder, savedSystemFolder, useHomeFolder } from '../saved-folder.js';
 export { newResultCount } from './run-summaries.js';
 import { schedulerStatus, removeScheduledJobAsync } from '../scheduler.js';
+import { sharingFields } from './shared-results.js';
 import { canWaitForSignIn, waitsForSignIn } from '../sign-in-wait.js';
 import { waitingEntries } from '../waiting-store.js';
 import { checkNotificationMode, notificationMode, recurringTask } from '../task-notifications.js';
@@ -213,7 +214,7 @@ export function jobTimingView(job, policy = machinePolicy()) {
     waitingForNetwork: !paused && isWaitingForNetwork(job), ...(paused ? { runsDisabled: true } : {}) };
 }
 
-function jobView(job, history, jobs, waits) {
+function jobView(job, history, jobs, waits, sharing) {
   const { names, recent, lastSession } = history;
   const systemFolder = savedSystemFolder(job);
   return {
@@ -228,7 +229,7 @@ function jobView(job, history, jobs, waits) {
     lastStatus: job.last_status, lastError: typeof job.last_error === 'string' ? job.last_error : null, lastSession, runs: job.runs ?? 0,
     lastReport: (recent.get(names[0])?.report ?? '').slice(0, 1_500), recentRuns: [...recent.values()],
     ...taskHistory(history), createdAt: job.created_at ?? null,
-    ...jobModeView(job), ...(job.kind ? directJobView(job, jobs) : {}),
+    ...jobModeView(job), ...sharing(job.id), ...(job.kind ? directJobView(job, jobs) : {}),
   };
 }
 
@@ -248,8 +249,8 @@ function readJobViews(prepared) {
     const jobs = readJobs();
     const tasks = jobs.filter(job => !isBotJob(job));
     const history = reportHistory(tasks, prepared);
-    const waits = waitingEntries();
-    return { jobs: tasks.map(job => jobView(job, history.get(job.id), jobs, waits)) };
+    const waits = waitingEntries(), sharing = sharingFields();
+    return { jobs: tasks.map(job => jobView(job, history.get(job.id), jobs, waits, sharing)) };
   }
   catch (error) { return { jobs: [], error: error.message }; }
 }

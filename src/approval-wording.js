@@ -88,6 +88,11 @@ export const EFFECT_LIMITS = Object.freeze({ what: 300, where: 400, undo: 200, r
 const hiddenCode = (code) => code <= 0x1f || (code >= 0x7f && code <= 0x9f) || (code >= 0x200b && code <= 0x200f)
   || (code >= 0x2028 && code <= 0x202e) || (code >= 0x2060 && code <= 0x2069) || code === 0xfeff;
 
+// What else looks blank or like nothing at all: tag characters, soft hyphens,
+// fillers and old format marks. Text in them reaches a model while nobody
+// sees it. The two joiners and the style marks of emoji are not among them.
+export const BLANKS = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u206a-\u206f\u2800\u3164\uffa0\ufff0-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/gu;
+
 // One line of plain text: control, line and direction-changing characters
 // become spaces (a right-to-left override could make a file name read as
 // something else), runs of white space become one, and long text ends in "…".
