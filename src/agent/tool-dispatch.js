@@ -31,6 +31,7 @@ import { featurePreflight, featureToolLocation, assessFeatureTool, prepareFeatur
   FEATURE_UNRECORDED_TOOLS, ownToolArgs } from "../features/index.js";
 import { imageMessageForFile } from "../agent-tools.js";
 import { onlyLooked } from "../read-only-commands.js";
+import { noteFailedEdit, settleEdits } from "./written-files.js";
 import { isFailedLook, noteFailedLook } from "../failed-looks.js";
 
 export const DELEGATE_TOOL_NAME = "delegate_task";
@@ -920,8 +921,12 @@ export function installToolDispatch(ctx) {
   // failing exit code, but the command could not have changed anything: it
   // leaves no unfinished change behind. A command Gizmo does not know to be
   // a look (npm test, a script) that failed still does.
+  // Nobody reads along in an unattended run, so there only a look that
+  // simply found nothing counts: one that says what went wrong (no such file,
+  // permission denied) is a source the report does not have.
   async function failedWhileLooking(tool, result, signal) {
     if (tool.name !== "run_shell" || result?.error || typeof result?.exit_code !== "number" || toolResultState(result, tool) !== "failed") return false;
+    if (isHeadless() && (result.exit_code !== 1 || result.stderr?.trim())) return false;
     try { return await onlyLooked(tool.args?.command, { signal }); } catch { return false; }
   }
   const onlyRead = (turn, tool) => isFailedLook(tool) || readOnly(turn, tool);
@@ -942,8 +947,10 @@ export function installToolDispatch(ctx) {
       const reading = readOnly(turn, tool);
       if (!reading) turn.current.acted = true;
       if (!reading && !result.not_executed && !failedToolState(toolResultState(result, tool))) ctx.dependencies?.doneSteps?.note(tool);
-      turn.taskEvidence.record(tool.name, tool.args, result, reading ? "read-only" : "mutating", actionIds.get(tool), tool.id,
+      const action = turn.taskEvidence.record(tool.name, tool.args, result, reading ? "read-only" : "mutating", actionIds.get(tool), tool.id,
         reading ? inspectionKey(turn, tool) : null);
+      if (tool.name === "edit_file") noteFailedEdit(action, tool.args);
+      if (!reading) settleEdits(ctx.activeTaskEvidence ?? turn.taskEvidence);
       // A subagent's read can verify an action in the parent record. Notify
       // task-wide features from the root as soon as the observation lands.
       notifyFeatureEvidence(ctx.featureStates, ctx.activeTaskEvidence ?? turn.taskEvidence, hookContext({ signal: turn.signal }));

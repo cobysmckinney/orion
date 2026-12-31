@@ -579,7 +579,7 @@ export function deletePathTool(args = {}, { signal } = {}) {
     }
   }
   // A link holds nothing to get back, and a trash may follow it.
-  if (trashAvailable() && !stats.isSymbolicLink()) return trashPath(target, stats, { recursive, empty });
+  if (trashAvailable() && !stats.isSymbolicLink()) return trashPath(target, stats, empty);
   return deletePermanently(target, stats, recursive);
 }
 
@@ -590,14 +590,15 @@ const deleted = (target, stats) => ({
   size_bytes: stats.isDirectory() ? null : stats.size,
 });
 
-async function trashPath(target, stats, { recursive, empty }) {
+async function trashPath(target, stats, empty) {
   try {
     await moveToTrash(target);
     return { ...deleted(target, stats), moved_to: TRASH_NAME };
   } catch (error) {
     // One file goes as it always did. A whole folder is too much to lose for
-    // good when the user expects to find it again.
-    if (!stats.isDirectory() || empty) return deletePermanently(target, stats, recursive);
+    // good when the user expects to find it again, so an empty one is removed
+    // only while it still is empty.
+    if (!stats.isDirectory() || empty) return deletePermanently(target, stats, false);
     return { path: target, error: `The folder could not be moved to the ${TRASH_NAME} (${error.message}). ` +
       "Look at the folder before anything else. Deleting it for good needs a shell command the user approves.", ...failureField(error) };
   }

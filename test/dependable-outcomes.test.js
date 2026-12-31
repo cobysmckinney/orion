@@ -61,12 +61,23 @@ test("only commands that can change nothing count as a look", async () => {
   for (const command of ["rg missing src", "git diff --quiet", "git -C app grep missing", "ls nowhere | head", "diff a b"]) {
     assert.equal(await onlyLooked(command, { platform: "linux" }), true, command);
   }
-  for (const command of ["npm test", "git push", "git commit -m x", "git -c alias.x=!id x", "git diff --output=x", "git grep -Oless x", "rg --pre ./run x", "diff a b > c",
+  for (const command of ["npm test", "git push", "git commit -m x", "git -c alias.x=!id x", "git diff --output=x", "git grep -Oless x", "git grep -nOless x", "git diff $OPTS", "rg foo $OPTS", "git show --textconv x",
+    "cat < /dev/tcp/host/80", "cat </dev/t\"cp\"/host/80", "cat < $FILE", "getent hosts x", "lsof -i @h", "rpm -qp http://host/x", "ss -t", "rg --pre ./run x", "diff a b > c",
     "grep x y; rm y", "cat $(touch z)", "./check.sh", "", null]) {
     assert.equal(await onlyLooked(command, { platform: "linux" }), false, String(command));
   }
-  for (const [command, looks] of [["rg missing src", true], ["git.exe status", true], ["findstr /i missing a.txt", true], ["git push", false]]) {
+  for (const [command, looks] of [["rg missing src", true], ["git.exe status", true], ["findstr /i missing a.txt", true], ["git push", false],
+    ['rg "two words|other" src', true], ['git -C "C:\\My files\\repo" status', true], ['findstr /c:"two words" a.txt', true],
+    ['git -C "C:\\My files\\repo" push --force', false], ['git diff "--output=C:\\x"', false], ['rg "--pre=cmd" x', false],
+    ['rg "a b\\" "c --pre=cmd"', false], ["rg a,--pre=cmd", false], ["rg --% --pre=cmd", false], ["rg \u201cx --pre=cmd\u201d", false],
+    ["rg x \\\\host\\share", false], ["rg x //host/share", false], ["git log | rm x", false]]) {
     assert.equal(await onlyLooked(command, { platform: "win32" }), looks, command);
+  }
+  const parsed = (...names) => async () => ({ available: true, ok: true, commands: names.map(name => ({ name, elements: [] })) });
+  for (const [command, looks, ...names] of [["Get-Content missing.txt | Select-Object -First 1", true, "Get-Content", "Select-Object"],
+    ["Get-Content \\\\host\\share\\a.txt", false, "Get-Content"], ["ping host", false, "ping"], ["nslookup host", false, "nslookup"],
+    ["Test-NetConnection host", false, "Test-NetConnection"], ["Resolve-DnsName host", false, "Resolve-DnsName"]]) {
+    assert.equal(await onlyLooked(command, { platform: "win32", parse: parsed(...names) }), looks, command);
   }
   // What a read-only host may run has not grown.
   for (const command of ["rg x", "git status", "cd /tmp", "diff a b"]) assert.ok(bashReadOnlyProblem(command), command);
@@ -104,6 +115,25 @@ test("a failed edit that a later step carried out is settled", async t => {
   assert.equal(readFileSync(path, "utf8"), "size = 2\n");
   assert.deepEqual(outcomes(), ["Finished"]);
   assert.ok(validTaskEvidence(agent.sessionSnapshot().taskEvidence));
+});
+
+test("a different edit of the same file does not settle the one that failed", async t => {
+  const path = join(workspace, "product.txt");
+  writeFileSync(path, "price = 1\ntitle = Old\n");
+  const { agent, outcomes } = await start(t, [callsWith("edit_file", { path, old_str: "price: 1", new_str: "price = 2" }),
+    callsWith("edit_file", { path, old_str: "title = Old", new_str: "title = New" }), final("Both are done."), final("Both are done."), final("Both are done.")]);
+  await agent.submit("Set the price to 2 and the title to New");
+  assert.equal(readFileSync(path, "utf8"), "price = 1\ntitle = New\n");
+  assert.ok(!["Verified", "Finished"].includes(outcomes()[0]), outcomes()[0]);
+});
+
+test("a failed edit that a corrected edit carried out is settled", async t => {
+  const path = join(workspace, "corrected.txt");
+  writeFileSync(path, "price = 1\n");
+  const { agent, outcomes } = await start(t, [callsWith("edit_file", { path, old_str: "price: 1", new_str: "price = 2" }),
+    callsWith("edit_file", { path, old_str: "price = 1", new_str: "price = 2" }), final("Done.")]);
+  await agent.submit("Set the price to 2");
+  assert.deepEqual(outcomes(), ["Verified"]);
 });
 
 test("a failed edit stays open when nothing changed the file", async t => {

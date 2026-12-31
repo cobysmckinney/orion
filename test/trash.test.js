@@ -53,6 +53,14 @@ test("a folder that cannot go to the trash is not deleted, and one file still is
   assert.equal(existsSync(file), false);
 });
 
+test("a file that turns up in an empty folder while the trash fails is kept", async () => {
+  const folder = join(workspace, "was-empty");
+  mkdirSync(folder);
+  useTrash({ trashItem: async () => { writeFileSync(join(folder, "new.txt"), "just saved"); throw new Error("busy"); } });
+  assert.ok((await deletePathTool({ path: folder, recursive: true })).error);
+  assert.equal(readFileSync(join(folder, "new.txt"), "utf8"), "just saved");
+});
+
 test("an item the trash left in place is not reported as deleted", async () => {
   useTrash({ trashItem: async () => {} });
   const folder = tree("still-there");
@@ -64,6 +72,7 @@ test("a link is removed itself and its target stays", async () => {
   useTrash({ trashItem: async () => assert.fail("a link never goes to the trash") });
   const target = tree("linked-target"), link = join(workspace, "link");
   symlinkSync(target, link, "junction");
+  assert.match(approvalEffect({ name: "delete_path", args: { path: link } }, {}).undo, /^Cannot be undone: the link/);
   assert.equal((await deletePathTool({ path: link, recursive: true })).error, undefined);
   assert.equal(existsSync(link), false);
   assert.ok(existsSync(join(target, "inner", "notes.txt")));

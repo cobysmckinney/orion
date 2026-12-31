@@ -70,6 +70,7 @@ export function openActionsNotice(outcome, open) {
   return `Not checked yet: ${describeActions(open)}. Read the result back before relying on it.`;
 }
 
+const asksQuestion = text => /[?？؟]["')\s]*$/.test(text) && !/^\W*(?:please|(?:can|could|will|would) you)\b/i.test(text);
 const RECORDED_FAILURES = new Set(["failed", "not_executed"]);
 
 // What a saved session may hold (src/sessions.js). The root frame compacts
@@ -167,9 +168,10 @@ export function installRootFrame(ctx) {
     if (added.length) message.tool_groups = added;
   }
 
-  // A message sent after a task ended with a failed step can be about
+  // A question asked after a task ended with a failed step can be about
   // something else. Remember what was already open then: a reply that tries
-  // no change of its own is not judged by it (leftOpen).
+  // no change of its own is not judged by it (leftOpen). A request for the
+  // step itself ("please fix it now", "can you fix it?") still is.
   function openBefore() {
     const open = openActions(ctx.activeTaskEvidence);
     return open.length && open.every(action => RECORDED_FAILURES.has(action.state))
@@ -183,7 +185,7 @@ export function installRootFrame(ctx) {
   }
 
   async function runTurn(text, current, { attachments, attachmentText, accepted, board, independent, direction, quote, authoring, plain }, linkedTaskId = null) {
-    if (linkedTaskId && plain && !ctx.isHeadless() && !isContinuation(text)) current.earlier = openBefore();
+    if (linkedTaskId && plain && !ctx.isHeadless() && asksQuestion(text) && !isContinuation(text)) current.earlier = openBefore();
     // Only an explicit host-validated link carries obligations across turns.
     // New tasks retain conversation history, but never inherit prior effects.
     if (linkedTaskId && direction) current.reconsider = reconsideration(ctx.activeTaskEvidence, text);

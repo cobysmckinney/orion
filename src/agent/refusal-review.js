@@ -18,6 +18,9 @@ const chatOnly = /\b(?:(?:in|to|for|as) (?:this |the |your )?(?:chat|answer|resp
 const negative = /\b(?:no|not|never|don't|skip|cancel|without|avoid|instead)\b/;
 const again = /^(?:retry|try(?: (?:it|that|this))? again|ask (?:me )?again|reconsider|i changed my mind|(?:go ahead and )?do (?:it|that)(?: now)?|go ahead)$/;
 
+// Only carrying on says nothing about a refused action.
+const carryOn = /^(?:(?:please|now|ok(?:ay)?|yes)[, ]+)*(?:continue|carry on|keep going|go on|resume|proceed)(?:[, ]+(?:please|now))?[.! ]*$/i;
+
 // Which declined save a message asks for: a test for the proposal, or null.
 function requestedSave(text) {
   const value = text.trim().toLowerCase().replaceAll("’", "'").replace(/[ \t]+/g, " ");
@@ -42,7 +45,7 @@ function requestedSave(text) {
 // What a message from the user reopens, or null: the keys of every action
 // refused before it, and the declined save it asks for, if any.
 export function reconsideration(evidence, text) {
-  if (!evidence.denials.size || isPlanRequest(text) || text.split("\n\n").includes(TASK_PAUSE_TEXT)) return null;
+  if (!evidence.denials.size || isPlanRequest(text) || carryOn.test(text.trim()) || text.split("\n\n").includes(TASK_PAUSE_TEXT)) return null;
   const last = evidence.refusedProposal();
   const matches = last.size ? requestedSave(text) : null;
   return { keys: new Set(evidence.denials), knowledge: matches ? { keys: last, matches } : null };

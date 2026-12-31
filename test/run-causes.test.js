@@ -177,6 +177,15 @@ test("a refused step is settled only when the same action succeeds later", () =>
     [{ cause: "blocked", tool: "browser" }]);
 });
 
+test("a source a command could not read is not a look that found nothing", async () => {
+  const windows = process.platform === "win32";
+  const run = async (command, reply) => (await realRun(create(), step("run_shell", { command, cwd: workspace }), final(reply))).run.outcome;
+  assert.ok(["Blocked", "Partial"].includes(await run(windows ? "Get-Content sales-missing.csv" : "cat sales-missing.csv", "Sales are fine.")));
+  if (windows) return;
+  writeFileSync(join(workspace, "log.txt"), "all quiet\n");
+  assert.equal(await run("grep error log.txt", "No errors."), "Finished");
+});
+
 test("an ordinary page whose address mentions a sign-in is not one that asks for it", async () => {
   const url = "https://docs.example.invalid/sso/setup", tab = "t1", long = "How to set up single sign-on. ".repeat(100);
   const opened = browse({ operation: "open", url }, { ok: true, url, tab });

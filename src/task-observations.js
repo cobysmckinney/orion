@@ -35,6 +35,30 @@ const refusedStep = result => Boolean(!result || result.denied || result.approva
   result.sign_in_required || result.sign_in_expired || result.needs_user);
 const notFound = result => result?.failure === "not_found" || result?.exists === false || [404, 410].includes(result?.http_status ?? result?.status);
 
+const parsedUrl = value => { try { return new URL(value); } catch { return null; } };
+
+// The names one step goes by, the one it failed under first: a command by its
+// text, a browser step by the page it opens or the site its tab is on, any
+// other by its arguments.
+function attempts(tool, result, tabs) {
+  if (tool.name !== "browser") return [`step:${toolOperationKey(tool)}`];
+  const { url, tab = result?.tab } = tool.args ?? {};
+  const shown = parsedUrl(result?.url);
+  if (tab && shown) tabs.set(tab, shown.host);
+  const pages = [parsedUrl(url), shown].filter(Boolean).map(page => `page:${page.href}`);
+  const inTab = `tab:${tab ?? ""}:${tabs.get(tab) ?? ""}`;
+  return url ? [...pages, inTab] : [inTab, ...pages];
+}
+
+// Where a missing page or file can turn up under another address: the same
+// site, or the same file name in another folder.
+function place(tool) {
+  const url = parsedUrl(tool.args?.url);
+  if (url) return `${tool.name}:${url.host}`;
+  const name = String(tool.args?.path ?? tool.args?.filename ?? "").split(/[\\/]/).pop();
+  return name ? `${tool.name}:${name.toLowerCase()}` : null;
+}
+
 // What is left of a run's problems once Gizmo has allowed for ordinary work,
 // for a task that reports what it found and was not asked to watch for
 // changes (src/task-continuity.js):
@@ -42,25 +66,26 @@ const notFound = result => result?.failure === "not_found" || result?.exists ===
 //   gaps    a source that answered, but not in a way that can be compared:
 //           one page of a long list, a cached copy, too many sources
 //   gone    addresses that were not there, when the same tool then found
-//           what it needed somewhere else
+//           the page on the same site, or the file of that name elsewhere
+// A failure is made good only by the same source or command working later.
 function createLeniency() {
   const failed = new Map();
   const gaps = new Map();
   const gone = new Map();
+  const tabs = new Map();
   let refusals = 0, fresh = false;
   return {
-    worked(tool, key) {
+    worked(tool, key, result) {
       fresh ||= Boolean(key);
-      failed.delete(`tool:${tool.name}`);
-      for (const entries of [failed, gaps, gone]) entries.delete(key);
-      for (const entry of gone.values()) if (entry.tool === tool.name) entry.elsewhere = true;
+      for (const id of [key, ...attempts(tool, result, tabs)]) for (const entries of [failed, gaps, gone]) entries.delete(id);
+      const where = place(tool);
+      if (where) for (const entry of gone.values()) if (entry.where === where) entry.elsewhere = true;
     },
     missed(tool, key, result, problem, didFail) {
       if (isFailedLook(tool)) return;
-      // A later command or browser step can put an earlier one right.
-      const id = key && !["run_shell", "browser"].includes(tool.name) ? key : `tool:${tool.name}`;
+      const id = key && !["run_shell", "browser"].includes(tool.name) ? key : attempts(tool, result, tabs)[0];
       if (refusedStep(result)) failed.set(`refused:${++refusals}`, problem);
-      else if (didFail && key && notFound(result)) gone.set(key, { tool: tool.name, elsewhere: false });
+      else if (didFail && key && notFound(result)) gone.set(key, { where: place(tool), elsewhere: false });
       else if (didFail) failed.set(id, problem);
       else {
         fresh = true;
@@ -260,7 +285,7 @@ export function observeTask(start, requiredSources) {
       }
       const didFail = failedRead(result) || failedRead(result?.data) ||
         Boolean(graph && result?.data?.responses?.some(row => failedRead(row) || failedRead(row?.body)));
-      if (!problem && !key) return leniency.worked(tool, null);
+      if (!problem && !key) return leniency.worked(tool, null, result);
       const value = problem ? null : file ? fileReading(file, files, key, tool.args) : reading(tool, result);
       if (value == null) {
         // A fresh read can replace only its own unresolved receipt. A
@@ -272,7 +297,7 @@ export function observeTask(start, requiredSources) {
         else checks.set(key, { problem });
         return;
       }
-      leniency.worked(tool, key);
+      leniency.worked(tool, key, result);
       // Accept the old, argument-specific key when this exact read repeats
       // after an upgrade. Only the new source key goes into the next save.
       if (file && aliases.size < MAX_CHECKS && (tool.args?.path || tool.args?.filename) && sourceKey(tool) === key) {

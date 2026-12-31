@@ -1288,9 +1288,28 @@ test("a wrong address that was then found elsewhere is not a gap, but a source t
 test("a command run again after it failed and a search with no match leave a scheduled report whole", async () => {
   const { noteFailedLook } = await import("../src/failed-looks.js");
   const job = create();
-  assert.equal((await simulate(job, { steps: [command("report --bad", 2), command("report")] })).outcome, "Finished");
+  assert.equal((await simulate(job, { steps: [command("report", 2), command("report")] })).outcome, "Finished");
+  assert.equal((await simulate(job, { steps: [command("report --bad", 2), command("report")] })).outcome, "Partial", "another command proves nothing about it");
   assert.equal((await simulate(job, { steps: [command("report"), command("report --bad", 2)] })).outcome, "Partial");
   const look = command("grep missing log.txt", 1);
   noteFailedLook(look[0]);
   assert.equal((await simulate(job, { steps: [command("report"), look] })).outcome, "Finished");
+});
+
+test("a source that failed stays a gap when a different one worked", async () => {
+  const job = create();
+  const outcome = async (...steps) => (await simulate(job, { steps })).outcome;
+  const file = (path, result) => [{ name: "read_file", args: { path } }, result ?? { content: "text", revision: path }];
+  const missing = { error: "no such file", failure: "not_found" };
+  assert.equal(await outcome(file("sales.csv", missing), file("costs.csv")), "Partial");
+  assert.equal(await outcome(file("sales.csv", missing), file("archive/sales.csv")), "Finished");
+  const site = host => "https://" + host + ".example.invalid/";
+  const open = (host, tab, extra) => [{ name: "browser", args: { operation: "open", url: site(host) } }, { ok: true, url: site(host), tab, ...extra }];
+  const read = (host, tab) => [{ name: "browser", args: { operation: "read", tab } }, { ok: true, url: site(host), tab, offset: 0, text: "page", total_chars: 4 }];
+  const timedOut = { ok: undefined, error: "The page could not be loaded: timeout." };
+  assert.equal(await outcome(open("a", "1", timedOut), open("b", "2"), read("b", "2")), "Partial");
+  assert.equal(await outcome(open("a", "1", timedOut), open("b", "1"), read("b", "1")), "Partial", "the same tab");
+  assert.equal(await outcome(open("a", "1", timedOut), open("a", "1"), read("a", "1")), "Finished");
+  assert.equal(await outcome(page("x", { http_status: 404, content: "" }),
+    [{ name: "web_fetch", args: { url: site("other") } }, { final_url: site("other"), content: "body" }]), "Partial", "another site");
 });

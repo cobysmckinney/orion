@@ -1,3 +1,4 @@
+import { stillWaiting } from "./edit-intent.js";
 import { canonicalEntryPath, canonicalName, canonicalPath, currentCanonicalPath, resolveAbsPath } from './paths.js';
 import { artifactDestination } from './artifacts/create.js';
 import { createHash } from 'node:crypto';
@@ -269,6 +270,7 @@ function sameOperation(action, later) {
 export function wasRetried(action, actions, archived = [], sameRecord = true) {
   if (!RETRIED_STATES.has(action.state)) return false;
   if (sameRecord && action.settledBy === 'self') return true;
+  if (stillWaiting(action.id)) return false;
   return [...actions, ...archived].some(later => LATER_SETTLED_STATES.has(later.state ?? 'verified') &&
     sameOperation(action, later) && cameAfter(later, action, sameRecord));
 }

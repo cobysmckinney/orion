@@ -306,6 +306,18 @@ for (const route of ['plain message', 'continue', 'update']) {
   });
 }
 
+test('a plain continue says nothing about a refused action', async () => {
+  for (const [index, message] of ['continue', 'Continue.', 'please continue', 'ok, go on'].entries()) {
+    const path = 'carry-on-' + index;
+    const run = await runner({ executeLlmCall: scripted(folder(path), final(), folder(path), final()), answer: () => false });
+    await run.agent.submit('Make the folder.');
+    await run.agent.submit(message);
+    assert.equal(run.prompts.length, 1, message);
+    assert.equal(existsSync(path), false, message);
+    await run.agent.quit();
+  }
+});
+
 test('asking again never grants anything: a block rule still wins and a second no protects the file', async () => {
   const path = 'kept.txt';
   writeFileSync(path, 'title\ndate\n');
