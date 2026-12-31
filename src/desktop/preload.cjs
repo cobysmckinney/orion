@@ -42,13 +42,14 @@ const HISTORY_ATTACHMENT_ID = /^h[0-9a-f]{64}$/;
 const BOOKMARK_ID = /^b[1-9][0-9]{0,8}$/;
 const DOWNLOAD_ID = /^d[1-9][0-9]{0,8}$/;
 const CERTIFICATE_REQUEST_ID = /^c[1-9][0-9]{0,8}$/;
+const SIGN_IN_REQUEST_ID = /^s[1-9][0-9]{0,8}$/;
 const HELP_TOPIC_ID = /^[a-z0-9-]{1,64}$/;
 const PERMISSION_RULE_ID = /^[0-9a-f]{16}$/;
 const ERROR_AREA = /^[a-z][a-z-]{0,29}$/;
 const ID_PATTERNS = Object.freeze({
   REPLY_ID: /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/,
   CHAT_ID, BOT_ID, TAB_ID, ARTIFACT_ID, HISTORY_FILE_ID, HISTORY_ATTACHMENT_ID, BOOKMARK_ID, DOWNLOAD_ID,
-  CERTIFICATE_REQUEST_ID, HELP_TOPIC_ID, PERMISSION_RULE_ID,
+  CERTIFICATE_REQUEST_ID, SIGN_IN_REQUEST_ID, HELP_TOPIC_ID, PERMISSION_RULE_ID,
 });
 
 // A dictation recording: 16 kHz mono samples, at most five minutes.
@@ -401,6 +402,10 @@ const METHODS = [
   {"path":"browser.setBounds","channel":"browser:bounds","params":[{"name":"bounds","check":["bounds"],"shape":["bounds"]}],"invalid":"Invalid browser bounds."},
   {"path":"browser.answerDialog","channel":"browser:dialog","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true},{"name":"dialogId","check":["integer",{"min":1}]},{"name":"accept","check":["boolean"]},{"name":"text","check":["nullOr",["string",{"max":2000}]],"default":null}],"invalid":"Invalid dialog answer."},
   {"path":"browser.chooseCertificate","channel":"browser:certificate","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true},{"name":"requestId","check":["string",{"pattern":"CERTIFICATE_REQUEST_ID"}]},{"name":"index","check":["nullOr",["integer",{"min":0,"max":49}]],"default":null}],"invalid":"Invalid certificate choice."},
+  {"path":"browser.signIn","channel":"browser:sign-in","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true},{"name":"requestId","check":["string",{"pattern":"SIGN_IN_REQUEST_ID"}]},{"name":"name","check":["nullOr",["string",{"min":1,"max":256}]]},{"name":"password","check":["string",{"max":1024}],"default":""}],"invalid":"Invalid sign-in answer."},
+  {"path":"browser.signInHosts","channel":"browser:sign-in-hosts","params":[]},
+  {"path":"browser.addSignInHost","channel":"browser:sign-in-host-add","params":[{"name":"host","check":["string",{"min":1,"max":2048}]}],"invalid":"Enter one exact host name."},
+  {"path":"browser.removeSignInHost","channel":"browser:sign-in-host-remove","params":[{"name":"host","check":["string",{"min":1,"max":253}]}],"invalid":"Invalid host name."},
   {"path":"browser.handoff","channel":"browser:handoff","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true},{"name":"done","check":["boolean"]}],"invalid":"Invalid hand-off answer."},
   {"path":"browser.takeOver","channel":"browser:take-over","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true}]},
   {"path":"browser.startTeaching","channel":"browser:start-teaching","params":[{"name":"tabId","check":["string",{"pattern":"TAB_ID"}],"message":"Invalid tab.","last":true},{"name":"takeoverId","check":["string",{"pattern":"REPLY_ID"}]}],"invalid":"Invalid takeover."},

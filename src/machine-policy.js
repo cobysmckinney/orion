@@ -5,17 +5,21 @@ import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { TOOL_NAME_PATTERN } from "./constants.js";
 import { knownMachineFolders } from "./windows-system.js";
+import { MAX_SIGN_IN_HOSTS, signInHost } from "./browser/sign-in-host.js";
 
 // disableLabs keeps every Lab off (src/labs/store.js). Builds before #1536 reject it.
 const FLAGS = ["disableCustomTools", "disableScheduledRuns", "disableLabs"];
 const LISTS = ["disabledTools", "requireApproval"];
+// The sites for Windows sign-in (#1606). Present, even empty, it replaces the
+// user's own list; left out, the user chooses. Builds before #1606 reject it.
+const SIGN_IN_HOSTS = "windowsSignInHosts";
 // Any other key makes the whole policy invalid, on purpose (#1536). It may be
 // a misspelled restriction or one only a newer build knows, and running on
 // without it would lift a restriction the administrator believes is in force.
 // So a build must accept a new key before a release needs it, and
 // docs/deploying.md names the oldest version that does.
 // Older administrator policies still include the retired disableRemoteDesktop.
-const KEYS = new Set(["version", "disableRemoteDesktop", ...FLAGS, ...LISTS]);
+const KEYS = new Set(["version", "disableRemoteDesktop", SIGN_IN_HOSTS, ...FLAGS, ...LISTS]);
 const MAX_BYTES = 32 * 1024;
 const NONE = Object.freeze([]);
 const UNMANAGED = Object.freeze({ managed: false, disabledTools: NONE, requireApproval: NONE });
@@ -37,6 +41,11 @@ export function parseMachinePolicy(value) {
     if (!Array.isArray(list) || list.length > 256 ||
         list.some(name => typeof name !== "string" || !TOOL_NAME_PATTERN.test(name))) return INVALID;
     result[key] = Object.freeze([...new Set(list)]);
+  }
+  if (Object.hasOwn(value, SIGN_IN_HOSTS)) {
+    const list = value[SIGN_IN_HOSTS];
+    if (!Array.isArray(list) || list.length > MAX_SIGN_IN_HOSTS || !list.every(signInHost)) return INVALID;
+    result[SIGN_IN_HOSTS] = Object.freeze([...new Set(list.map(signInHost))]);
   }
   return Object.freeze(result);
 }

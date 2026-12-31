@@ -15,7 +15,7 @@ const teaching = [tab(), teachingId('sessionId')];
 
 export default [
   // { tabs: [{ id, title, url, loading, canGoBack, canGoForward, agent, crashed, bookmark, dialog,
-  // failed, certificate, handoff, byAgent, unloaded, link, zoom, loadStage }], activeTabId,
+  // failed, certificate, signIn, handoff, byAgent, unloaded, link, zoom, loadStage }], activeTabId,
   // downloads }
   browser('state', 'browser:state', {
     returns: '`BrowserView`',
@@ -113,6 +113,30 @@ export default [
     invalid: 'Invalid certificate choice.',
     returns: 'boolean',
     notes: 'Answers a site\'s request for a client certificate (a smart card\'s, or one installed on this computer): `index` is the chosen one\'s place in the request\'s `choices`, `null` continues without a certificate. `false` when that request is no longer waiting. Only the user answers; the browser tool cannot.',
+  }),
+  // Answers a site or proxy that asks for a name and password (HTTP sign-in);
+  // a null name cancels. Resolves false when that request is no longer waiting.
+  browser('signIn', 'browser:sign-in', {
+    params: [tab(), arg('requestId', v.string({ pattern: 'SIGN_IN_REQUEST_ID' })), arg('name', v.nullOr(v.string({ min: 1, max: 256 }))), arg('password', v.string({ max: 1024 }), { default: '' })],
+    invalid: 'Invalid sign-in answer.',
+    returns: 'boolean',
+    notes: 'Answers a site or proxy that asks for a user name and password (`tab.signIn`): HTTP Basic, Digest, NTLM or Negotiate. A `null` name cancels. They go to Electron\'s sign-in callback only: never saved, logged, sent back in a view or given to a model. `false` when that request is no longer waiting. Only the user answers; the browser tool cannot.',
+  }),
+  // The sites that may use the user's Windows account (src/browser/windows-sign-in.js).
+  browser('signInHosts', 'browser:sign-in-hosts', {
+    returns: '`{ available, managed, hosts }`',
+    notes: 'The exact host names Gizmo\'s browser signs in to with the Windows account. `available`: only on Windows. `managed`: the administrator\'s list, which the user cannot change.',
+  }),
+  browser('addSignInHost', 'browser:sign-in-host-add', {
+    params: [arg('host', v.string({ min: 1, max: 2048 }))],
+    invalid: 'Enter one exact host name.',
+    returns: '`signInHosts()` result',
+    notes: 'Adds or removes one host name. Rejects wildcards, suffixes, addresses, ports, paths and IP addresses, and any change to a managed list. Only the panel calls these; no tool can.',
+  }),
+  browser('removeSignInHost', 'browser:sign-in-host-remove', {
+    params: [arg('host', v.string({ min: 1, max: 253 }))],
+    invalid: 'Invalid host name.',
+    joinPrevious: true,
   }),
   // Hands back a tab Gizmo handed to the user: done (true) or "I can't do this" (false). Resolves
   // false when no hand-off is waiting there.

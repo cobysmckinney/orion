@@ -161,6 +161,7 @@ export const STAYS = Object.freeze([
   { say: "connected app sign-ins and tokens (reconnect in Settings, Accounts)", paths: ["apps"] },
   { say: "Gizmo's browser profile, with its sign-ins, cookies and site data: sign in to those sites again in the Browser panel", paths: ["browser"] },
   { say: "remote host credentials (encrypted for this account): store them again with host_credential_set", paths: ["credentials"] },
+  { say: "the sites you allowed to use your Windows sign-in: allow them again in the Browser panel's options", paths: ["windows-sign-in-hosts.json"] },
   { say: "the protected store for API keys, which only this account can open", paths: ["keys"] },
   { say: "connections.json, the retired connector's tokens, which Gizmo never reads", paths: ["connections.json"] },
   { say: "queued messages that have not been sent: send them first, or write them again", paths: ["task-queues"] },

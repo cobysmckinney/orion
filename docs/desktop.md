@@ -189,6 +189,16 @@ Each bot sees its own tabs. Popups stay with their opener. Each session can have
 
 Scheduled tasks use their bot’s sign-ins in fresh tabs when the open desktop app runs them. These tabs close when the run ends. The terminal and scheduler daemon have no browser. See [Tools](tools.md#browser).
 
+### Sign-in prompts and Windows sign-in
+
+Some sites and proxies ask for a name and password through the browser instead of on a page. The request appears in the Browser panel and names who asks, whether that is a proxy or a part of the page from another site, and whether the connection is not encrypted. Only you can answer it. What you type goes to that site or proxy and nowhere else: bots never see it, and Gizmo does not save it. Until Gizmo closes, the browser reuses it for that site in every tab of the same profile. **Clear browsing data** forgets it sooner. After three failed or cancelled tries the tab stops asking until you reload it or enter an address.
+
+On Windows, sites you list can sign you in with your Windows account instead. Click the bot's name at the top of Browser and add one exact host name, such as `intranet` or `portal.example.com`, under **Windows sign-in**. The list starts empty and applies to every bot, including scheduled tasks. Subdomains and other sites the page redirects to are not included. Add only sites your organization runs. If your administrator sets the list, you can see it but not change it.
+
+A proxy set in Windows can still use your Windows account without asking when it uses Kerberos or NTLM, as in Edge and Chrome.
+
+Security keys, Windows Hello and sign-in that depends on a managed device (device-based conditional access) have not been tested in Gizmo's browser. Neither have Kerberos and NTLM on a domain-joined computer.
+
 | Action | Shortcut |
 | --- | --- |
 | New, close or reopen tab | Ctrl+T, Ctrl+W or Ctrl+Shift+T |

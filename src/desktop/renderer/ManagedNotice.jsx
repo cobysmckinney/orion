@@ -12,11 +12,13 @@ export function ManagedNotice({ policy }) {
     ...policy.disabledTools,
   ].filter(Boolean);
   const ask = policy.requireApproval.filter(name => !policy.disabledTools.includes(name));
-  if (!off.length && !ask.length) return null;
+  const signIn = policy.windowsSignInHosts;
+  if (!off.length && !ask.length && !signIn) return null;
   return <aside className="managed-notice" aria-label="Organization policy"><details>
     <summary>Managed by your organization</summary>
     {off.length > 0 && <p><strong>Disabled</strong> · {off.join(', ')}</p>}
     {ask.length > 0 && <p><strong>Approval required every time</strong> · {ask.join(', ')}</p>}
+    {signIn && <p><strong>Windows sign-in in Gizmo’s browser</strong> · {signIn.length ? signIn.join(', ') : 'no sites'}</p>}
     <p>Your approval rules can add restrictions. Only your administrator can change these settings.</p>
   </details></aside>;
 }

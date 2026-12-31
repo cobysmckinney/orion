@@ -616,6 +616,11 @@ test("the browser panel does not take the keyboard from someone typing, nor answ
     assert.match(body, /<BrowserPrompt card=\{card\}[^>]*armed=\{armed\} onAccept=\{\(\) => answer\(/, `${name}: use the guarded form`);
     assert.match(body, /<Button ref=\{primary\} type="submit" variant="primary" small aria-disabled=\{!armed\}/, name);
   }
+  // A password is typed there: the same rule, and never kept in state.
+  const signIn = componentBody(panel, "SignInPrompt");
+  assert.match(signIn, /const armed = usePromptFocus\(`\$\{tab\.id\}:\$\{signIn\.id\}`, card, name\)/);
+  assert.match(signIn, /<BrowserPrompt card=\{card\}[^>]*armed=\{armed\} onAccept=\{\(\) => answer\(true\)\}/);
+  assert.doesNotMatch(signIn, /useState|useFields/);
   // Escape and "Continue without one" are the safe answers and stay immediate.
   assert.match(componentBody(panel, "CertificatePrompt"), /onClick=\{\(\) => answer\(null\)\}>Continue without one/);
 });

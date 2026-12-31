@@ -37,7 +37,8 @@ test('before Electron is ready, WebGPU is turned off and every renderer is sandb
   const app = fakeApp({ switches: { 'disable-features': 'SomethingElse' } });
   assert.deepEqual(hardenRendererProcesses(app), { applied: true, reason: null });
   assert.equal(app.switches['disable-features'], 'SomethingElse,WebGPUService');
-  assert.deepEqual(app.calls, ['appendSwitch disable-features', 'enableSandbox']);
+  assert.match(app.switches['auth-server-whitelist'], /^[0-9a-f-]{36}\.invalid$/, 'nobody gets the Windows account (#1606)');
+  assert.deepEqual(app.calls, ['appendSwitch disable-features', 'appendSwitch auth-server-whitelist', 'enableSandbox']);
 });
 
 test('once Electron is ready nothing is changed, and that is recorded', () => {

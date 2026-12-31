@@ -76,7 +76,7 @@ export function browserViewOf(view) {
     id: tab.id, title: String(tab.title ?? ''), url: String(tab.url ?? ''), loading: tab.loading === true,
     canGoBack: tab.canGoBack === true, canGoForward: tab.canGoForward === true, agent: tab.agent === true, crashed: tab.crashed === true,
     bookmark: typeof tab.bookmark === 'string' && BOOKMARK_ID.test(tab.bookmark) ? tab.bookmark : null,
-    dialog: dialogOf(tab.dialog), failed: failedOf(tab.failed), certificate: certificateOf(tab.certificate), handoff: handoffOf(tab.handoff),
+    dialog: dialogOf(tab.dialog), failed: failedOf(tab.failed), certificate: certificateOf(tab.certificate), signIn: signInOf(tab.signIn), handoff: handoffOf(tab.handoff),
     byAgent: tab.byAgent === true, unloaded: tab.unloaded === true, link: linkOf(tab.link),
     zoom: Number.isFinite(tab.zoom) && tab.zoom > 0 ? Math.round(tab.zoom) : 100,
     loadStage: LOAD_STAGES.includes(tab.loadStage) ? tab.loadStage : null,
@@ -105,7 +105,7 @@ function pausedChatsOf(list) {
 }
 
 // What a chat's browser waits on the user for (browser-view.js waitingChats).
-export const BROWSER_WAITS = Object.freeze(['certificate', 'handoff', 'dialog']);
+export const BROWSER_WAITS = Object.freeze(['certificate', 'sign-in', 'handoff', 'dialog']);
 const WAITING_CHAT_ID = /^chat-[0-9a-f]{12}$/;
 // The chats whose browser waits on the user: [{ chat, kind }], checked.
 function waitingChatsOf(list) {
@@ -382,6 +382,24 @@ function certificateOf(certificate) {
     expired: choice?.expired === true, uses: (Array.isArray(choice?.uses) ? choice.uses : []).map(String),
   }));
   return { id: certificate.id, site: String(certificate.site ?? ''), choices };
+}
+
+// A site or proxy waiting for the user's name and password, or null.
+function signInOf(request) {
+  if (!request || typeof request.id !== 'string' || !/^s[1-9][0-9]{0,8}$/.test(request.id)) return null;
+  return { id: request.id, site: text(request.site, 300), page: text(request.page, 300), proxy: request.proxy === true,
+    embedded: request.embedded === true, encrypted: request.encrypted === true, refused: request.refused === true };
+}
+
+// What the sign-in prompt says: who asks, where from, and what to know
+// before typing a password. Anything unclear is said as the less safe case.
+export function signInText({ site, page, proxy, embedded, encrypted }) {
+  const asks = proxy ? `The proxy ${site || 'of this network'} asks you to sign in` : `${site || 'This site'} asks you to sign in`;
+  const where = proxy ? 'Your network sends web pages through it. This is not the site you are opening.'
+    : page ? `Part of the page on ${page} asks, not ${page} itself.` : embedded ? 'Something inside this page asks.' : '';
+  const warning = encrypted ? '' : proxy ? 'The connection to the proxy may not be encrypted. Others on the network could read your password.'
+    : 'This connection is not encrypted. Others on the network could read your password.';
+  return { asks, where, warning };
 }
 
 // The line under a certificate's name: who issued it, what it is for and

@@ -853,6 +853,7 @@ const STATUS_VIEW = {
 const BROWSER_WAIT_LABEL = {
   handoff: 'Needs you in its browser',
   certificate: 'Choose a certificate in its browser',
+  'sign-in': 'Sign in to a site in its browser',
   dialog: 'A page in its browser asks you',
 };
 

@@ -94,12 +94,16 @@ export async function standInBrowser() {
   if (installed) return installed;
   const sessionEvents = new EventEmitter();
   const cleared = [];
+  const signInLists = [];
   const standInSession = {
     getUserAgent: () => "Mozilla/5.0 Electron/1.0", setUserAgent() {},
     setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {},
     on: (name, handler) => sessionEvents.on(name, handler), off: (name, handler) => sessionEvents.off(name, handler),
     webRequest: { onBeforeRequest() {} },
     clearStorageData: async () => { cleared.push("storage"); }, clearCache: async () => { cleared.push("cache"); },
+    clearAuthCache: async () => { cleared.push("sign-ins"); }, closeAllConnections: async () => { cleared.push("connections"); },
+    // What Chromium was told: the hosts that get the Windows account.
+    allowNTLMCredentialsForDomains: (hosts) => { signInLists.push(hosts); },
   };
   const created = [];
   const menus = [];
@@ -140,7 +144,7 @@ export async function standInBrowser() {
   }
   const { createBrowserManager } = canStandIn ? await import("../../src/desktop/browser-view.js") : {};
   installed = {
-    createBrowserManager, StandInWindow, app, created, removed, menus, dialog, sessionEvents, cleared,
+    createBrowserManager, StandInWindow, app, created, removed, menus, dialog, sessionEvents, cleared, signInLists,
     // Resolve when the next load starts. Leave it pending unless the test finishes it.
     holdNextLoad: url => new Promise(resolve => stalled.set(url, resolve)),
     skip: !canStandIn && "needs module.registerHooks",

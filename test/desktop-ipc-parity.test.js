@@ -209,10 +209,13 @@ test("browser calls reject malformed arguments in main even if the caller skippe
   assert.deepEqual(check("history"), ["", 50]);
   assert.deepEqual(check("certificate", "t2", "c1"), ["t2", "c1", null]);
   assert.deepEqual(check("hand-back", "t2"), ["t2", ""]);
+  assert.deepEqual(check("sign-in", "t2", "s1", null), ["t2", "s1", null, ""]);
   for (const [name, ...args] of [
     ["open", "a".repeat(4097)], ["navigate", "t0", "example.org"], ["stop", 1], ["zoom", "t2", 1],
     ["history-menu", "t2", "in"], ["find", "t2", "x".repeat(201)], ["find", "t2", "q", false, 1],
     ["dialog", "t2", true, "x".repeat(2001)], ["handoff", "t2", 1], ["hand-back", "t2", "x".repeat(501)],
+    ["sign-in", "t2", "s0", "a", "b"], ["sign-in", "t2", "s1", ""], ["sign-in", "t2", "s1", "a", 1], ["sign-in", "t2", "s1", "a", "b".repeat(1025)],
+    ["sign-in-host-remove", ["a"]],
     ["certificate", "t2", "c1", 50], ["certificate", "t2", "c0", 0], ["history", "", 0],
     ["bookmark-update", "b1", { url: "https://example.org" }], ["bookmark-update", "b1", { note: "n".repeat(301) }],
     ["bookmark-remove", "d1"], ["show-download", "b1"], ["clear-data", "chat-0123456789ab", "shared"],

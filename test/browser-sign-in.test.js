@@ -1,0 +1,278 @@
+// Sign-in in Gizmo's browser (#1606): which hosts may use the Windows
+// account, and the prompt for a site or proxy that asks for a name and
+// password. Chromium's own part is checked in the real app by
+// test/helpers/browser-sign-in-smoke.js.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { markup } from "./fixtures/renderer-components.js";
+import { standInBrowser } from "./helpers/browser-stand-in.js";
+import { fixtureHome } from "./helpers/fixture-home.js";
+
+const { home: fixture } = fixtureHome("browser-sign-in");
+const { createBrowserManager, contentsOf, app, settle, skip, signInLists, cleared, StandInWindow } = await standInBrowser();
+const { signInHost, MAX_SIGN_IN_HOSTS } = await import("../src/browser/sign-in-host.js");
+const signIn = await import("../src/browser/windows-sign-in.js");
+const { signInAsker, checkSignInAnswer } = await import("../src/browser/http-sign-in.js");
+const { MAX_SIGN_IN_TRIES, MAX_SIGN_IN_REQUESTS } = await import("../src/desktop/browser-sign-in.js");
+const { parseMachinePolicy } = await import("../src/machine-policy.js");
+const { hardenRendererProcesses } = await import("../src/desktop/page-hardening.js");
+const { diagnosticEvents } = await import("../src/diagnostics.js");
+const { browserViewOf, signInText } = await import("../src/desktop/renderer/browser-panel-view.js");
+const { SignInSites } = await import("../src/desktop/renderer/WindowsSignInSites.jsx");
+const { ManagedNotice } = await import("../src/desktop/renderer/ManagedNotice.jsx");
+
+const windows = { policy: { managed: false }, platform: "win32" };
+const NAME = "jane-1606", PASSWORD = "not-a-real-password-1606";
+
+// A challenge as Electron reports it. Returns what became of it.
+function challenge(contents, { url, info = {}, details = {} }) {
+  const asked = { prevented: false, answers: [] };
+  const { hostname, port, protocol } = new URL(url);
+  app.emit("login", { preventDefault() { asked.prevented = true; } }, contents,
+    { url, firstAuthAttempt: true, isMainFrame: true, isRequestForNavigation: true, ...details },
+    { isProxy: false, scheme: "basic", host: hostname, port: Number(port) || (protocol === "https:" ? 443 : 80), realm: "r", ...info },
+    (...answer) => asked.answers.push(answer));
+  return asked;
+}
+async function openTab(browser, url) {
+  const id = browser.user.open(url);
+  await settle(2);
+  return { id, contents: contentsOf(url), shown: () => browser.view().tabs.find((tab) => tab.id === id).signIn };
+}
+async function withBrowser(name, work, options) {
+  const browser = createBrowserManager({ profilePath: join(fixture, name), ...options });
+  try { return await work(browser); } finally { browser.dispose(); }
+}
+
+test("only one exact host name is accepted for Windows sign-in", () => {
+  for (const [typed, host] of [["intranet", "intranet"], [" Portal.Example.COM ", "portal.example.com"], ["file_server", "file_server"], ["xn--bcher-kva.example", "xn--bcher-kva.example"]]) {
+    assert.equal(signInHost(typed), host);
+  }
+  for (const refused of ["*", "*.example.com", "*example.com", ".example.com", "example.com.", "example..com", "https://portal.example.com", "portal.example.com/", "portal.example.com/path",
+    "portal.example.com:8080", "a.example,b.example", "a.example;b.example", "a b", "<local>", "user@example.com", "10.0.0.1", "10.1", "0x7f000001", "[::1]", "::1", "bücher.example",
+    "-a.example", "a".repeat(64), `${"a.".repeat(127)}aa`, "", " ", null, 7, ["intranet"]]) {
+    assert.equal(signInHost(refused), null, JSON.stringify(refused));
+  }
+});
+
+test("the user's list starts empty, holds exact hosts and is only for Windows", async () => {
+  assert.deepEqual(signIn.signInHostsView(windows), { available: true, managed: false, hosts: [] });
+  await assert.rejects(signIn.addSignInHost("*", windows), /one exact host name/);
+  assert.equal(existsSync(signIn.SIGN_IN_HOSTS_PATH), false, "a refused entry saves nothing");
+  await signIn.addSignInHost("Portal.example.com", windows);
+  assert.deepEqual((await signIn.addSignInHost("intranet", windows)).hosts, ["intranet", "portal.example.com"]);
+  assert.deepEqual((await signIn.removeSignInHost("intranet", windows)).hosts, ["portal.example.com"]);
+  assert.deepEqual(signIn.signInHostsView({ ...windows, platform: "linux" }), { available: false, managed: false, hosts: [] });
+  await assert.rejects(signIn.addSignInHost("intranet", { ...windows, platform: "linux" }), /only on Windows/);
+  // A file changed by hand cannot name more than the panel could.
+  writeFileSync(signIn.SIGN_IN_HOSTS_PATH, JSON.stringify({ version: 1, hosts: ["*", ".example.com", "a.example,*", "ok.example", 3], later: true }));
+  assert.deepEqual(signIn.signInHostsView(windows).hosts, ["ok.example"]);
+  await signIn.addSignInHost("intranet", windows);
+  assert.equal(JSON.parse(readFileSync(signIn.SIGN_IN_HOSTS_PATH, "utf8")).later, true, "fields of a newer release stay");
+  // Damaged: nobody, not an earlier list.
+  writeFileSync(signIn.SIGN_IN_HOSTS_PATH, "{");
+  assert.deepEqual(signIn.signInHostsView(windows).hosts, []);
+  assert.equal(existsSync(`${signIn.SIGN_IN_HOSTS_PATH}.bak`), false);
+});
+
+test("the administrator's list replaces the user's, even when it is empty", async () => {
+  await signIn.addSignInHost("mine.example", windows);
+  const policy = parseMachinePolicy({ version: 1, windowsSignInHosts: ["Portal.example.com", "portal.example.com", "intranet"] });
+  assert.deepEqual(signIn.signInHostsView({ ...windows, policy }), { available: true, managed: true, hosts: ["portal.example.com", "intranet"] });
+  for (const change of [signIn.addSignInHost, signIn.removeSignInHost]) await assert.rejects(change("mine.example", { ...windows, policy }), /administrator chooses/);
+  assert.deepEqual(signIn.signInHostsView({ ...windows, policy: parseMachinePolicy({ version: 1, windowsSignInHosts: [] }) }).hosts, []);
+  assert.deepEqual(signIn.signInHostsView({ ...windows, policy: parseMachinePolicy({ version: 1 }) }).hosts, ["mine.example"], "left out: the user chooses");
+  for (const value of ["intranet", null, ["*"], [".example.com"], ["https://a.example/"], ["10.0.0.1"], [null], Array(MAX_SIGN_IN_HOSTS + 1).fill("a.example")]) {
+    const broken = parseMachinePolicy({ version: 1, windowsSignInHosts: value });
+    assert.equal(broken.invalid, true, JSON.stringify(value));
+    assert.deepEqual(signIn.signInHostsView({ ...windows, policy: broken }), { available: true, managed: true, hosts: [] });
+  }
+  assert.match(markup(ManagedNotice, { policy }), /Windows sign-in in Gizmo’s browser<\/strong> · portal\.example\.com, intranet/);
+  const managed = markup(SignInSites, { view: signIn.signInHostsView({ ...windows, policy }) });
+  assert.match(managed, /administrator chooses/);
+  assert.doesNotMatch(managed, /<(form|input|button)/, "nothing to change");
+  assert.match(markup(SignInSites, { view: { available: true, managed: false, hosts: ["intranet"] } }), /aria-label="Remove intranet"/);
+  assert.equal(markup(SignInSites, { view: { available: false, managed: false, hosts: [] } }), "");
+  await signIn.removeSignInHost("mine.example", windows);
+});
+
+// An empty list makes Chromium use Windows' zones, which sign in to every
+// single-word host without asking.
+test("Chromium is never given an empty list", { skip }, async () => {
+  const given = [];
+  const session = { allowNTLMCredentialsForDomains: (list) => given.push(list) };
+  signIn.applySignInHosts(session, { hosts: [] });
+  signIn.applySignInHosts(session, { hosts: ["intranet"] });
+  assert.match(given[0], /^[0-9a-f-]{36}\.invalid$/);
+  assert.equal(given[1], `${given[0]},intranet`);
+  const switches = [];
+  hardenRendererProcesses({ isReady: () => false, enableSandbox() {}, commandLine: { getSwitchValue: () => "", appendSwitch: (...each) => switches.push(each) } });
+  assert.deepEqual(switches.at(-1), ["auth-server-whitelist", given[0]], "set before Electron is ready");
+
+  await withBrowser("lists", async (browser) => {
+    signInLists.length = 0;
+    await openTab(browser, "https://lists.example/");
+    assert.deepEqual(signInLists, [given[0]], "set before the profile's first page");
+    app.emit("child-process-gone", {}, { type: "Utility", serviceName: "audio.mojom.AudioService" });
+    await settle(2);
+    assert.equal(signInLists.length, 1);
+    app.emit("child-process-gone", {}, { type: "Utility", serviceName: "network.mojom.NetworkService" });
+    await settle(2);
+    assert.equal(signInLists.length, 2, "set again when Chromium's network service restarts");
+  });
+});
+
+test("clearing browsing data also forgets names and passwords", { skip }, () => withBrowser("clearing", async (browser) => {
+  await openTab(browser, "https://clearing.example/");
+  cleared.length = 0;
+  await browser.user.clearData();
+  assert.deepEqual(cleared, ["storage", "cache", "sign-ins", "connections"]);
+}));
+
+test("a sign-in waits for the user, and what they type reaches only the site", { skip }, () => withBrowser("prompt", async (browser) => {
+  const url = "http://portal.example:8080/";
+  const tab = await openTab(browser, url);
+  const seen = [];
+  const before = diagnosticEvents().length;
+  const asked = challenge(tab.contents, { url });
+  assert.deepEqual([asked.prevented, asked.answers], [true, []], "held, not cancelled by Electron");
+  const shown = tab.shown();
+  assert.deepEqual(shown, { id: shown.id, site: "portal.example:8080", proxy: false, embedded: false, page: "", encrypted: false, refused: false });
+
+  // What the model gets: that the site asks, and that only the user can answer.
+  const result = await browser.run("press", { tab: tab.id, key: "Tab" }, {});
+  assert.deepEqual(result.sign_in_request, { site: "portal.example:8080", answered_by: "the user" });
+  assert.match(result.note, /^portal\.example:8080 asks the user to sign in\. Only the user can, in the Browser panel/);
+  assert.equal((await browser.run("tabs", {}, {})).tabs[0].waiting_for_user, "sign-in");
+  seen.push(result);
+
+  assert.throws(() => browser.user.signIn(tab.id, "c1", NAME, PASSWORD), (error) => /Invalid sign-in request/.test(error.message) && !error.message.includes(PASSWORD));
+  assert.throws(() => browser.user.signIn(tab.id, shown.id, " ", PASSWORD), /Enter a user name/);
+  assert.throws(() => browser.user.signIn(tab.id, shown.id, NAME, `${PASSWORD}\r\nX: y`), (error) => !error.message.includes(PASSWORD));
+  assert.equal(asked.answers.length, 0);
+  const other = await openTab(browser, "http://portal.example:8080/other");
+  assert.equal(browser.user.signIn(other.id, shown.id, NAME, PASSWORD), false, "another tab has no such request");
+  assert.equal(browser.user.signIn(tab.id, shown.id, NAME, PASSWORD), true);
+  seen.push(browser.view());
+  assert.deepEqual(asked.answers, [[NAME, PASSWORD]]);
+  assert.equal(browser.user.signIn(tab.id, shown.id, NAME, PASSWORD), false, "answered once");
+  assert.equal(tab.shown(), null);
+  seen.push(await browser.run("press", { tab: tab.id, key: "Tab" }, {}), await browser.run("tabs", {}, {}), browser.view(), diagnosticEvents().slice(before));
+  assert.doesNotMatch(JSON.stringify(seen), new RegExp(`${NAME}|${PASSWORD}`));
+  assert.ok(diagnosticEvents().slice(before).some((event) => JSON.stringify(event).includes("browser_sign_in")));
+  assert.doesNotMatch(JSON.stringify(diagnosticEvents().slice(before)), /portal\.example/, "diagnostics do not name the site");
+}));
+
+test("Cancel, a new address, Stop and closing the tab cancel the request", { skip }, () => withBrowser("cancel", async (browser) => {
+  const url = "https://cancel.example/";
+  const tab = await openTab(browser, url);
+  const ends = {
+    cancel: () => browser.user.signIn(tab.id, tab.shown().id, null, ""),
+    navigation: () => tab.contents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false, url: "https://next.example/" }),
+    stop: () => browser.user.stop(tab.id),
+    close: () => browser.user.close(tab.id),
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    const asked = challenge(tab.contents, { url, info: { realm: name } });
+    assert.ok(tab.shown(), name);
+    end();
+    assert.deepEqual(asked.answers, [[]], name);
+  }
+  // Not one of the browser's live tabs: left to Electron, which cancels it.
+  const late = challenge(tab.contents, { url });
+  assert.deepEqual([late.prevented, late.answers], [false, []]);
+}));
+
+test("one prompt answers a page's identical requests, and a tab stops asking after repeated failures", { skip }, () => withBrowser("limit", async (browser) => {
+  const url = "https://limit.example/";
+  const tab = await openTab(browser, url);
+  const images = [1, 2, 3].map(() => challenge(tab.contents, { url }));
+  browser.user.signIn(tab.id, tab.shown().id, NAME, PASSWORD);
+  assert.deepEqual(images.map((asked) => asked.answers), Array(3).fill([[NAME, PASSWORD]]));
+  assert.equal(tab.shown(), null, "one prompt for all three");
+
+  const refused = { url, details: { firstAuthAttempt: false } };
+  for (let tries = 1; tries < MAX_SIGN_IN_TRIES; tries++) {
+    challenge(tab.contents, refused);
+    assert.equal(tab.shown().refused, true, "says the last one was not accepted");
+    browser.user.signIn(tab.id, tab.shown().id, NAME, PASSWORD);
+  }
+  assert.deepEqual(challenge(tab.contents, refused).answers, [[]], "cancelled without another prompt");
+  assert.equal(tab.shown(), null);
+  // A page that loads itself again and again cannot keep asking after Cancel.
+  browser.user.reload(tab.id);
+  for (let tries = 0; tries < MAX_SIGN_IN_TRIES; tries++) {
+    challenge(tab.contents, { url });
+    assert.ok(tab.shown(), "the user's reload lets it ask again");
+    browser.user.signIn(tab.id, tab.shown().id, null, "");
+  }
+  assert.deepEqual(challenge(tab.contents, { url }).answers, [[]]);
+  // An accepted password is not a failure: signing in again later still asks.
+  browser.user.reload(tab.id);
+  for (let times = 0; times <= MAX_SIGN_IN_TRIES; times++) {
+    challenge(tab.contents, { url });
+    browser.user.signIn(tab.id, tab.shown().id, NAME, PASSWORD);
+  }
+  const many = Array.from({ length: MAX_SIGN_IN_REQUESTS + 1 }, (_, index) => challenge(tab.contents, { url, info: { realm: `area ${index}` } }));
+  assert.deepEqual(many.map((asked) => asked.answers.length), [...Array(MAX_SIGN_IN_REQUESTS).fill(0), 1]);
+}));
+
+test("the prompt names a frame of another site, a proxy and a connection that is not encrypted", () => {
+  const info = { isProxy: false, host: "ads.example", port: 443 };
+  const main = { url: "https://ads.example/", isMainFrame: true, isRequestForNavigation: true };
+  const frame = { url: "https://ads.example/f", isMainFrame: false, isRequestForNavigation: true };
+  assert.deepEqual(signInAsker(main, info, "https://old.example/"), { site: "ads.example", proxy: false, embedded: false, page: "", encrypted: true });
+  assert.deepEqual(signInAsker(frame, info, "https://news.example/a"), { site: "ads.example", proxy: false, embedded: true, page: "news.example", encrypted: true });
+  assert.equal(signInAsker({ ...frame, isMainFrame: true, isRequestForNavigation: false }, info, "https://news.example/").page, "news.example", "an image in the page");
+  const proxy = signInAsker(main, { isProxy: true, host: "proxy.example", port: 8080 }, "");
+  assert.deepEqual(proxy, { site: "proxy.example:8080", proxy: true, embedded: false, page: "", encrypted: false });
+
+  assert.deepEqual(signInText(signInAsker(frame, info, "https://news.example/a")),
+    { asks: "ads.example asks you to sign in", where: "Part of the page on news.example asks, not news.example itself.", warning: "" });
+  assert.match(signInText(proxy).asks, /^The proxy proxy\.example:8080 asks/);
+  assert.match(signInText(proxy).warning, /may not be encrypted/);
+  assert.match(signInText(signInAsker({ ...main, url: "http://ads.example/" }, { ...info, port: 80 }, "")).warning, /not encrypted/);
+  assert.throws(() => checkSignInAnswer("s1", "a".repeat(257), ""), /user name/);
+  // The renderer shows only a well-formed request, and treats what is missing as unsafe.
+  const view = browserViewOf({ tabs: [{ id: "t1", signIn: { id: "s1", site: "a.example" } }, { id: "t2", signIn: { id: "c1", site: "a.example" } }],
+    waiting: [{ chat: "chat-0123456789ab", kind: "sign-in" }] });
+  assert.deepEqual(view.tabs.map((tab) => tab.signIn), [{ id: "s1", site: "a.example", page: "", proxy: false, embedded: false, encrypted: false, refused: false }, null]);
+  assert.equal(view.waiting[0].kind, "sign-in");
+});
+
+test("nobody is there to sign in: an unattended run, or a closed window, reports the site", { skip }, () => withBrowser("unattended", async (browser) => {
+  const url = "https://nightly.example/";
+  const run = { run: "run-1", unattended: true };
+  const opened = await browser.run("open", { url }, run);
+  const asked = challenge(contentsOf(url), { url });
+  const told = await browser.run("press", { tab: opened.tab, key: "Tab" }, run);
+  assert.equal(told.sign_in_request.site, "nightly.example");
+  assert.match(told.note, /^nightly\.example asks the user to sign in, and nobody is watching this unattended run.*end the run and report which site needs the user/);
+  assert.deepEqual(browser.view().waiting, [], "a run's tab never asks in the panel");
+  browser.endRun("run-1");
+  assert.deepEqual(asked.answers, [[]]);
+
+  const tab = await openTab(browser, "https://later.example/");
+  await browser.run("press", { tab: tab.id, key: "Tab" }, {});
+  browser.continueWithoutWindow();
+  challenge(tab.contents, { url: "https://later.example/" });
+  assert.match((await browser.run("press", { tab: tab.id, key: "Tab" }, {})).note, /later\.example asks the user to sign in, and Gizmo's window is closed/);
+}));
+
+test("a chat out of view is marked, and only its own panel can answer", { skip }, async () => {
+  const requests = [];
+  await withBrowser("chats", async (browser) => {
+    browser.attachWindow(new StandInWindow());
+    const [a, b] = ["chat-aaaaaaaaaaaa", "chat-bbbbbbbbbbbb"];
+    browser.showChat(b);
+    const tab = await openTab(browser, "https://two.example/");
+    browser.showChat(a);
+    const asked = challenge(tab.contents, { url: "https://two.example/" });
+    assert.deepEqual(browser.view().waiting, [{ chat: b, kind: "sign-in" }]);
+    assert.deepEqual(requests, [{ chatId: b, kind: "sign-in" }], "no site or sign-in details");
+    assert.throws(() => browser.user.signIn(tab.id, "s1", NAME, PASSWORD), /not open for this bot/);
+    assert.deepEqual(asked.answers, []);
+  }, { onHandoff: (request) => requests.push(request), computerForChat: () => null });
+});

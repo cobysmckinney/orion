@@ -18,12 +18,13 @@
 // test. --os-focus also checks typing into a page and, only on an isolated
 // GitHub-hosted runner, the native clipboard. --window-in-front puts a
 // window of its own in front of the app's, to check that the run passes so.
-import { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, shell, webContents } from 'electron';
+import { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, session, shell, webContents } from 'electron';
 import os from 'node:os';
 import { checkContinuity, continuityResponse, holdDropReplies } from './helpers/continuity-smoke.js';
 import { createCopyCheck } from './helpers/smoke-clipboard.js';
 import { oldRoles } from './helpers/legacy-roles.js';
 import { checkTeaching, teachingPages, teachingResponse } from './helpers/browser-teaching-smoke.js';
+import { checkSignIn, useSignInHosts } from './helpers/browser-sign-in-smoke.js';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { removeTreeSync } from '../src/core/remove-tree.js';
@@ -103,6 +104,8 @@ const SITE_CARD = `<!doctype html><title>Card</title><label for="c">Card number<
 const SITE_PAGES = { '/site/orders': SITE_ORDERS, '/site/card': SITE_CARD, '/site/windows': SITE_WINDOWS, '/site/first': SITE_FIRST, '/site/fill': SITE_FILL, '/site/invoices': SITE_INVOICES };
 const teachingMode = process.argv.includes('--teaching');
 if (teachingMode) Object.assign(SITE_PAGES, teachingPages);
+const signInMode = process.argv.includes('--sign-in');
+if (signInMode) useSignInHosts(app);
 // Files the invoice page's links download; slow.bin ends when the test
 // calls finishSlowDownload().
 let finishSlowDownload = () => {};
@@ -3945,6 +3948,15 @@ try {
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Browser teaching, sign-in pause, review, failed save and a separately approved trial on a changed page passed.');
+    return;
+  }
+  if (signInMode) {
+    const { BROWSER_PROFILE_DIR } = await import('../src/constants.js');
+    const { browserHost } = await import('../src/browser/host.js');
+    await checkSignIn({ app, session, profile: BROWSER_PROFILE_DIR, js, until, click: clickBot, shot, browserState, browserHost, selectedChat });
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Windows sign-in for exact hosts only, and Basic, Digest, NTLM, frame and proxy sign-in in the Browser panel passed.');
     return;
   }
   // Artifacts: documents Gizmo creates as files, their cards in the reply

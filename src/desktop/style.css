@@ -2021,6 +2021,16 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 .browser-certificate-text { min-width: 0; gap: 1px; overflow-wrap: anywhere; }
 .browser-certificate-detail, .browser-certificate-note { font-size: var(--t-small); color: var(--muted); }
 .browser-certificate-choice.expired .browser-certificate-name { color: var(--muted); }
+.browser-sign-in-asks { font-weight: 600; }
+.browser-sign-in-refused, .browser-sign-in-warning { padding: 6px 10px; border-left: 3px solid var(--attention); background: var(--attention-tint); color: var(--ink); font-size: var(--t-ui); }
+.browser-sign-in label { gap: 4px; max-width: 26em; font-size: var(--t-ui); }
+.browser-sign-in input { min-height: 32px; padding: 4px 10px; font-size: var(--t-ui); }
+.windows-sign-in { gap: 7px; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.windows-sign-in h3 { font-size: var(--t-ui); color: var(--ink); }
+.windows-sign-in ul { gap: 2px; margin: 0; padding: 0; list-style: none; }
+.windows-sign-in li { justify-content: space-between; min-height: 28px; color: var(--ink); overflow-wrap: anywhere; }
+.windows-sign-in form { gap: 8px; }
+.windows-sign-in input { flex: 1 1 14em; min-width: 0; min-height: 32px; padding: 4px 10px; font-size: var(--t-ui); }
 .browser-stage { flex: 1; min-height: 0; display: grid; place-items: center; background: var(--well); }
 /* Find in page, under the toolbar; and the panel's message for a page that did not load. */
 .browser-find { flex: none; gap: 4px; padding: 4px 8px 6px 14px; background: var(--ground); }

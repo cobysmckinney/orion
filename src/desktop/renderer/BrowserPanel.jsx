@@ -2,7 +2,7 @@ import React, { createContext, useContext, useEffect, useLayoutEffect, useMemo, 
 import { Icon, CloseButton, IconButton } from './Icons.jsx';
 import { Button, ConfirmButton, SearchField, useChange, useClock, useLoader, Select } from './ui.jsx';
 import { useStage } from './use-stage.js';
-import { tabLabel, addressOf, securityOf, downloadLabel, hostOf, certificateDetail, defaultCertificate, bookmarkDetail, filterBookmarks, canBookmark,
+import { tabLabel, addressOf, securityOf, downloadLabel, hostOf, certificateDetail, defaultCertificate, signInText, bookmarkDetail, filterBookmarks, canBookmark,
   loadFailure, findStatus, neighborTab, groupedTabs, MIN_TAB_WIDTH, TAB_STRIP_BUTTONS_WIDTH, TAB_GROUP_LABELS_WIDTH, statusOf, LOAD_STAGE_WIDTH, bookmarkFolders, bookmarkFilters, bookmarksIn,
   importSummary, downloadDetail, downloadPercent, didYouMean, failureKind, activityText, tabTooltip, waitedFor, siteLetter, canTakeOver, MAX_HAND_BACK_NOTE_CHARS,
   LIBRARY_SECTIONS, visitsOf, timelineOf, timelineText, byDay, dayLabel, clockTime, suggestionRows, chosenRow, SUGGESTION_GROUPS, addressAtRest, addressParts } from './browser-panel-view.js';
@@ -13,6 +13,7 @@ import { IS_MAC } from './app-shortcuts.js';
 import { browserShortcut } from '../shortcuts.js';
 import { PanelHead } from './PanelHead.jsx';
 import { BrowserTeaching } from './BrowserTeaching.jsx';
+import { WindowsSignInSites } from './WindowsSignInSites.jsx';
 import { BotAvatar } from './BotAvatar.jsx';
 import { FOLDER_SETTINGS } from './bots-view.js';
 import { plural } from './text-format.js';
@@ -29,6 +30,7 @@ const FINISHED_DOWNLOAD_MS = 8_000;
 // A request stays reachable even when its tab overflows into the library.
 function tabRequest(tab) {
   if (tab?.certificate) return 'Choose a certificate';
+  if (tab?.signIn) return 'Sign in to a site';
   if (tab?.dialog) return 'Answer a page prompt';
   if (tab?.handoff?.waiting) return 'Help needed';
   if (tab?.takenOver?.waiting) return 'Ready to hand back';
@@ -299,6 +301,44 @@ function CertificatePrompt({ tab, onError }) {
     <div className="browser-dialog-actions">
       <Button small title="The site is not sent a certificate. It will not ask again until Gizmo restarts." onClick={() => answer(null)}>Continue without one</Button>
       <Button ref={primary} type="submit" variant="primary" small aria-disabled={!armed}>Use this certificate</Button>
+    </div>
+  </BrowserPrompt>;
+}
+
+// A site or proxy asks for a name and password through the browser. They go
+// to that sign-in only: the fields are read once, never kept in React's
+// state, and gone with the prompt. Nothing is sent by a stray key
+// (focus-policy.js).
+function SignInPrompt({ tab, onError }) {
+  const { signIn } = tab;
+  const card = useRef(null);
+  const name = useRef(null);
+  const password = useRef(null);
+  const id = `browser-sign-in-${signIn.id}`;
+  const armed = usePromptFocus(`${tab.id}:${signIn.id}`, card, name);
+  const { asks, where, warning } = signInText(signIn);
+  const answer = accept => {
+    if (accept && !name.current.value.trim()) { name.current.focus(); return; }
+    const typed = accept ? [name.current.value, password.current.value] : [null, ''];
+    password.current.value = '';
+    api.browser.signIn(tab.id, signIn.id, ...typed).catch(onError);
+  };
+  return <BrowserPrompt card={card} className="browser-sign-in" label={asks} armed={armed} onAccept={() => answer(true)}
+    onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); answer(false); } }}>
+    <p className="browser-sign-in-asks">{asks}</p>
+    {where && <p className="browser-certificate-note">{where}</p>}
+    {signIn.refused && <p className="browser-sign-in-refused">The last name or password was not accepted.</p>}
+    {warning && <p id={`${id}-warning`} className="browser-sign-in-warning">{warning}</p>}
+    <label className="vstack" htmlFor={`${id}-name`}>User name
+      <input ref={name} id={`${id}-name`} type="text" maxLength={256} autoComplete="off" autoCapitalize="none" spellCheck={false} required
+        aria-describedby={warning ? `${id}-warning` : undefined} /></label>
+    <label className="vstack" htmlFor={`${id}-password`}>Password
+      <input ref={password} id={`${id}-password`} type="password" maxLength={1024} autoComplete="off"
+        aria-describedby={warning ? `${id}-warning` : undefined} /></label>
+    <p className="browser-certificate-note">Bots never see what you type here. Gizmo does not save it and asks again after it restarts.</p>
+    <div className="browser-dialog-actions">
+      <Button small onClick={() => answer(false)}>Cancel</Button>
+      <Button type="submit" variant="primary" small aria-disabled={!armed}>Sign in</Button>
     </div>
   </BrowserPrompt>;
 }
@@ -629,7 +669,7 @@ function StatusLine({ tab, downloads, onHandBack, onAsk, offerTeaching, onError 
       <Button variant="text" small onClick={() => api.browser.zoom(tab.id, 'reset').catch(onError)}>Reset</Button>
     </>;
   }
-  if (!status && onAsk && canBookmark(tab) && !tab.certificate && !tab.dialog && !tab.handoff) {
+  if (!status && onAsk && canBookmark(tab) && !tab.certificate && !tab.signIn && !tab.dialog && !tab.handoff) {
     // A page title or URL may contain instructions or secrets. Draft only
     // a reference to this tab, which the bot already has access to.
     body = <Button id="browser-ask" variant="text" small icon="chat" title={`Draft a message to ${botName} about this page`}
@@ -736,6 +776,7 @@ function ProfileOptions({ chatId, onClose, onError }) {
       <ConfirmButton disabled={clearing || ownBrowser == null} confirmLabel={ownBrowser ? 'Sign out and clear this bot’s history?' : 'Sign out and clear shared history?'}
         onConfirm={clear}>{clearing ? 'Clearing…' : 'Clear browsing data'}</ConfirmButton>
     </div>
+    <WindowsSignInSites load={api.browser.signInHosts} add={api.browser.addSignInHost} remove={api.browser.removeSignInHost} />
   </section>;
 }
 
@@ -854,7 +895,7 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
   // The suggestions, and the Library, take the page's place: it is out of view meanwhile.
   const suggesting = rows.length > 0;
   const start = !tab || (!addressOf(tab) && !tab.loading && !tab.canGoBack && !tab.canGoForward &&
-    !tab.agent && !tab.takenOver && !tab.failed && !tab.crashed && !tab.dialog && !tab.certificate && !tab.handoff);
+    !tab.agent && !tab.takenOver && !tab.failed && !tab.crashed && !tab.dialog && !tab.certificate && !tab.signIn && !tab.handoff);
   const home = start && !library;
   const covered = useStage(stage, !home && !suggesting && !library && !reviewing, api.browser.setBounds);
   const addressField = useRef(null);
@@ -920,6 +961,7 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
     </div>}
     {tab?.dialog && <PageDialog key={`${tab.id}:${tab.dialog.id}`} tab={tab} onError={onError} />}
     {tab?.certificate && <CertificatePrompt key={`${tab.id}:${tab.certificate.id}`} tab={tab} onError={onError} />}
+    {tab?.signIn && <SignInPrompt key={`${tab.id}:${tab.signIn.id}`} tab={tab} onError={onError} />}
     {tab?.handoff && <Handoff key={tab.id} tab={tab} onError={onError} />}
     {home ? <BrowserStart view={view} bookmarks={bookmarks} address={address} results={results} onOpen={toggleLibrary} onEdit={editBookmark} onError={onError} />
       : results ?? (library

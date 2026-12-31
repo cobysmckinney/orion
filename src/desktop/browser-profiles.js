@@ -16,7 +16,8 @@ export function hasBotProfile(key, root = BROWSER_PROFILE_DIR) {
   catch { return false; }
 }
 
-export function createBrowserProfiles({ root, visits, computerForChat, open, claim }) {
+// forgetSignIns(session): HTTP sign-ins, which clearStorageData leaves.
+export function createBrowserProfiles({ root, visits, computerForChat, open, claim, forgetSignIns = async () => {} }) {
   const scopes = new Map();
   const shared = { path: root, visits };
   const profiles = new Map([[null, shared]]);
@@ -59,6 +60,7 @@ export function createBrowserProfiles({ root, visits, computerForChat, open, cla
     const active = sessionFor(profile);
     await active.clearStorageData();
     await active.clearCache();
+    await forgetSignIns(active);
   }
 
   return {
@@ -66,6 +68,7 @@ export function createBrowserProfiles({ root, visits, computerForChat, open, cla
     // Never create or claim a profile just to draw the panel.
     ownBrowser: scope => scopes.has(scope) ? scopes.get(scope).profile !== shared : undefined,
     end: scope => scopes.delete(scope),
+    openSessions: () => [...profiles.values()].map(profile => profile.session).filter(Boolean),
     session: scope => sessionFor(resolve(scope).profile),
     history: scope => resolve(scope).profile.visits,
     downloads(scope, fallback) {
