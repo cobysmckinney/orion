@@ -219,7 +219,8 @@ test('PowerShell state set earlier in a run keeps a later command from being off
   const risky = callsWith('run_shell', { command: clear('old-notes') });
   for (const [before, kept] of [['Get-ChildItem .', true], ["$env:AWS_PROFILE = 'sandbox'", false], ["$d = 'old-notes'", false],
     ["if (Test-Path .) {\n$d = 'x'\n}", false], ['Set-Location ..', false], ['Get-Item . -OutVariable d', false], ['Get-Item . -ov d', false],
-    ['function aws { Write-Output safe }; Get-ChildItem .', false], ['filter aws { Write-Output safe }; Get-ChildItem .', false], ["$pwd = 'x'; Get-ChildItem .", false],
+    // Not the name of a real program: redefining one is flagged itself, and a build machine may have it.
+    ['function gizmo-made-up { Write-Output safe }; Get-ChildItem .', false], ['filter gizmo-made-up { Write-Output safe }; Get-ChildItem .', false], ["$pwd = 'x'; Get-ChildItem .", false],
     ['Get-ChildItem . | Select-Object -First 5 -Property Name', true]]) {
     const { detail } = await runTask(task(), callsWith('run_shell', { command: before }), risky);
     assert.equal(detail.review.skipped, 1, before);
