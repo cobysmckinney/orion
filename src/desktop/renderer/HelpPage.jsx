@@ -81,14 +81,14 @@ function TopicList({ topics, selected, searching, query, onOpen }) {
 export const HelpPage = memo(function HelpPage({ request }) {
   const [query, setQuery] = useState(request?.query ?? '');
   const [selected, setSelected] = useState(request?.topic ?? null);
-  const [jump, setJump] = useState(null); // { heading, nonce }: scroll to it
+  const [jump, setJump] = useState(null); // { heading, nonce, focus }: scroll to it
   const search = useRef(null);
   const article = useRef(null);
   useEffect(() => {
     if (!request) return;
     setQuery(request.query ?? '');
     setSelected(request.topic ?? null);
-    setJump(request.heading ? { heading: request.heading, nonce: request.nonce } : null);
+    setJump(request.heading ? { heading: request.heading, nonce: request.nonce, focus: true } : null);
     if (request.query || !request.topic) search.current?.focus();
   }, [request?.nonce]);
   const words = query.trim();
@@ -100,11 +100,17 @@ export const HelpPage = memo(function HelpPage({ request }) {
   }, null, selected);
   const topic = content.data;
   // Shows the heading that was picked from the list, once its topic is drawn.
+  // A Help link left another page, so the keyboard continues at what it named
+  // (the article, if the topic has no such heading); the list keeps its focus.
   useLayoutEffect(() => {
     const root = article.current;
     if (!root || !topic || topic.id !== selected) return;
     if (!jump) { root.closest('.page')?.scrollTo?.({ top: 0 }); return; }
     const target = [...root.querySelectorAll('h2, h3, h4')].find(node => node.textContent.trim() === jump.heading);
+    if (jump.focus) {
+      if (target) target.tabIndex = -1;
+      (target ?? root).focus({ preventScroll: true });
+    }
     target?.scrollIntoView({ block: 'start' });
   }, [topic, jump]);
   const open = (id, heading = null) => { setSelected(id); setJump(heading ? { heading, nonce: Date.now() } : null); };

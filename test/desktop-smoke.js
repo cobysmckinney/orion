@@ -5402,7 +5402,7 @@ try {
   // A setting's Help link opens the manual with the heading it names in view.
   await clickBot('#settings-automatic-work .settings-link');
   const helpHeading = "[...document.querySelectorAll('.help-article :is(h2, h3, h4)')].find(node => node.textContent.trim() === 'Choose what happens while Gizmo is idle')";
-  await until(`${helpHeading}?.getBoundingClientRect().top >= 0 && ${helpHeading}.getBoundingClientRect().top < innerHeight / 2`);
+  await until(`${helpHeading}?.getBoundingClientRect().top >= 0 && ${helpHeading}.getBoundingClientRect().top < innerHeight / 2 && document.activeElement === ${helpHeading}`);
   await js("document.getElementById('settings').click()");
   await until("!!document.querySelector('#settings-panel-behavior #idle-suggestions')");
   assert.equal(await js("window.orion.preferences().then(view => view.automaticChoiceMade)"), false);

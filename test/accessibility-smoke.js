@@ -2616,6 +2616,8 @@ async function checkHelpLink() {
   await js("document.querySelector('#settings-automatic-work .settings-link').focus()");
   await press(' ', 32);
   await until("document.querySelector('.help-article')?.textContent.includes('In the app')", 'the Help link opens Help');
+  // The demo's stand-in topic lacks the heading, so focus goes to the article.
+  await until("document.activeElement === document.querySelector('.help-article')", 'focus follows the Help link');
   await js("document.getElementById('settings').click()");
   await until("!!document.getElementById('settings-panel-behavior')", 'Settings returns to the same page');
 }
