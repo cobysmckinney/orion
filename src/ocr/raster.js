@@ -751,10 +751,11 @@ export function strayMarks(raster, words) {
     if (tall <= letter * 1.5 || Math.max(tall, wide) <= letter * 2.5) return;
     let inside = 0, outside = 0;
     for (const at of pixels) if (cover[at] === 1) inside++; else if (!cover[at]) outside++;
-    if (!inside) large.push(mark);
+    large.push({ ...mark, unread: !inside });
     const thin = pixels.length < tall * wide * 0.2 && Math.max(tall, wide) > letter * 4;
     const near = thin && sure.some((word) => word.left - letter * 2 < right && word.right + letter * 2 > left && word.top < bottom && word.bottom > top);
     if ((inside >= 6 && outside >= letter * 4) || near) count++;
   }, PALE);
-  return count + rowsOf(large.filter(({ tall, wide }) => wide < tall * 2), { gap: 0.8, slope: 0.7 }).filter(({ marks }) => marks.length >= 4).length;
+  // Often a stamp is read in part.
+  return count + rowsOf(large.filter(({ tall, wide }) => wide < tall * 2), { gap: 0.8, slope: 0.7 }).filter(({ marks }) => marks.length >= 4 && marks.filter(({ unread }) => unread).length >= 2).length;
 }

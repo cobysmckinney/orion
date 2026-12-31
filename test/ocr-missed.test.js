@@ -87,6 +87,10 @@ test("a pen's ring or stroke over figures is reported, and a stamp too", { timeo
   const print = [word("277.20", 800, 80, 920, 115), word("900.95", 800, 320, 920, 355), word("180.19", 800, 400, 920, 435)];
   assert.ok(strayMarks(page, print) > 0);
   assert.ok(strayMarks(page, [...print, word("Ol", 100, 100, 1000, 560, 0.85)]) > 0);
+  // Nor does a word that is only the first part of it.
+  const empty = stamped(createRaster(1300, 660), stamp(), 100, 150, 2.5, -15, 170), beside = print.map((each) => ({ ...each, left: each.left + 300, right: each.right + 300 }));
+  assert.ok(strayMarks(empty, [...beside, word("Inv", 100, 100, 520, 660)]) > 0);
+  assert.equal(strayMarks(empty, [...beside, word("Invoice", 100, 100, 1000, 660)]), 0);
 });
 
 test("a made-up word beside clear ones is a sign of missed text, an unsure one is not", () => {
