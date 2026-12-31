@@ -2946,6 +2946,61 @@ async function selectBotTab(label) {
     `${label} stays selected in bot settings`);
 }
 
+// Shared results, a Lab the demo has off. Show it with one published result
+// and one this bot reads, then try each control with the keyboard.
+async function checkSharedResults(id) {
+  await js(`(() => {
+    const latest = { version: 2, published: new Date(Date.now() - 7_200_000).toISOString(), expires: new Date(Date.now() - 3_600_000).toISOString() };
+    const view = { bots: [{ id: null, name: 'Gizmo' }, { id: '${id}', name: 'This bot' }], tasks: [{ id: '0123abcd', name: 'Weekly check' }], results: [
+      { id: 'one', name: 'Weekly figures', publisher: { bot: 'This bot', task: 'Weekly check' }, publishes: true, readers: [null], expiresHours: 24, latest },
+      { id: 'two', name: 'Open incidents', publisher: { bot: 'Gizmo', task: null }, publishes: false, readers: ['${id}'], expiresHours: null, latest },
+      { id: 'three', name: 'Old figures', publisher: null, publishes: false, readers: ['${id}'], expiresHours: null, latest }] };
+    window.a11yLabs = orion.labs;
+    orion.labs = async () => ({ blocked: false, labs: [{ id: 'shared-results', on: true }] });
+    const answer = () => structuredClone(view);
+    Object.assign(orion.sharedResults, { view: async () => answer(),
+      versions: async () => ({ name: 'Weekly figures', versions: [2, 1].map(version => ({ ...latest, version, run: null, summary: 'Up 4%.', data: '{ "total": 1200 }', sources: ['Ledger'] })) }),
+      setReader: async (_bot, id, reader, on) => { const result = view.results.find(item => item.id === id); result.readers = result.readers.filter(item => item !== reader).concat(on ? [reader] : []); return answer(); },
+      remove: async (_bot, id) => { view.results = view.results.filter(item => item.id !== id); return answer(); } });
+  })()`);
+  await js("document.getElementById('place-back').click()");
+  await until("!document.querySelector('.bots-page')", 'leave the settings to load the Lab');
+  await botAction(id, 'Bot settings');
+  await until("[...document.querySelectorAll('.bot-sections button')].some(item => item.textContent === 'Shared results')", 'the Lab shows its tab');
+  await selectBotTab('Shared results');
+  await until("!!document.querySelector('.shared-results details')", 'the results load');
+  await js("document.querySelector('.shared-results details summary').focus()");
+  await press(' ', 32);
+  await until("document.querySelector('.shared-results details').open", 'the readers open from the keyboard');
+  await check('shared results', { from: 'place-back', required: ['.shared-results .page-actions .primary-button', '.shared-results details summary',
+    '.shared-results details input', '.shared-results select', '.shared-results .danger-button'] });
+  await js("document.querySelectorAll('.shared-results details input')[1].focus()");
+  await press(' ', 32);
+  await until("document.querySelector('.shared-results [role=status]').textContent.includes('may read it now') && document.activeElement.matches('.shared-results details input:checked')",
+    'choosing a reader saves, is said and keeps the keyboard there');
+  await js("document.querySelector('.shared-results .settings-group .outline-button').focus()");
+  await press(' ', 32);
+  await until("document.querySelector('.shared-result-dialog:modal')?.textContent.includes('Up 4%.')", 'the published content opens');
+  await check('shared result content', { keys: false });
+  await press('Escape', 27);
+  await until("!document.querySelector('dialog[open]') && document.activeElement.matches('.shared-results .outline-button')", 'Escape returns to View');
+  await js("document.querySelector('.shared-results .page-actions .primary-button').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.matches('.shared-result-dialog input')", 'a new result starts at its name');
+  await check('new shared result', { keys: false });
+  await press('Escape', 27);
+  await until("!document.querySelector('dialog[open]')", 'Escape leaves the new result');
+  await js("document.querySelector('.shared-results .danger-button').focus()");
+  await press(' ', 32);
+  await press(' ', 32);
+  await until("!document.querySelector('.shared-results').textContent.includes('Weekly figures') && document.querySelector('.shared-results').contains(document.activeElement)",
+    'deleting asks twice and keeps the keyboard in the list');
+  await js("orion.labs = window.a11yLabs; delete window.a11yLabs; document.getElementById('place-back').click()");
+  await until("!document.querySelector('.bots-page')", 'leave the shared results');
+  await botAction(id, 'Bot settings');
+  await until("!!document.querySelector('.bot-sections')", 'the bot settings again');
+}
+
 // A creation draft may still belong to the window. It must not offer
 // Start over on an existing profile, even after switching tabs and saving.
 async function checkProfileSave() {
@@ -3305,6 +3360,7 @@ async function checkBotProfiles() {
     orion.bots.startingTools = async () => ({ groups });
     orion.bots.setStartingTool = async (bot, id, on) => { groups.find(group => group.id === id).chosen = on; return { groups: structuredClone(groups) }; };
   })()`);
+  await checkSharedResults(id);
   for (const section of ['Profile', 'Tasks', 'Memory', 'Trackers', 'Starting tools', folderTab]) {
     await selectBotTab(section);
     if (section === 'Starting tools') await until("!!document.getElementById('starting-tool-documents')?.offsetWidth", 'the tool groups load');

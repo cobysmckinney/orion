@@ -365,8 +365,9 @@ export async function queueBotRunAsync(id, now = Date.now()) {
 
 // Bind a confirmation to the bot and tasks the user saw. The same check
 // runs under the schedule lock, including for an approval in a message.
-// Run progress alone never invalidates the review.
-export function botRemovalCheck(bot, review, profile) {
+// Run progress alone never invalidates the review. checkSharing: the same for
+// the shared results the user saw (sharingCheck, src/shared-results.js).
+export function botRemovalCheck(bot, review, profile, checkSharing) {
   let expected;
   return (jobs = readJobs(), removed) => {
     const bots = listBots(jobs);
@@ -379,6 +380,7 @@ export function botRemovalCheck(bot, review, profile) {
     if ((review && ids.length !== review.tasks) || ids.length !== expected.size || ids.some(id => !expected.has(id))) {
       throw new Error("The task list changed. Review this bot’s tasks before deleting it.");
     }
+    checkSharing?.();
     if (profile && current.computer?.key !== profile) throw new Error("This bot’s browser changed. Review it before deleting.");
     if (profile && bots.some(other => other !== current && other.computer?.key === profile)) throw new Error("Another bot uses this browser profile.");
     return ids.length;

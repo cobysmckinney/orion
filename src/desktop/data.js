@@ -23,6 +23,7 @@ import { reportView } from './run-summary-reader.js';
 import { keepSystemFolder, savedSystemFolder, useHomeFolder } from '../saved-folder.js';
 export { newResultCount } from './run-summaries.js';
 import { schedulerStatus, removeScheduledJobAsync } from '../scheduler.js';
+import { reviewedSharing, sharingFields } from './shared-results.js';
 import { canWaitForSignIn, waitsForSignIn } from '../sign-in-wait.js';
 import { waitingEntries } from '../waiting-store.js';
 import { checkNotificationMode, notificationMode, recurringTask } from '../task-notifications.js';
@@ -213,7 +214,7 @@ export function jobTimingView(job, policy = machinePolicy()) {
     waitingForNetwork: !paused && isWaitingForNetwork(job), ...(paused ? { runsDisabled: true } : {}) };
 }
 
-function jobView(job, history, jobs, waits) {
+function jobView(job, history, jobs, waits, sharing) {
   const { names, recent, lastSession } = history;
   const systemFolder = savedSystemFolder(job);
   return {
@@ -228,7 +229,7 @@ function jobView(job, history, jobs, waits) {
     lastStatus: job.last_status, lastError: typeof job.last_error === 'string' ? job.last_error : null, lastSession, runs: job.runs ?? 0,
     lastReport: (recent.get(names[0])?.report ?? '').slice(0, 1_500), recentRuns: [...recent.values()],
     ...taskHistory(history), createdAt: job.created_at ?? null,
-    ...jobModeView(job), ...(job.kind ? directJobView(job, jobs) : {}),
+    ...jobModeView(job), ...sharing(job.id), ...(job.kind ? directJobView(job, jobs) : {}),
   };
 }
 
@@ -248,8 +249,8 @@ function readJobViews(prepared) {
     const jobs = readJobs();
     const tasks = jobs.filter(job => !isBotJob(job));
     const history = reportHistory(tasks, prepared);
-    const waits = waitingEntries();
-    return { jobs: tasks.map(job => jobView(job, history.get(job.id), jobs, waits)) };
+    const waits = waitingEntries(), sharing = sharingFields();
+    return { jobs: tasks.map(job => jobView(job, history.get(job.id), jobs, waits, sharing)) };
   }
   catch (error) { return { jobs: [], error: error.message }; }
 }
@@ -325,6 +326,7 @@ export async function createJobFromDesktop(fields, workspace) {
 // schedule only) | make-bot (the
 // task becomes a bot with the same id; the view's `bot` is its id) |
 // home-folder | keep-folder (payload: the system folder the user was shown).
+// remove takes { resultIds }: the shared results its button named.
 export async function jobActionFromDesktop(id, action, payload = null, reviewMissed) {
   const job = shortText(id, 40) && findJob(id);
   if (!job || isBotJob(job)) throw new Error('That scheduled task no longer exists.');
@@ -351,10 +353,14 @@ export async function jobActionFromDesktop(id, action, payload = null, reviewMis
   else if (action === 'start-briefing') await startBriefing(id, payload);
   else if (action === 'resume') await setJobEnabledAsync(id, true);
   // A run in progress is stopped with the task.
-  else if (action === 'remove') await removeScheduledJobAsync(id, (_, current) => {
-    // A task may have been promoted to a bot while waiting for the lock.
-    if (isBotJob(current)) throw new Error('That scheduled task is now a bot. Right-click the bot in the sidebar to review its settings.');
-  });
+  else if (action === 'remove') {
+    const checkSharing = reviewedSharing(id, payload);
+    await removeScheduledJobAsync(id, (_, current) => {
+      // A task may have been promoted to a bot while waiting for the lock.
+      if (isBotJob(current)) throw new Error('That scheduled task is now a bot. Right-click the bot in the sidebar to review its settings.');
+      checkSharing();
+    });
+  }
   // A paused task runs once and stays paused.
   else if (action === 'run') await queueJobRunAsync(id);
   else throw new Error('Unknown scheduled task action.');

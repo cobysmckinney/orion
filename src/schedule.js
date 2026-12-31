@@ -1076,15 +1076,19 @@ export function listScheduledTasksTool(_args, { state } = {}) {
   return { count: jobs.length, jobs };
 }
 
+// Whether this bot (null: Gizmo, who manages every task) may delete the task.
+export function checkCancellation(id, target, owner = null) {
+  if (!target || (owner && target.ownerBotId !== owner)) throw new Error(`No scheduled task with id ${id}. Use list_scheduled_tasks.`);
+  if (isBotJob(target)) throw new Error(`${id} is a bot; delete it with bot_delete.`);
+}
+
 // remove: how the job is removed. The tool is registered with the
 // scheduler's removal, which also stops a run in progress (features/bots.js);
 // this module only knows the store.
-export function cancelScheduledTaskTool(args = {}, remove, owner = null) {
+// checkSharing: whether the task still publishes only what the user was told.
+export function cancelScheduledTaskTool(args = {}, remove, owner = null, checkSharing) {
   try {
-    const check = (_, target) => {
-      if (owner && target.ownerBotId !== owner) throw new Error(`No scheduled task with id ${args.id}. Use list_scheduled_tasks.`);
-      if (isBotJob(target)) throw new Error(`${args.id} is a bot; delete it with bot_delete.`);
-    };
+    const check = (_, target) => { checkCancellation(args.id, target, owner); checkSharing?.(); };
     const job = remove ? remove(args.id, check) : removeJob(args.id, undefined, check);
     return { action: "task_cancelled", id: job.id, name: job.name };
   }

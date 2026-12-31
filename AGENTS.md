@@ -340,6 +340,15 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   Not Applicable (with a reason) and replacing a checklist always ask and are
   refused unattended. Never put a host, an address or a finding in an error or
   diagnostics.
+- Shared results between bots (src/shared-results.js, a Lab, #1605): only the
+  user, in Bot settings, creates one or changes its publisher, readers or
+  expiry. Never give a tool that. Every read and publish checks the live bots
+  and tasks by id and creation time, and the run comes from the host
+  (`access.run`), never from arguments. A reader gets the published content
+  only, marked as untrusted data from another bot. Publishing starts nothing.
+  Deleting a bot or task deletes what it publishes: every place that offers
+  it names those results first (sharingLoss), a tool always asks, and
+  sharingCheck compares them again under the schedule lock.
 - Self-contained capabilities (shell session, health, remote hosts, the CSV
   batch ledger, ...) are feature modules in src/features/; the contract is in
   src/features/index.js. A feature reaches dispatch, sessions and recovery only

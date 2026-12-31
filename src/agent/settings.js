@@ -33,8 +33,10 @@ export function installSettings(ctx) {
   // dispatcher still enforces host policy for each actual tool call.
   function featureAccess() {
     const offers = name => ctx.combinedToolDefinitions.some(tool => tool.function.name === name);
+    const { scheduledJob: task, scheduledStarted: started } = dependencies;
     return {
       headless: () => ctx.isHeadless(),
+      run: task && started ? { task, started } : null,
       offers,
       allows: (name, args = {}) => offers(name)
         && !dependencies.admitTool?.({ name, args }),
@@ -75,7 +77,7 @@ export function installSettings(ctx) {
     ctx.combinedToolDefinitions = dependencies.readOnly ? definitions
       .filter(({ effect }) => effect === "read-only" || typeof effect === "function")
       .map(tool => tool.readOnlyView ? tool.readOnlyView(tool) : tool) : definitions;
-    ctx.combinedToolRegistry = { ...TOOL_REGISTRY, ...bindFeatureHandlers(ctx.featureStates, ctx.agentId, { ui, ...featureAccess(),
+    ctx.combinedToolRegistry = { ...TOOL_REGISTRY, ...bindFeatureHandlers(ctx.featureStates, ctx.agentId, { ui, ...featureAccess(), access: featureAccess(),
       callModel: (prompt, signal, options) => sideRequest(prompt, signal, options, ctx),
       model: () => ({ model: currentModel(), providerId: ctx.selection?.providerId ?? null }),
       taskId: () => ctx.activeTaskEvidence?.taskId ?? null, prompt: (show, options) => ctx.promptSerially(show, options),

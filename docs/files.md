@@ -26,6 +26,7 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `side-questions/` | Side questions you chose to keep, their replies and short excerpts of the original chat. These private plain-text files stay out of conversation exports, data exports and search. |
 | `task-queues/` | Pending messages in plain text, references to their files and a record of which requests have started. Queues stay on this computer, and an export says so. |
 | `brief-decisions.json` | Local hides, snoozes and earlier brief decisions with item fingerprints and expiration times. Not in a data export. |
+| `shared-results.json` | [Results your bots share](bots-and-schedules.md#share-a-result-between-bots): who publishes, who may read, and the last five versions of each in plain text. No backup copy is kept, so a reader you removed cannot come back. Older versions of Gizmo ignore this file. Not in a data export. |
 | `open-work/` | Each bot's private Open work checklist. Not in a data export. |
 | `file-undo/` | [File change history](guide/undo-something.md#undo-a-file-change) and private, unencrypted restore copies, kept locally for up to seven days. Scheduled runs by specialists skip file undo. Copies stay out of exports and diagnostics. |
 | `index/` | A cached session listing and search index. Each bot can recall its own conversations and scheduled work. |

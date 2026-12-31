@@ -1463,6 +1463,12 @@ in main.
 | `bots.action(id, action, payload = null)` | `bot-action` | `id`: text; `action`: text | Invalid bot action. |
 | `bots.startingTools(id)` | `bot-starting-tools` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
 | `bots.setStartingTool(id, group, on)` | `bot-starting-tool-set` | `id`: a bot id (`/^[a-f0-9]{8}$/`); `group`: text of at most 32 characters, not blank; `on`: a boolean | Invalid starting tool. |
+| `sharedResults.view(botId)` | `shared-results` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
+| `sharedResults.versions(id)` | `shared-result-versions` | `id`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) | Invalid shared result. |
+| `sharedResults.create(botId, name, taskId = null, readers, expiresHours)` | `shared-result-create` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of at most 200 characters, not blank; `taskId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) (default `null`); `readers`: up to 41 distinct bot ids (including `main` for Gizmo); `expiresHours`: `null` or a safe integer, from 1 to 8784 | Invalid shared result. |
+| `sharedResults.setReader(botId, id, reader, on)` | `shared-result-reader` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `id`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `reader`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `on`: a boolean | Invalid shared result. |
+| `sharedResults.setExpiry(botId, id, expiresHours)` | `shared-result-expiry` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `id`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `expiresHours`: `null` or a safe integer, from 1 to 8784 | Invalid shared result. |
+| `sharedResults.remove(botId, id)` | `shared-result-remove` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `id`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) | Invalid shared result. |
 | `bots.notebookHistory(id)` | `bot-notebook-history` | `id`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
 | `bots.instructionHistory(id)` | `bot-instruction-history` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
 | `bots.restoreInstructions(id, version, revision, undo)` | `bot-restore-instructions` | `id`: a bot id (`/^[a-f0-9]{8}$/`); `version`: a safe integer, at least 1; `revision`: text of at most 64 characters, not blank; `undo`: a boolean | Invalid instruction revision. |
