@@ -221,6 +221,11 @@ test("a page that never ends, takes too much memory or stops the reader is named
   assert.deepEqual(late.pages.map(({ page }) => page), [1]);
   assert.equal(late.omitted_pages, "2");
   assert.match(late.warnings.join(" "), /time ran out/);
+  // The time can also end before a new worker reaches a page.
+  const between = scanResult(await readScan({ path, pages: "1, 4, 6" }, { limits, workerUrl }));
+  assert.deepEqual(between.pages.map(({ page }) => page), [1]);
+  assert.equal(between.omitted_pages, "6");
+  await assert.rejects(readScan({ path: save("never opens.pdf", "%PDF-1.4") }, { limits, workerUrl }), /could not be opened: it took too long/);
 });
 
 // --- Damaged files and Cancel ----------------------------------------------

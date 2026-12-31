@@ -14,7 +14,9 @@ export const LIMITS = Object.freeze({ startMs: 60_000, pageMs: 60_000, callMs: 1
 // Workers one call may lose to difficult pages before it stops.
 const MAX_FAILED_WORKERS = 3;
 const CANCELLED = "Reading was cancelled.";
-const REASONS = { time: "it took too long", memory: "it needed too much memory", exit: "the text reader stopped on it" };
+// A damaged PDF can claim any number of pages.
+const MAX_PAGES_LISTED = 100_000;
+const REASONS = { time: "it took too long", call: "it took too long", memory: "it needed too much memory", exit: "the text reader stopped on it" };
 
 // "3", "2-5" or "2-5, 9" as ascending page numbers without repeats.
 export function pageList(text) {
@@ -84,8 +86,12 @@ function runWorker(job, found, { signal, deadline, limits, workerUrl }) {
       finish(value);
     };
     const cancel = () => settle(reject, new Error(CANCELLED));
-    const stopped = (reason) => page === null ? settle(reject, new Error(`The file could not be opened: ${REASONS[reason].replace(" on it", "")}.`))
-      : settle(resolve, { page, reason });
+    const stopped = (reason) => {
+      if (page !== null) return settle(resolve, { page, reason });
+      // A later worker that never reached a page keeps what others read.
+      if (found.document) return settle(resolve, { page: job.pages?.[0] ?? 1, reason: "call" });
+      settle(reject, new Error(`The file could not be opened: ${REASONS[reason].replace(" on it", "")}.`));
+    };
     const allow = (ms) => {
       clearTimeout(timer);
       const left = deadline - Date.now();
@@ -103,7 +109,7 @@ function runWorker(job, found, { signal, deadline, limits, workerUrl }) {
       if (settled) return;
       switch (message.type) {
         case "ready": worker.postMessage(job); allow(limits.pageMs); break;
-        case "document": found.document = message; break;
+        case "document": found.document = { ...message, pageCount: Math.min(message.pageCount, MAX_PAGES_LISTED) }; break;
         case "start": page = message.page; allow(limits.pageMs); break;
         case "page": found.pages.push(message); break;
         case "more": found.leftOutFrom = message.from; break;

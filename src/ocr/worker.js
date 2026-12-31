@@ -52,7 +52,8 @@ function loadFile(path) {
 async function openPdf(bytes) {
   const { getDocument, OPS } = await import("pdfjs-dist/legacy/build/pdf.mjs");
   // JBIG2, fax and JPEG 2000 pictures are decoded by PDF.js's own WebAssembly.
-  const wasmUrl = fileURLToPath(new URL("../../wasm/", import.meta.resolve("pdfjs-dist/legacy/build/pdf.mjs")));
+  // It wants a path that ends in "/", on Windows too.
+  const wasmUrl = fileURLToPath(new URL("../../wasm/", import.meta.resolve("pdfjs-dist/legacy/build/pdf.mjs"))).replaceAll("\\", "/");
   const task = getDocument({ data: new Uint8Array(bytes), useSystemFonts: false, disableFontFace: true, isEvalSupported: false,
     isOffscreenCanvasSupported: false, isImageDecoderSupported: false, useWorkerFetch: false, wasmUrl,
     maxImageSize: MAX_IMAGE_PIXELS, verbosity: 1, stopAtErrors: false });
