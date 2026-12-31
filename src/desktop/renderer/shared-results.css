@@ -1,0 +1,19 @@
+.shared-results, .shared-result-dialog { overflow-wrap: anywhere; }
+.shared-results:focus { outline: none; }
+.shared-results > .settings-group { margin-top: 24px; }
+.shared-result-dialog .editor { padding: 0; margin: 0; background: none; }
+.shared-results .wrap-row { gap: 8px; }
+.shared-result-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.shared-result-fields .page-note { margin: 0; }
+.shared-result-dialog h3 { margin: 16px 0 6px; font-size: var(--t-ui); font-weight: 600; }
+.shared-result-dialog fieldset.shared-result-readers { margin: 0; padding: 0; border: 0; min-width: 0; max-height: 34dvh; overflow: auto; }
+.shared-result-readers :is(legend, summary) { font-size: var(--t-ui); font-weight: 600; }
+.shared-result-readers legend { padding: 0; }
+.shared-result-readers summary { cursor: pointer; }
+.shared-result-readers .setting-toggle { padding-block: 8px; }
+.shared-result-text {
+  margin: 0; max-height: 30dvh; overflow: auto; padding: 10px 12px; white-space: pre-wrap;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--ground); font-size: var(--t-ui);
+}
+pre.shared-result-text { font-family: var(--mono); }
+.shared-result-sources { margin: 0; padding-left: 20px; font-size: var(--t-ui); }

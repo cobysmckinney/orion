@@ -166,6 +166,7 @@ export const STAYS = Object.freeze([
   { say: "queued messages that have not been sent: send them first, or write them again", paths: ["task-queues"] },
   { say: "side questions you kept: their conversations move without them", paths: ["side-questions"] },
   { say: "permissions given to one bot or task, which are for this computer: allow them again when a bot asks", paths: ["bot-permissions.json"] },
+  { say: "results your bots share with each other, and who may read them: set them up again", paths: ["shared-results.json"] },
   { say: "what you hid, snoozed or decided in the daily brief", paths: ["brief-decisions.json"] },
   { say: "Open work, the private checklist of each bot", paths: ["open-work"] },
   { say: "the record of your bots' idle checks and follow-ups", paths: ["bot-outreach.json"] },

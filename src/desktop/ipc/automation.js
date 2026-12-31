@@ -3,10 +3,14 @@
 import { arg, method, v } from './declare.js';
 import { WATCH_MINUTES, WATCH_NOTICES } from '../../outlook-watch.js';
 import { EVENT_SOURCES } from '../../event-task.js';
+import { MAX_BOTS } from '../../bot-tasks.js';
+import { MAX_EXPIRY_HOURS } from '../../shared-result-limits.js';
 
 const run = () => arg('id', v.string({ max: 160, nonBlank: true }));
 const owner = () => arg('botId', v.nullOr(v.string({ pattern: 'BOT_ID' })));
 const taskId = () => arg('taskId', v.nullOr(v.string({ pattern: 'BOT_ID' })), { default: null });
+const sharedResult = () => arg('id', v.string({ pattern: 'REPLY_ID' }));
+const expiry = () => arg('expiresHours', v.nullOr(v.integer({ min: 1, max: MAX_EXPIRY_HOURS })));
 const threadParams = () => [arg('subject', v.string({ max: 120 })), arg('hint', v.string({ max: 2048 }), { default: '' })];
 const watchParams = () => [
   arg('choice', v.string({ nonBlank: true, max: 64 })), owner(),
@@ -103,6 +107,28 @@ export default [
     invalid: 'Invalid starting tool.',
     notes: 'Load one group at the start of this bot’s chats and scheduled runs, or stop. Grants no permission or account. Resolves the same view.',
   }),
+  // Shared results (a Lab). Main looks up every result, bot and task by id.
+  method('sharedResults.view', 'shared-results', {
+    params: [owner()], invalid: 'Invalid bot.',
+    notes: '`{ bots, tasks, results: [{ id, name, publisher, publishes, readers, expiresHours, latest }] }`: what this bot publishes and may read, without the content. `publisher` is null once its bot or task is deleted. Refused while the Lab is off, like the rest of this family.',
+  }),
+  method('sharedResults.versions', 'shared-result-versions', {
+    params: [sharedResult()], invalid: 'Invalid shared result.',
+    notes: 'The kept versions, newest first, as plain text: what readers get.',
+  }),
+  method('sharedResults.create', 'shared-result-create', {
+    params: [owner(), arg('name', v.string({ nonBlank: true, max: 200 })), taskId(), arg('readers', v.botInvites(MAX_BOTS + 1)), expiry()],
+    invalid: 'Invalid shared result.',
+    notes: 'botId publishes it, or only its task with taskId. `readers` are bot ids, `main` for Gizmo. Resolves the view.',
+  }),
+  method('sharedResults.setReader', 'shared-result-reader', {
+    params: [owner(), sharedResult(), arg('reader', v.nullOr(v.string({ pattern: 'BOT_ID' }))), arg('on', v.boolean())],
+    invalid: 'Invalid shared result.',
+    notes: 'Let one bot read a result, or stop it from its next read on. Resolves the view of botId.',
+  }),
+  method('sharedResults.setExpiry', 'shared-result-expiry', { params: [owner(), sharedResult(), expiry()], invalid: 'Invalid shared result.' }),
+  method('sharedResults.remove', 'shared-result-remove', { params: [owner(), sharedResult()], invalid: 'Invalid shared result.',
+    notes: 'Delete the result, its versions and who may read it.' }),
   // The bot's notebook versions, newest first, with diffs. Explicit null for Gizmo.
   method('bots.notebookHistory', 'bot-notebook-history', {
     params: [arg('id', v.nullOr(v.string({ pattern: 'BOT_ID' })))],

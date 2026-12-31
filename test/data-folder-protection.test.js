@@ -111,7 +111,7 @@ async function runScenario(active, alternate) {
     mkdirSync(join(folder, "task-queues"), { recursive: true });
     mkdirSync(join(folder, "open-work"), { recursive: true });
     const copies = [
-      "schedule.json", "schedule.json.bak", "brief-decisions.json", "bot-permissions.json", "bot-permissions.json.unreadable-1",
+      "schedule.json", "schedule.json.bak", "brief-decisions.json", "bot-permissions.json", "bot-permissions.json.unreadable-1", "shared-results.json",
       join("schedule-runs", "00000000", "report.md"), join("schedule-runs", "00000000", ".review-actions"),
       join("task-queues", "pending.json"),
       join("open-work", "main.json"), join("open-work", "0123abcd.json.bak"),

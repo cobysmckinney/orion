@@ -6,7 +6,7 @@ import { botKnowledge } from "./bot-knowledge.js";
 import {
   CONFIG_PATH, CONFIG_DIR, LEGACY_NOTES_PATH, AGENTS_FILENAME, SESSION_DIR, SCRATCH_DIR, PROVIDERS_PATH, BROWSER_PROFILE_DIR,
   CRASH_DIR, TOOL_RESULTS_DIR, TASK_QUEUES_DIR, SIDE_QUESTIONS_DIR, SESSION_ID_PATTERN, MEMORY_DIR, SKILLS_DIR, BOTS_DIR, FILE_UNDO_DIR,
-  SCHEDULE_PATH, SCHEDULE_RUNS_DIR, BOT_GRANTS_PATH, BRIEF_DECISIONS_PATH, OPEN_WORK_DIR,
+  SCHEDULE_PATH, SCHEDULE_RUNS_DIR, BOT_GRANTS_PATH, BRIEF_DECISIONS_PATH, SHARED_RESULTS_PATH, OPEN_WORK_DIR,
 } from "./constants.js";
 import { dataDirCandidates, LEGACY_DATA_FOLDER_NAME } from "./data-dir.js";
 
@@ -203,7 +203,7 @@ const inEveryDataFolder = (paths) => dataFolders().flatMap((folder) => paths.map
 // the retired connector's token file; graph/ holds the Microsoft 365 sign-in
 // (src/graph/token-store.js).
 const privateFiles = () => inEveryDataFolder([CONFIG_PATH, PROVIDERS_PATH, LEGACY_NOTES_PATH, join(CONFIG_DIR, "connections.json"),
-  SCHEDULE_PATH, BOT_GRANTS_PATH, BRIEF_DECISIONS_PATH,
+  SCHEDULE_PATH, BOT_GRANTS_PATH, BRIEF_DECISIONS_PATH, SHARED_RESULTS_PATH,
   join(CONFIG_DIR, "graph", "token.bin"), join(CONFIG_DIR, "graph", "account.json")]);
 
 // Folders private in full: saved sessions, the Microsoft 365 sign-in folder
