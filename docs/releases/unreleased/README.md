@@ -9,7 +9,7 @@ how it was built. Lines may be wrapped: they are joined into one paragraph.
 
 ```
 When DuckDuckGo blocks a web search, Gizmo now says the search was blocked
-instead of finding "No results", and points to Settings, Web search.
+instead of finding "No results", and points to Settings, Extensions.
 ```
 
 A beta's notes list the fragments added since the last beta, then the commit

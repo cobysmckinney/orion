@@ -330,6 +330,6 @@ export function installHistoryHandlers({ handle, chats, sessionList, reveal, cho
     return summary;
   });
 
-  // { conversations, kept, bytes, limits: { conversations, bytes } } (Settings, Data and transfer).
+  // { conversations, kept, bytes, limits: { conversations, bytes } } (Settings, Data).
   handle('sessions:storage', () => historyStorage());
 }

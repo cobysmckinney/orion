@@ -25,14 +25,14 @@ function SignInForm({ view, expired, options, onOptions, onSignIn }) {
   const change = (key, value) => onOptions(previous => ({ ...previous, [key]: value }));
   const start = method => onSignIn(signInRequest(cloud, method, options));
   return <>
-    <SettingSelect label="Cloud" setting="GRAPH_CLOUD" description="Where your organization's Microsoft 365 lives. A government account cannot sign in to the commercial cloud."
+    <SettingSelect label="Cloud" setting="GRAPH_CLOUD" description="The cloud your organization uses; government accounts cannot use the commercial one."
       value={cloud} onChange={setCloud} choices={view.clouds.map(name => [name, CLOUD_LABELS[name] ?? name])} />
     <details className="connection-options" open={optionsOpen}>
       <summary>More options</summary>
       <SettingRow label="Organization (tenant)" setting="GRAPH_TENANT" description="Only for a guest account in another organization: its tenant ID or domain.">
         <input value={options.tenant} onChange={event => change('tenant', event.target.value)} maxLength={253} placeholder="contoso.onmicrosoft.com" aria-label="Organization (tenant)" autoComplete="off" />
       </SettingRow>
-      <Toggle label="Only permissions already approved" description="Asks only for permissions your organization has already approved, so no administrator approval is needed. Turn it off to ask for everything Gizmo can use."
+      <Toggle label="Only permissions already approved" description="Avoids needing an administrator; turn it off to ask for everything Gizmo can use."
         checked={options.grantedOnly} onChange={value => change('grantedOnly', value)} />
     </details>
     <div className="connection-block">
@@ -164,7 +164,7 @@ function useGitHubApp(onError) {
   const openPage = url => api.openExternal(url).catch(onError);
 
   const panel = <SettingsGroup id="account-github" title="GitHub"
-    description={state === 'signed-in' ? 'Bots and your terminal share the active GitHub CLI account.' : 'Connect through GitHub CLI (gh). Your sign-in stays with gh.'}>
+    description={state === 'signed-in' ? 'Bots and your terminal share the active GitHub CLI account.' : 'Connect through GitHub CLI (gh), which keeps your sign-in.'}>
     <LoadError request={request} label="GitHub accounts" loading />
     {state === 'missing' && <div className="connection-block">
       <p className="settings-empty">{view.problem}</p>

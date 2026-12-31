@@ -794,7 +794,7 @@ export function isDuckDuckGoChallenge(html) {
 // A search the service refused: reported as blocked, not as "No results",
 // so the model does not reword and retry against the same block.
 function searchBlocked(what) {
-  return Object.assign(new Error(`${what} Another search provider can be chosen in Settings, Web search.`), { blocked: true });
+  return Object.assign(new Error(`${what} Another search provider can be chosen in Settings, Extensions.`), { blocked: true });
 }
 
 const searchText = value => typeof value === "string" || typeof value === "number" ? String(value) : "";

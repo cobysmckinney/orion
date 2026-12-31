@@ -172,6 +172,10 @@ test("a name for Settings as a whole opens General, and a page's name its page",
   }
   assert.deepEqual(settingsTarget("Settings, General, Text size"), settingsTarget("Text size"));
   assert.equal(settingsTarget("zebra settings"), null);
+  // Pages that are a section of another one now, and a row in a folded one.
+  for (const name of ["web", "the web page"]) assert.deepEqual(settingsTarget(name), { tab: "subagents", anchor: "web-search", where: "Settings, Extensions, Web search" });
+  assert.deepEqual(settingsTarget("model-details"), { tab: "models", anchor: "message-history", where: "Settings, AI model, Message history" });
+  assert.deepEqual(settingsTarget("prices"), { tab: "models", anchor: "prices", where: "Settings, AI model, Token prices" });
 });
 
 test("status says why scheduled tasks do not run", () => {

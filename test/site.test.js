@@ -1214,8 +1214,7 @@ test("the website lists the real apps without collecting credentials or acceptin
   assert.equal(demo, true);
   assert.equal(pending, null);
   assert.equal(storage, null);
-  assert.equal(apps.length, 37);
-  assert.match(apps.find(app => app.id === "tanium").actions.join(" "), /patch deployment/);
+  assert.equal(apps.length, 36);
   assert.match(apps.find(app => app.id === "google").actions.join(" "), /Gmail.*Calendar/);
   assert.match(apps.find(app => app.id === "slack").actions.join(" "), /public channels/);
   for (const app of apps) {
@@ -1223,7 +1222,6 @@ test("the website lists the real apps without collecting credentials or acceptin
   }
   await assert.rejects(api.connections.apps.connect("slack", "fixture", false, false), /demo/);
   await assert.rejects(api.connections.apps.google(["gmail"], false, false), /demo/);
-  await assert.rejects(api.connections.apps.tanium("gateway.example.org", "fixture", false, false), /demo/);
 });
 
 test("the demo shows the same Gizmo workflows and examples as the desktop", async () => {
@@ -1269,6 +1267,12 @@ test("demo shortcuts open the selected bot’s Tasks and Help without replaying 
   ]);
   assert.deepEqual(await api.chats.snapshot(chatId), before);
   await assert.rejects(api.chats.submit(chatId, "/schedule remove 1"), /unavailable in the demo/);
+});
+
+test("a Help link to a page the demo leaves out says so instead of failing", async () => {
+  const { api } = createDemoBackend(recording);
+  assert.match((await api.help.topic("bots-and-schedules")).markdown, /The desktop app opens this part of its manual/);
+  assert.equal((await api.help.topic("commands")).title, "Commands");
 });
 
 test("every demo scenario replays into the renderer's store and finishes", async () => {

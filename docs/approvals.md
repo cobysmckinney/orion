@@ -2,13 +2,13 @@
 
 ## When Gizmo asks
 
-Gizmo works on its own. Routine changes run automatically, including edits to files and ordinary shell commands. Use **Settings → Rules** to ask before a particular action or block it. For example, you can require approval for every edit in a shared folder.
+Gizmo works on its own. Routine changes run automatically, including edits to files and ordinary shell commands. Use **Settings → Permissions** to ask before a particular action or block it. For example, you can require approval for every edit in a shared folder.
 
 Gizmo still asks before Administrator actions, actions that require review under a managed policy, and changes such as sending a Microsoft 365 message. A risky shell command prompts for review unless an exact approval already covers that command, its working folder and the scripts it runs. An explicit block always wins.
 
 Posting a [Gizmo issue](guide/when-something-goes-wrong.md#report-a-bug-or-suggest-a-feature) always requires **Allow once**. The prompt shows the public destination, title and full body. You can block `submit_gizmo_issue` in Rules. Scheduled runs and subagents cannot post.
 
-In desktop chats, a bot asks before [inviting another bot](bots-and-schedules.md#invite-bots-to-a-message). Choose **Always allow… → Always allow for all bots** to let any lead or guest share the current message and board posts with other bots automatically. Returning guests can also receive their own previous contribution and original shared request. After a successful reply, this saves **Bot invitations** (`ask_bot` with operation `invite`) in **Settings → Rules**. Remove it there to restore prompts. A general Allow rule for a tool or for all tools doesn’t enable automatic invitations.
+In desktop chats, a bot asks before [inviting another bot](bots-and-schedules.md#invite-bots-to-a-message). Choose **Always allow… → Always allow for all bots** to let any lead or guest share the current message and board posts with other bots automatically. Returning guests can also receive their own previous contribution and original shared request. After a successful reply, this saves **Bot invitations** (`ask_bot` with operation `invite`) in **Settings → Permissions**. Remove it there to restore prompts. A general Allow rule for a tool or for all tools doesn’t enable automatic invitations.
 
 ## What an approval says
 
@@ -36,7 +36,7 @@ For eligible file changes and local commands, choose **Allow for longer…** to 
 
 Gizmo saves a permission only after the action succeeds. Task and bot permissions can answer the same **Ask** prompt again. A different matching **Ask** rule needs a new decision. Blocks, mandatory review and administrator restrictions still apply. For actions where only a global rule is available, **Always allow…** shows its full scope first.
 
-Open **Settings → Rules** and filter **Task and bot permissions** by bot. Choose **Revoke**, then **Confirm revoke**. Review global rules separately because another matching allowance may still apply. Task permissions stay in memory. Gizmo keeps bot permissions in `bot-permissions.json`, separate from global rules so an older copy cannot apply one to every bot. For local shell commands this file stores a fingerprint of the command, working folder and script versions. Match the permission number in chat to the one in Settings when several commands use the same folder.
+Open **Settings → Permissions** and filter **Task and bot permissions** by bot. Choose **Revoke**, then **Confirm revoke**. Review global rules separately because another matching allowance may still apply. Task permissions stay in memory. Gizmo keeps bot permissions in `bot-permissions.json`, separate from global rules so an older copy cannot apply one to every bot. For local shell commands this file stores a fingerprint of the command, working folder and script versions. Match the permission number in chat to the one in Settings when several commands use the same folder.
 
 In the terminal, press **y** to allow once or **n** to decline. When offered, **t** means this task, **b** this bot and **a** all bots. In the full-screen terminal you can also select a choice with the arrow keys and Enter. **No** is selected initially, and Esc declines. The line-by-line terminal treats an empty line or any unrecognized answer as a refusal. File edits show a diff. Risky requests list the findings.
 
@@ -70,16 +70,18 @@ See [Approvals for scheduled tasks](bots-and-schedules.md#approvals).
   { "tool": "delete_path", "decision": "deny" } ] }
 ```
 
-A matching `deny` blocks the action wherever the rule appears. For routine actions, the first matching `ask` or `allow` rule applies. A general allow rule cannot bypass a mandatory review.
+A matching `deny` blocks the action wherever the rule appears, including in scheduled work. For routine actions, the first matching `ask` or `allow` rule applies. A general allow rule cannot bypass a mandatory review.
 
-If the rules file is damaged, Gizmo preserves it and restores the last good backup. Without a usable backup, Gizmo adds a block for **Any tool**. Recreate your rules in **Settings → Rules**, then remove the recovery block. If a rule is invalid, correct or remove it there. If Gizmo cannot access the file, restore access. Gizmo checks again on the next tool call.
+If the rules file is damaged, Gizmo preserves it and restores the last good backup. Without a usable backup, Gizmo adds a block for **Any tool**. Recreate your rules in **Settings → Permissions**, then remove the recovery block. If a rule is invalid, correct or remove it there. If Gizmo cannot access the file, restore access. Gizmo checks again on the next tool call.
 
 Use a tool name or `*` in `tool`. For `run_shell`, `command` takes a regular expression. A command rule cannot allow a command chained to another or substituted into it. For browser actions, `operation` matches the requested operation.
 
 A `path` uses a glob, with `**` matching across folders. All path arguments must match for an allow rule to apply. A single match triggers a block or a request for approval, so a move into or out of a protected folder is covered.
 
-Review the scope of **Always allow** before confirming. A file rule can cover the entire working folder and its subfolders. A local shell rule applies to the exact command in the specified folder while the scripts it runs remain unchanged. If the rules change while the prompt is open, Gizmo stops the action for another review. It saves a new rule only after the action succeeds.
+Review the scope of **Always allow** before confirming. A file rule can cover the entire working folder and its subfolders. A local shell rule applies to the exact command in the specified folder while the scripts it runs remain unchanged. If the rules change while the prompt is open, your answer still counts when the new rules allow the action or the same **Ask** rule still applies. Otherwise Gizmo stops the action for another review. It also stops an **Always allow for all bots** answer when an **Ask** or **Block** rule was added meanwhile, because the saved rule would go above it. A follow-up you send while a prompt is open closes the prompt, and Gizmo asks again if the action is still needed. It saves a new rule only after the action succeeds.
 
-You can reorder or remove rules in **Settings → Rules**. Gizmo’s file tools refuse to change the rules file. Other programs running under your account can still access it.
+Risky commands still ask unless you allowed that exact command in that folder.
+
+In **Settings → Permissions**, use **Move up** and **Move down** to change the order of Allow and Ask rules, or **Remove** to delete one. Gizmo’s file tools refuse to change the rules file. Other programs running under your account can still access it.
 
 Microsoft 365 has its own rules about what always asks; see [Microsoft 365](microsoft-365.md#what-needs-your-approval).

@@ -10,7 +10,7 @@ Enter the address and key when required. Gizmo asks the service for available mo
 
 A listed model can still refuse a request. Gizmo checks the model you select or enter before using it. It sends a short test message and, for services that support it, a simulated tool exchange. It uses fictional file data. On the first-run screens, **Back** keeps the service, address and model and clears the key.
 
-Open **Troubleshooting** in setup or when editing a provider to run **Check connection** again and read the full result. For new API connections, **Use connection check** chooses the tool mode. A model that answers in text but cannot complete native tool calls can use the text bridge. If a managed gateway needs a particular mode, choose **Text bridge** or **Native function calling**. Gizmo saves the selected mode and keeps it when you check again. To use a new result instead, choose **Use connection check** and save. Custom tools remain in **Settings → Advanced → Extensions → Custom tools**.
+Open **Troubleshooting** in setup or when editing a provider to run **Check connection** again and read the full result. For new API connections, **Use connection check** chooses the tool mode. A model that answers in text but cannot complete native tool calls can use the text bridge. If a managed gateway needs a particular mode, choose **Text bridge** or **Native function calling**. Gizmo saves the selected mode and keeps it when you check again. The check of tool calls uses a simulated file listing and reads no files. To use a new result instead, choose **Use connection check** and save. Custom tools remain in **Settings → Extensions → Custom tools**.
 
 Choose one of the following services. **Other** lets you choose the API format used by your server.
 

@@ -41,7 +41,7 @@ test("Appearance shows the theme and text size chosen, as pressed buttons", () =
   assert.match(html, /role="group" aria-label="Theme"/);
   assert.deepEqual(themes(html), [["System", true], ["Light", false], ["Dark", false]]);
   const key = process.platform === "darwin" ? "Cmd" : "Ctrl";
-  const zoomHint = `Use ${key}+= and ${key}+- to adjust text size.`;
+  const zoomHint = `You can also press ${key}+= and ${key}+-.`;
   assert.ok(html.includes(`<strong>Text size</strong><small>${zoomHint}</small>`));
   assert.match(html, /aria-label="Text size"><button type="button" aria-pressed="false">Small<\/button><button type="button" aria-pressed="false">Default<\/button><button type="button" aria-pressed="true">Large<\/button><button type="button" aria-pressed="false">Larger<\/button>/);
   // Between steps, none is pressed and the percent is shown.

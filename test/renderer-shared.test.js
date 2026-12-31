@@ -18,14 +18,13 @@ import { botStatus, findBots, orion } from "../src/desktop/renderer/bots-view.js
 const root = fileURLToPath(new URL("..", import.meta.url));
 
 test("a Settings pointer names a tab by its id", () => {
-  assert.deepEqual(SETTINGS_TABS.map(([id]) => id), ["general", "models", "connections", "updates", "system", "permissions", "behavior", "model-details", "web", "subagents", "labs"]);
-  // Everyday sections, followed by Advanced.
-  assert.deepEqual(SETTINGS_TABS.filter((entry) => entry[3] === "plain").map(([, label]) => label),
-    ["General", "AI model", "Accounts", "Updates", "Data and transfer", "Rules"]);
+  assert.deepEqual(SETTINGS_TABS.map(([id]) => id), ["general", "models", "behavior", "connections", "permissions", "subagents", "system", "updates", "labs"]);
+  assert.deepEqual(SETTINGS_TABS.map(([, label]) => label),
+    ["General", "AI model", "Bots and automation", "Accounts", "Permissions", "Extensions", "Data", "Updates", "Labs"]);
   assert.equal(settingsPointer("connections"), "Settings, Accounts");
-  assert.equal(settingsPointer("permissions"), "Settings, Rules");
+  assert.equal(settingsPointer("permissions"), "Settings, Permissions");
   assert.equal(settingsPointer("models"), "Settings, AI model");
-  assert.equal(settingsPointer("system"), "Settings, Data and transfer");
+  assert.equal(settingsPointer("system"), "Settings, Data");
   assert.equal(settingsPointer("updates"), "Settings, Updates");
   assert.throws(() => settingsPointer("providers"), /Unknown Settings tab/);
   // The panel shows the same list.
@@ -88,7 +87,7 @@ function sources(folder) {
 
 test("no user-facing text names a Settings tab that does not exist", () => {
   const labels = SETTINGS_TABS.map(([, label]) => label);
-  const stale = /Settings, (Providers|Model providers|Context and cost|Scheduling|Scheduled tasks|Dictation|Storage and updates|Models|Connections|Permissions|System|Storage|Guidance)\b/;
+  const stale = /Settings, (Providers|Model providers|Context and cost|Scheduling|Scheduled tasks|Dictation|Storage and updates|Models|Connections|Rules|Behavior|Model details|Web search|Data and transfer|System|Storage|Guidance)\b/;
   const found = [];
   for (const file of sources(join(root, "src"))) {
     readFileSync(file, "utf8").split(/\r?\n/).forEach((line, index) => {

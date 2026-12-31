@@ -1,4 +1,4 @@
-const evidencePolicy = "Use redacted summaries or existing Windows tools when available and permitted. host_facts can collect and save facts on first use. event_log_query saves full matches. Avoid raw logs, secrets, probing, elevation and host changes. For a connected Tanium account, check apps_list before using a known report or deployment ID. Keep truncated counts partial. Report definition dates cannot establish data freshness. Use windows_restart_timeline with one device's actual installation and boot observations, never an assignment time or rollout schedule.";
+const evidencePolicy = "Use redacted summaries or existing Windows tools when available and permitted. host_facts can collect and save facts on first use. event_log_query saves full matches. Avoid raw logs, secrets, probing, elevation and host changes. Use windows_restart_timeline with one device's actual installation and boot observations, never an assignment time or rollout schedule.";
 
 // Microsoft references for the event and servicing evidence used below.
 // https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/troubleshoot-application-service-crashing-behavior

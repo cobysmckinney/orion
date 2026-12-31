@@ -43,7 +43,7 @@ test("Settings, AI model lists each model with an unknown window and a field to 
   const html = markup(ContextWindowSettings, { unknown: [unknown], view: view(), onChanged: NOOP, onError: NOOP });
   assert.match(html, /<section id="settings-context-window" class="settings-group"/);
   assert.match(html, /<h3 id="settings-context-window-title">Context window<\/h3>/);
-  assert.match(html, /<strong>qwen3-235b<\/strong><small>On Self-hosted\. The server does not report it; Gizmo assumes 32,000 tokens\.<\/small>/);
+  assert.match(html, /<strong>qwen3-235b<\/strong><small>Self-hosted does not report it, so Gizmo assumes 32,000 tokens\.<\/small>/);
   assert.match(html, /<input class="short-input" inputMode="numeric" placeholder="32,000" aria-label="Context window of qwen3-235b in tokens" value=""\/>/);
   assert.match(html, /<button type="submit" class="outline-button small-button" disabled="">Set context window<\/button>/);
   assert.equal(markup(ContextWindowSettings, { unknown: [], view: view(), onChanged: NOOP }), "", "nothing to set: no group");

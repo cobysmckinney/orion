@@ -1,0 +1,140 @@
+{
+  "tabs": {"general":"General","models":"AI model","connections":"Accounts","updates":"Updates","system":"Data and transfer","permissions":"Rules","behavior":"Behavior","model-details":"Model details","web":"Web search","subagents":"Extensions"},
+  "links": [
+    ["general","appearance","Appearance"],
+    ["general","animate-bots","Animate bot avatars"],
+    ["general","text-size","Text size"],
+    ["general","NOTIFY_CHATS","Bot notifications"],
+    ["general","window","Window and notifications"],
+    ["general","dictation","Dictation"],
+    ["behavior","scheduling","Scheduled tasks"],
+    ["behavior","automatic-work","When Gizmo is idle"],
+    ["behavior","automatic-bots","Automatic work by bot"],
+    ["behavior","MAX_WORKING_CHATS","Concurrent tasks"],
+    ["behavior","suggest-finish-setting","Suggest Finish after a reply"],
+    ["behavior","idle-cleanup","Move idle conversations to Done"],
+    ["behavior","show-usage","Show usage under replies"],
+    ["models","providers","AI model and providers"],
+    ["models","context-window","Context window"],
+    ["connections","","Microsoft 365 and GitHub"],
+    ["connections","apps","Connect an app"],
+    ["updates","","Updates"],
+    ["updates","update-channel","Release channel"],
+    ["updates","update-automatic","Automatic updates"],
+    ["updates","release-notes","Release notes"],
+    ["updates","tour","Tour and feature guide"],
+    ["model-details","","Message history"],
+    ["model-details","BACKGROUND_COMPACTION","Prepare summaries in the background"],
+    ["model-details","AUTO_COMPACT_TOKENS","Automatic compaction threshold"],
+    ["model-details","prices","Token prices"],
+    ["subagents","subagents","Subagents"],
+    ["web","","Web search"],
+    ["permissions","","Rules"],
+    ["system","storage","Storage"],
+    ["system","transfer","Import and export"],
+    ["subagents","custom-tools","Custom tools"],
+    ["behavior","learning","Learning"],
+    ["system","legacy-roles","Earlier bot agreements"]
+  ],
+  "shown": {
+    "general": [
+      "setting ON_CLOSE",
+      "setting NOTIFY_CHATS",
+      "id animate-bots",
+      "id settings-window",
+      "id settings-dictation",
+      "group Appearance",
+      "group Window and notifications",
+      "group Dictation",
+      "row Animate bot avatars",
+      "row Text size",
+      "row When I close the window during a task",
+      "row Bot notifications"
+    ],
+    "models": [
+      "id settings-providers",
+      "id settings-context-window",
+      "group Providers",
+      "group Context window"
+    ],
+    "connections": [
+
+    ],
+    "updates": [
+
+    ],
+    "system": [
+      "id settings-transfer",
+      "id export-keys",
+      "id settings-storage",
+      "id settings-legacy-roles",
+      "group Move to another computer",
+      "group Storage",
+      "group Earlier bot agreements",
+      "row Include API keys"
+    ],
+    "permissions": [
+      "id settings-permissions",
+      "group Tool permissions",
+      "group Rules for all bots"
+    ],
+    "behavior": [
+      "setting SCHEDULER_ENABLED",
+      "setting MAX_WORKING_CHATS",
+      "setting LEARNING",
+      "id settings-scheduling",
+      "id settings-automatic-work",
+      "id idle-quiet",
+      "id idle-suggestions",
+      "id idle-private",
+      "id settings-automatic-bots",
+      "id suggest-finish-setting",
+      "id idle-cleanup",
+      "id show-usage",
+      "id settings-learning",
+      "group All bots",
+      "group When Gizmo is idle",
+      "group Automatic work by bot",
+      "group Conversations",
+      "group Replies",
+      "group Learning",
+      "row Run scheduled tasks",
+      "row Concurrent tasks",
+      "row Suggest Finish after a reply",
+      "row Move idle conversations to Done",
+      "row Show usage and cost",
+      "row Learn from my work"
+    ],
+    "model-details": [
+      "setting COMPACTION",
+      "setting BACKGROUND_COMPACTION",
+      "setting AUTO_COMPACT_TOKENS",
+      "setting CONTEXT_TOKENS",
+      "setting STREAM_USAGE",
+      "setting PRICE_INPUT_PER_MTOK",
+      "setting PRICE_CACHED_INPUT_PER_MTOK",
+      "setting PRICE_OUTPUT_PER_MTOK",
+      "id settings-prices",
+      "group Message history",
+      "group Usage and cost",
+      "row When messages fill the context window",
+      "row Prepare summaries in the background",
+      "row Use a prepared summary at",
+      "row Context window",
+      "row Ask for token counts",
+      "row Prices"
+    ],
+    "web": [
+      "setting SEARCH_PROVIDER",
+      "row Search provider",
+      "setting SEARCH_API_KEY",
+      "row API key",
+      "setting SEARCH_URL",
+      "row SearXNG address"
+    ],
+    "subagents": [
+      "id settings-custom-tools",
+      "group Custom tools"
+    ]
+  }
+}

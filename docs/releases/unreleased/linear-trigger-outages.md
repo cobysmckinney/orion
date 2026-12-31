@@ -1,0 +1,1 @@
+A Linear trigger now stays on through a failed connection and tries again at its next check. After three failures in a row it pauses, and Review missed items offers a status change you missed when you resume.

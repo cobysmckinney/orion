@@ -10,7 +10,7 @@ import { searchKeyConfigured } from "../search-key.js";
 import { DATA_DIR_LABEL } from "../data-dir.js";
 import { plainLine } from "../approval-wording.js";
 import { SETTINGS, parseSetting, settingDefault, settingSource } from "../settings-registry.js";
-import { changedInTab, findSettings, SETTINGS_TABS, settingsDestination, settingsPointer, settingsTab, settingWords } from "../desktop/renderer/settings-tabs.js";
+import { changedInTab, findSettings, SETTINGS_TABS, settingsDestination, settingsPlace as leadsTo, settingsPointer, settingsTab, settingWords } from "../desktop/renderer/settings-tabs.js";
 import { findLab, labAnchor } from "../labs/rules.js";
 import { readPreferences, readTextSize } from "./preferences.js";
 import { shownAddress, shownModel } from "./shown-values.js";
@@ -148,7 +148,11 @@ export function settingsTarget(name) {
 
 function exactTarget(wanted) {
   const tab = settingsTab(wanted.toLowerCase()) ?? SETTINGS_TABS.find(([, label]) => sameKey(label, wanted));
-  if (tab) return { tab: tab[0], where: settingsPlace(tab[0]) };
+  if (tab) {
+    // A former page, such as "web", is a section of this one now.
+    const { anchor } = leadsTo(wanted.toLowerCase());
+    return { tab: tab[0], ...(anchor && { anchor }), where: settingsPlace(tab[0], settingsDestination(anchor)?.[2]) };
+  }
   const row = settingsDestination(findLab(wanted) ? labAnchor(wanted) : wanted);
   if (row) return { tab: row[0], anchor: row[1], where: settingsPlace(row[0], row[2]) };
   let known = [];

@@ -23,7 +23,7 @@ export function searchKeyFor(provider, config) {
 // Why `provider` has no usable key, in words for the tool result.
 export function missingSearchKeyMessage(provider, config) {
   if (!config.SEARCH_API_KEY) return `SEARCH_PROVIDER=${provider} needs SEARCH_API_KEY in ${DATA_DIR_LABEL}/config.`;
-  return `The saved search key was entered for ${providerName(recordedOwner(config))}, so it is not sent to ${providerName(provider)}. Enter ${providerName(provider)}'s key in Settings, Web search.`;
+  return `The saved search key was entered for ${providerName(recordedOwner(config))}, so it is not sent to ${providerName(provider)}. Enter ${providerName(provider)}'s key in Settings, Extensions.`;
 }
 
 // Whether the provider in use has what it needs from the saved key.

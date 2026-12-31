@@ -1,12 +1,16 @@
 // Explicitly offline. Extract just the pinned pre-removal engine under
 // this checkout so it uses the same dependencies. Never ship the reference
 // or install anything from it. One throwaway process and home per method.
+// --current runs only the conditions that use the working tree: no Git
+// history, tar or second copy of the source. npm test runs that
+// (test/compare-boards.test.js).
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { clearProductEnv } from "../src/env-names.js";
 import { removeTreeSync } from "../src/core/remove-tree.js";
 import { useFixtureHome } from "../scripts/fixture-environment.js";
@@ -16,6 +20,7 @@ import { createFixture } from "./lib/fixture.js";
 const reference = "6aa87aa6fe4baf4a48ade0da7875b5d36f5df692";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const methods = ["plain", "dialogue", "assigned", "reviewed"];
+const historical = "dialogue";
 const warmup = [40, 5, 50, "A wins. A $45, B $50."];
 // Held out from the completed example used to approve the duties.
 // The same responder reads only delivered posts in all conditions.
@@ -154,31 +159,46 @@ async function run(method, directory) {
   }
 }
 
-function compare() {
+async function runMethod(method, directory) {
+  const args = ["--import", pathToFileURL(join(root, "test/helpers/machine-guard.js")).href,
+    fileURLToPath(import.meta.url), method, directory];
+  const fixture = createFixture("board-trial", join(root, "eval", "fixtures"), { settings: { LEARNING: "auto" } });
+  try {
+    const env = clearProductEnv({ ...process.env });
+    useFixtureHome(fixture.home, env);
+    Object.assign(env, { API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture",
+      TOOL_MODE: "native", BOARD_TRIAL_DATA: fixture.dataDir });
+    const { stdout } = await promisify(execFile)(process.execPath, args, { encoding: "utf8", cwd: fixture.workspace, env, timeout: 60_000 });
+    return JSON.parse(stdout);
+  } finally { fixture.remove(); }
+}
+
+// Unpacks the earlier engine inside this checkout, for its dependencies.
+// One method at a time, so that none slows another's measured time.
+async function compareWithReference() {
   const snapshot = mkdtempSync(join(root, ".board-trial-"));
   try {
     const archive = execFileSync("git", ["archive", "--format=tar", reference, "src", "scripts", "package.json"],
       { cwd: root, maxBuffer: 32 * 1024 * 1024 });
     execFileSync("tar", ["-xf", "-", "-C", snapshot], { input: archive });
     const rows = {};
-    for (const method of methods) {
-      const args = ["--import", pathToFileURL(join(root, "test/helpers/machine-guard.js")).href,
-        fileURLToPath(import.meta.url), method, method === "dialogue" ? snapshot : root];
-      const fixture = createFixture("board-trial", join(root, "eval", "fixtures"), { settings: { LEARNING: "auto" } });
-      try {
-        const env = clearProductEnv({ ...process.env });
-        useFixtureHome(fixture.home, env);
-        Object.assign(env, { API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture",
-          TOOL_MODE: "native", BOARD_TRIAL_DATA: fixture.dataDir });
-        rows[method] = JSON.parse(execFileSync(process.execPath, args, { encoding: "utf8", cwd: fixture.workspace, env, timeout: 60_000 }));
-      } finally { fixture.remove(); }
-    }
-    console.log(JSON.stringify({ reference, scripted: true, rows }, null, 2));
-    if (Object.values(rows).some(row => row.verificationFailures)) process.exitCode = 1;
+    for (const method of methods) rows[method] = await runMethod(method, method === historical ? snapshot : root);
+    return { reference, scripted: true, rows };
   } finally {
     removeTreeSync(snapshot);
   }
 }
 
-if (process.argv.length === 2) compare();
-else console.log(JSON.stringify(await run(process.argv[2], process.argv[3])));
+async function runCurrent() {
+  const current = methods.filter(method => method !== historical);
+  const rows = await Promise.all(current.map(method => runMethod(method, root)));
+  return { scripted: true, rows: Object.fromEntries(current.map((method, i) => [method, rows[i]])) };
+}
+
+const [first, directory] = process.argv.slice(2);
+if (first && first !== "--current") console.log(JSON.stringify(await run(first, directory)));
+else {
+  const result = await (first ? runCurrent() : compareWithReference());
+  console.log(JSON.stringify(result, null, 2));
+  if (Object.values(result.rows).some(row => row.verificationFailures)) process.exitCode = 1;
+}

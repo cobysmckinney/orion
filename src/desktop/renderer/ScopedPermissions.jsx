@@ -55,7 +55,7 @@ export function ScopedPermissions({ scopes: { bots, grants, warnings }, request,
       </Select>
       <Button small disabled={pending} onClick={() => { setNotice(''); request.reload(); }}>Refresh</Button>
     </div>
-    <p className="settings-empty">Choose these when Gizmo asks. Task permissions last only in the open chat. Bot permissions stay until revoked.</p>
+    <p className="settings-empty">You choose these when Gizmo asks.</p>
     {warnings.map(warning => <p key={warning} className="form-error">{warning}</p>)}
     {visible.length ? <ul className="scoped-list">{visible.map(grant => <Grant key={grant.id} grant={grant} pending={pending}
       name={grant.active ? names.get(grant.owner) : `Removed bot · ${grant.owner}`} onRevoke={revoke} />)}</ul>

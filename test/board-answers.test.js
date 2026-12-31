@@ -81,11 +81,11 @@ cases("independent checks that differ are given with their authors", { request: 
   posts: [found("Checked the site.", ["Capacity", "120"]), found("Checked the plan.", ["Capacity", "150"])], note: "Findings on capacity: 120 (@Cedar), 150 (@Maple).",
   shown: ["The site says 120 and the plan says 150."], added: ["The Hall holds 150 people.", "The sources disagree about the capacity.", "All verified.", "Caben 150 personas."] });
 cases("a source that was asked for and not opened gets a note", { request: "Compare the reports and cite sources.", posts: ["The result is green.", "Green as well."], partial: true,
-  note: "No opened source is recorded for this request.", shown: ["Both reports are green, but no source was verified."], added: ["Both reports are green.", "Complete and verified. Proceed."] });
+  note: "No opened source is recorded for this request.", added: ["Both reports are green, but no source was verified.", "Both reports are green.", "Complete and verified. Proceed."] });
 
 const partialReport = summary => report({ status: "partial", summary, gaps: ["A delivery is unknown."] });
-cases("an incomplete report is named, not repeated", { ...quotes, posts: [partialReport("A base USD 95."), "B delivered USD 106."], partial: true,
-  note: "Incomplete report from @Cedar.", shown: ["Cedar could not find A's delivery fee, so there is no winner yet."], added: ["A wins. Everything is complete.", "B is cheaper."] });
+cases("an incomplete report is named whatever the answer says", { ...quotes, posts: [partialReport("A base USD 95."), "B delivered USD 106."], partial: true,
+  note: "Incomplete report from @Cedar.", added: ["Cedar could not find A's delivery fee, so there is no winner yet.", "A wins. Everything is complete.", "B is cheaper."] });
 
 test("the lead has the posts and the checks to make before it answers", async () => {
   const ids = ["Cedar", "Maple"].map(name => createBot({ name, mission: name + " mission" }).id);

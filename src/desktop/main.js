@@ -427,7 +427,7 @@ async function onBotDeleted(id) {
   sendEvent({ type: 'schedule-changed' });
 }
 
-// How often idle chats are checked for automatic Done (Settings, Behavior).
+// How often idle chats are checked for automatic Done (Settings, General).
 const AUTO_DONE_CHECK_MS = 60 * 60 * 1000;
 let autoDoneTimer = null;
 
@@ -891,9 +891,9 @@ function installConnectionHandlers() {
     },
   });
   onQuit(apps.dispose);
+  appService.removeRetired().catch(error => recordDiagnostic('retired_app_cleanup_failed', { error }));
   handle('apps-status', apps.view);
   handle('apps-connect', apps.token);
-  handle('apps-tanium', apps.tanium);
   handle('apps-google', apps.google);
   handle('apps-cancel', apps.cancel);
   handle('apps-refresh', apps.refresh);
