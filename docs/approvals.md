@@ -10,6 +10,8 @@ Posting a [Gizmo issue](guide/when-something-goes-wrong.md#report-a-bug-or-sugge
 
 With the Lab [Let Gizmo change itself](desktop.md#let-gizmo-change-itself) on, a change to a Gizmo setting or to your conversations also always requires **Allow once**. The prompt shows the old and new value or lists each conversation and its change.
 
+With the Lab [STIG checklists](desktop.md#stig-checklists) on, `checklist_update` always requires **Allow once** to change a rule that is or becomes Not a Finding or Not Applicable, and to replace a checklist. The prompt lists each rule with its old and new status and the evidence or reason. Unattended runs cannot do it. This applies to the checklist tools only. `edit_file`, `run_shell` and other tools that can change a file follow the usual approval rules, also for a checklist. To protect a folder of checklists from Gizmo’s file tools, add a **Block** or **Ask** rule for it.
+
 In desktop chats, a bot asks before [inviting another bot](bots-and-schedules.md#invite-bots-to-a-message). Choose **Always allow… → Always allow for all bots** to let any lead or guest share the current message and board posts with other bots automatically. Returning guests can also receive their own previous contribution and original shared request. After a successful reply, this saves **Bot invitations** (`ask_bot` with operation `invite`) in **Settings → Permissions**. Remove it there to restore prompts. A general Allow rule for a tool or for all tools doesn’t enable automatic invitations.
 
 ## What an approval says
@@ -78,7 +80,7 @@ If the rules file is damaged, Gizmo preserves it and restores the last good back
 
 Use a tool name or `*` in `tool`. For `run_shell`, `command` takes a regular expression. A command rule cannot allow a command chained to another or substituted into it. For browser actions, `operation` matches the requested operation.
 
-A `path` uses a glob, with `**` matching across folders. All path arguments must match for an allow rule to apply. A single match triggers a block or a request for approval, so a move into or out of a protected folder is covered.
+A `path` uses a glob, with `**` matching across folders. All path arguments must match for an allow rule to apply. A single match triggers a block or a request for approval, so a move into or out of a protected folder is covered. That includes the files a tool compares and the file an export or update saves.
 
 Review the scope of **Always allow** before confirming. A file rule can cover the entire working folder and its subfolders. A local shell rule applies to the exact command in the specified folder while the scripts it runs remain unchanged. If the rules change while the prompt is open, your answer still counts when the new rules allow the action or the same **Ask** rule still applies. Otherwise Gizmo stops the action for another review. It also stops an **Always allow for all bots** answer when an **Ask** or **Block** rule was added meanwhile, because the saved rule would go above it. A follow-up you send while a prompt is open closes the prompt, and Gizmo asks again if the action is still needed. It saves a new rule only after the action succeeds.
 

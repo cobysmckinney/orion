@@ -22,7 +22,7 @@ const skip = new Set(["update_plan", "load_tools", "task_notes", "mark_done", "a
 const documents = new Set(["read_file", "extract_document", "read_document_excerpt", "search_document", "file_info", "view_image", "read_scanned_pages"]);
 const namedActions = {
   edit_file: "Edit file", write_file: "Write file", move_path: "Move file", copy_path: "Copy file", delete_path: "Delete file",
-  write_document: "Create document", create_artifact: "Create document", save_artifact: "Save document",
+  write_document: "Create document", edit_document: "Change document", create_artifact: "Create document", save_artifact: "Save document",
   memory_save: "Save memory", memory_delete: "Delete memory", save_skill: "Save skill", update_skill: "Update skill",
   schedule_task: "Schedule task", watch_event: "Create event trigger", update_scheduled_task: "Update scheduled task", cancel_scheduled_task: "Cancel scheduled task",
   delegate_task: "Delegate to a helper", graph_request: "Microsoft 365 change", notify: "Send notification", run_shell: "Run command",
@@ -165,7 +165,7 @@ function actionLabel({ name, args = {} }, result) {
   // A connector or custom tool can call any returned value “path” or
   // “destination”. Only show a leaf from a known local file result.
   const file = ["memory_save", "memory_delete", "save_skill", "update_skill"].includes(name) ? result.name :
-    ["edit_file", "write_file", "move_path", "copy_path", "delete_path", "make_directory", "write_document",
+    ["edit_file", "write_file", "move_path", "copy_path", "delete_path", "make_directory", "write_document", "edit_document",
       "create_artifact", "save_artifact", "web_fetch"].includes(name) ? result.destination ?? result.saved_path ?? result.path : null;
   const target = typeof file === "string" ? displayName(basename(file), 90) : "";
   return target ? label + " · " + target : label;
@@ -200,8 +200,9 @@ export function observeCall(ctx, turn, tool, result, failed, readOnly) {
     const format = documentFormat(tool.name, result.format ?? result.type);
     // Only the built-in writers' own read-back checks can attest to a
     // generated file. Opening a preview alone says nothing about the bytes.
-    const checked = format && state === "submitted" && (tool.name === "write_document"
-      ? result.read_back?.same_text === true && ["document_created", "document_replaced"].includes(result.action)
+    const checked = format && state === "submitted" && (["write_document", "edit_document"].includes(tool.name)
+      ? result.read_back?.same_text === true &&
+        ["document_created", "document_replaced", "document_edited_copy", "document_edited"].includes(result.action)
       : result.same_bytes === true && ["artifact_created", "artifact_updated"].includes(result.action));
     if (checked) {
       state = "verified";

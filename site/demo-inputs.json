@@ -228,7 +228,7 @@
     "src/graph/policy.js": "d53c0a2861fb3641758c0118b44188d6a9c4ef02a6c031cd59ca90efa25ce81f",
     "src/group-workflow.js": "e3eb11be977ecbd98dc7ebb03c8c1e3e304aa28af9c32667ce796b83ca88e308",
     "src/is-record.js": "f3e0f5d208909a27c07f55aa84aa1f2e6fd64f97a5ba7bbab734293a957a7b48",
-    "src/labs/list.js": "c3f92dcbea3724ff5df24e8a770af7c5bbe2c5aad1869e208e95e9578315c234",
+    "src/labs/list.js": "2fcc20bc6524503f12c1807f47ad1539349fc072381de468c4fcd943e4fcfd1c",
     "src/labs/rules.js": "1941996cc65f736f3a772fab5cdfdaef2de9cbb5e4c610a164585760dbdb2a77",
     "src/learning/redact.js": "9cf1e333567a0fa52b0cfa9c10e9fb368447019349e55c9c9f9f218b37d6e445",
     "src/legacy-names.js": "814ba4c77d60d2f875e00c19a088404fb3eb7b0c00531dfb960e46faf609cf7d",
@@ -236,7 +236,7 @@
     "src/message-input.js": "9b344dd95e1c9a8687fdda8953bbd4061dc822f3b1090027a80fb0b72321ec95",
     "src/model-profiles.js": "875e2992962bd4502adf5ecbdf61f4ffaec60c20c1bb8d8f72dd592b97b7a9f1",
     "src/optional-skills/catalog.js": "1e011e81caf68825658adcafd0c46a62b907eda1c9769fc1952ae9912749b612",
-    "src/optional-skills/everyday-workflows.js": "0107c7a7eb812adbcbe3c878be8f55895dee789b0c78f653660424313c83d3bd",
+    "src/optional-skills/everyday-workflows.js": "a2c2e0ad61a274920971d078e2d60a8c334d354750551c709cd09e454b279cb4",
     "src/optional-skills/windows-workflows.js": "2fb54240497f20eacf077b2910364120c96af47432c1551f0fb37173df8aafff",
     "src/optional-skills/workflows.js": "6b254a7c24008bd3efc9189e2067db343d4bad7e064aa33b1e69ba9de7ee57cf",
     "src/outcomes.js": "cd2850de77660b96a7b1165afcf4a2dfd8164dc91415597b43c66a553bd1a18b",
@@ -266,8 +266,8 @@
   },
   "outputs": {
     "assets/index-C7IXoEQD.css": "e213afe1ecc8c7a48168ff79cc61a86a80aefc1dd33d453f251da7a42d3a5485",
-    "assets/index-DXizmLQ4.js": "5ca976bce8f8130fa6c380a6f0aa2995755b6e21d0a9e133a83e0cdd96dca6c1",
+    "assets/index-CHgwywrj.js": "006f379a0b9198381f745d0f922c427b84dfdac38d430bc1af5d96c9a37c0524",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "79f79e229b279a4ca659b124665aebe7ff76a36d30275625c4eb4a3c6a971584"
+    "index.html": "6450a4f5a4aebb7fddc26fe6b9ee8869c8040596363afa188649bd8711f0fce1"
   }
 }

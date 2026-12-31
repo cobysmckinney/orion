@@ -151,6 +151,26 @@ The [Trackers tab](bots-and-schedules.md#keep-a-tracker-across-chats) and the `t
 
 Creation, row changes and exports each need interactive approval. Create a blank table or supply the reviewed CSV’s path, `source_sha256` from `extract_document` and all headers in order with their types. A row edit names its `row_id` and `version`. Undo names the tracker revision. Give each creation or change a new `operation_id` and reuse it with identical arguments to retrieve the original receipt on retry. On conflict, read again. Export writes all rows of the specified revision to a new CSV.
 
+### write_document(path, markdown, sheets, overwrite)
+
+Writes a new Word file from Markdown or a new Excel file from rows of values (tool group `documents`, loaded with a turn that names a Word or Excel file). It writes values only, never formulas.
+
+### edit_document(path, destination, cells, add_rows, replace_formulas, replace, overwrite)
+
+Changes part of an existing `.docx`, `.docm`, `.xlsx` or `.xlsm` file and keeps the rest (tool group `documents`). The result goes to a new file at `destination`, with the same extension. To replace the original, `destination` is the same path and `overwrite` is `true`. The approval lists each change with its old and new value. All changes in a request are made, or none.
+
+Everything that is not changed is copied byte for byte: styles, charts, pivot tables, comments, pictures, macros and parts Gizmo does not know. Macros are never created or run, and links to other files are never followed.
+
+- `cells` (Excel): each `{sheet, cell, value}`. `cell` is an address or a name defined in the workbook. The cell keeps its style. A value like `2026-12-30` becomes a date in a cell formatted as one. Text starting with `=` stays text. A cell with a formula is refused unless `replace_formulas` is `true`.
+- `add_rows` (Excel): each `{table, rows}` or `{sheet, rows}`. A table grows with its rows, and its formula columns are filled in when the formula does not depend on the row's address. The request is refused if something is in the way below the table, or if the table has a totals row.
+- `replace` (Word): each `{text}` with one of `find` (exact text, replaced everywhere in the body, headers, footers and notes), `control` (the title or tag of a content control), or `table`, `row` and `cell` as `extract_document` numbers them. Text that Word split into several pieces is found too, and the new text gets the formatting of the first piece. Text in a date, a list of choices or a checkbox is not changed with `find`, nor a table cell that a control with a value stands around: name the `control`, if it is one that takes text.
+
+Gizmo does not calculate. It sets the workbook to recalculate when Excel opens it. Until then the stored formula results are out of date, and the result says so. A pivot table shows its old data until it is refreshed. Charts, formulas, validation and conditional formatting that name a fixed range keep it, so they may not include added rows. The result says that too.
+
+Encrypted and digitally signed files are refused, as are protected sheets and documents, files with a password to modify, anything inside a locked or data-linked content control (except the controls in a locked group), and Word paragraphs with tracked changes. Older `.doc` and `.xls` files and Strict Open XML files must be saved in the current format first. So must a file whose part to change is not written as UTF-8 or ASCII. Limits: 500 cells and 1,000 new rows, or 200 replacements in one request, and 20,000 cells written in all.
+
+Before it saves, Gizmo reads the changed file again. Parts that were not to change must have the same bytes. In the others the XML declaration and every element, attribute and text must be as before, except what the request named. On macOS and Linux the copy's permission bits for the group and for others are never wider than the original's. That is not a promise that nobody else can open it: access lists and the folder it is saved in count too.
+
 ## Artifacts
 
 ### create_artifact(type, title, path, overwrite, html, page, slides, theme)
@@ -165,7 +185,7 @@ The Files panel and PDF printer work offline. They run the page's own scripts bu
 
 The file goes to `path` (its folder must exist), or to `~/.orion/artifacts` (the chat's working folder when one is chosen) under a name made from the title. An existing file is replaced only with `overwrite: true`, which is also how a document is revised; a protected file, or one with several hard links, never is. The request is checked completely before anything is written, and a refused request changed nothing. In Ask mode the approval names the document and its file, not its content. Limits: 100 slides, 3,000,000 characters of HTML.
 
-Word and Excel files are `write_document`'s; a workbook it saves is shown as an artifact too. `extract_document` reads a PDF or a presentation made this way: a deck's slide text, tables and notes, with a warning that its charts were left out. `show_artifact` reads a deck back with its chart data.
+Word and Excel files are made by `write_document` and changed by `edit_document`; a workbook they save is shown as an artifact too. `extract_document` reads a PDF or a presentation made this way: a deck's slide text, tables and notes, with a warning that its charts were left out. `show_artifact` reads a deck back with its chart data.
 
 ### show_artifact(path, title)
 
@@ -208,6 +228,22 @@ These belong to [Let Gizmo change itself](desktop.md#let-gizmo-change-itself), a
 - `conversations_list(search?, offset?)` lists this bot’s conversations with title, last activity and state.
 - `conversations_change(changes)` renames, keeps, finishes or reopens up to 50 conversations. One approval lists them all. It is refused as a whole while another Gizmo process has one of them open. It cannot delete.
 - `conversation_open(id)` shows a conversation unless you have an unsent message, are using the browser beside the chat or are looking at something else. If that happens, or you stop it, while a conversation loads from History, it closes there again.
+
+## STIG checklists
+
+These belong to [STIG checklists](desktop.md#stig-checklists), a Lab that ships switched off. They read `.ckl` files (XML, STIG Viewer 2) and `.cklb` files (JSON, STIG Viewer 3) up to 25 MB and 20,000 rules.
+
+- `checklist_read(path)` gives the system, each STIG with its version, and counts by status and severity. A severity override counts as the rule’s severity.
+- `checklist_findings(path, stig?, status?, severity?, rules?, guidance?)` lists rules in pages with status, severity, finding details and comments. `guidance` adds the discussion, check and fix text.
+- `checklist_compare(before, after, status_only?)` lists added, removed and changed rules. It matches rules by STIG and group ID, so it works between the two formats and between releases of a STIG.
+- `checklist_update(path, output_path, changes)` changes the status, finding details or comments of the rules you name and saves a new file in the same format. Every other byte stays as it was, including fields Gizmo does not know. If several STIGs hold a rule, the change must name the STIG.
+- `checklist_export(path, output_path)` saves the filtered list as a `.csv` or `.xlsx` file. An Excel export holds up to 10,000 filled cells of 8,000 characters each.
+
+Setting a rule to Not a Finding needs evidence in the request, which is saved as its finding details. Not Applicable needs a reason in the finding details or comments. `checklist_update` [always asks](approvals.md#when-gizmo-asks) before any change to a rule that ends in one of these, and shows the old and new status with the evidence or reason. A checklist is replaced only with `overwrite`, and that always asks too. A read-only checklist is never replaced. Scheduled runs and subagents cannot do either.
+
+These checks belong to the checklist tools. `edit_file`, `run_shell` and other file tools can change a checklist as text, a status included, under the normal [approval rules](approvals.md#approval-rules).
+
+A checklist with a document type declaration, custom entities or an encoding other than UTF-8 or UTF-16 is refused. Reading one never opens another file or a web address.
 
 ## Optional skill tools
 

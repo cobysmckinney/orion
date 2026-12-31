@@ -45,7 +45,7 @@ export function isWorkflowRequest(value) {
 }
 
 const output = {
-  create_artifact: "A new document in Files", write_document: "A new document", edit_file: "A separate revised copy",
+  create_artifact: "A new document in Files", write_document: "A new document", edit_document: "A changed copy of the document", edit_file: "A separate revised copy",
 };
 const deliverables = {
   xlsx: ["Excel workbook", "Review the saved workbook’s sheets, headings, totals and formulas."],
@@ -66,6 +66,7 @@ const steps = {
   edit_file: "Prepare the requested changes in a new copy and check the differences.",
   create_artifact: "Create the deliverable as a new document and review the result in Files.",
   write_document: "Write a new document, preserving the originals.",
+  edit_document: "Save the requested changes to the document as a new copy and check what changed.",
   graph_request: "Prepare any proposed account changes separately for the user to review.",
   move_path: "Check the source and destination, then present the proposed move for confirmation.",
   copy_path: "Check the source before creating a separate copy.",
