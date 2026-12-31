@@ -59,8 +59,19 @@ Object.defineProperty(window, 'orion', {
   set: (value) => { api = wrap(value); },
 });
 
+// The page's own once-a-minute timers, so a check can let a minute pass.
+const minuteTimers = new Map();
+const { setInterval: startTimer, clearInterval: stopTimer } = window;
+window.setInterval = (callback, ms, ...args) => {
+  const id = startTimer.call(window, callback, ms, ...args);
+  if (ms === 60_000) minuteTimers.set(id, () => callback(...args));
+  return id;
+};
+window.clearInterval = id => { minuteTimers.delete(id); stopTimer.call(window, id); };
+
 window.a11yDemo = {
   providerSaves: [],
+  minutePasses: () => { for (const tick of [...minuteTimers.values()]) tick(); },
   deliver: (event) => { for (const listener of [...listeners]) listener(event); },
   // Deliver the activation now, but hold the reply until another bot is selected.
   holdBotOpen() {

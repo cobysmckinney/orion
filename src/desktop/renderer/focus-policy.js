@@ -68,6 +68,42 @@ export function trapTab(event, container) {
   if (target) { event.preventDefault(); target.focus(); }
 }
 
+// Focus is lost once the control that had it was disabled or removed.
+// Anything else means the user is somewhere, and it stays there.
+export function focusIsLost(active = document.activeElement) {
+  return !active || active === document.body || active.matches(":disabled");
+}
+
+const usable = (node) => node.isConnected && node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length > 0;
+
+// Give focus back to the control a refused save was started from, or to the
+// nearest one in its form when the refusal turned that control off.
+export function returnFocus(element) {
+  if (!element?.isConnected || element === document.body || !focusIsLost()) return;
+  if (usable(element)) { element.focus({ preventScroll: true }); return; }
+  const controls = [...element.closest("form, dialog")?.querySelectorAll("button, input, select, textarea, a[href]") ?? []];
+  const index = controls.indexOf(element);
+  const nearest = controls.slice(index + 1).find(usable) ?? controls.slice(0, Math.max(index, 0)).findLast(usable);
+  nearest?.focus();
+}
+
+// The rows of a page from one row on: itself, those after it, then those
+// before it, nearest first.
+export function rowsFrom(page, row) {
+  const rows = [...page.querySelectorAll(".row")];
+  const index = rows.indexOf(row);
+  return index < 0 ? rows : [...rows.slice(index), ...rows.slice(0, index).reverse()];
+}
+
+// Focus a row, never a control in it that decides something: a held Enter
+// would go on to use it. element: a row, or a page without one.
+export function focusRow(element) {
+  if (!element) return;
+  const heading = element.querySelector(".row-head");
+  if (!heading) element.tabIndex = -1;
+  (heading ?? element).focus();
+}
+
 // Where focus goes when a prompt appears:
 //   "stay"    the user is typing in a field that still works: leave it there
 //   "card"    the user was typing (the message box has just been disabled):
