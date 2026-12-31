@@ -324,8 +324,10 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   more or lets bots act on their own, and never deletion.
 - STIG checklists (src/features/stig-checklists.js, src/stig/, a Lab, #1612)
   are updated by splicing the original text: never write one from a parsed
-  copy. Not a Finding needs evidence in the call and always asks. Never put a
-  host, an address or a finding in an error or diagnostics.
+  copy. Decide from the status a rule ends in: Not a Finding (with evidence),
+  Not Applicable (with a reason) and replacing a checklist always ask and are
+  refused unattended. Never put a host, an address or a finding in an error or
+  diagnostics.
 - Self-contained capabilities (shell session, health, remote hosts, the CSV
   batch ledger, ...) are feature modules in src/features/; the contract is in
   src/features/index.js. A feature reaches dispatch, sessions and recovery only

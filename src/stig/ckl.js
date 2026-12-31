@@ -10,6 +10,9 @@ import { checkCount, checkField, checklistRule, damaged, LIMITS, refuse, STATUSE
 const MAX_DEPTH = 32;
 const CHUNK = 4096;
 const VULN = "/CHECKLIST/STIGS/iSTIG/VULN";
+const SI_DATA = "/CHECKLIST/STIGS/iSTIG/STIG_INFO/SI_DATA";
+// What a rule is known by and shown with. Its other data can repeat (CCI_REF).
+const SINGLE = new Set(["Vuln_Num", "Rule_ID", "Rule_Ver", "Rule_Title", "Severity", "Vuln_Discuss", "Check_Content", "Fix_Text"]);
 const EDITABLE = { [`${VULN}/STATUS`]: "status", [`${VULN}/FINDING_DETAILS`]: "finding_details", [`${VULN}/COMMENTS`]: "comments" };
 const SYSTEM = { HOST_NAME: "host_name", HOST_IP: "ip_address", HOST_MAC: "mac_address", HOST_FQDN: "fqdn", ROLE: "role", ASSET_TYPE: "target_type",
   MARKING: "marking", TECH_AREA: "technology_area", TARGET_COMMENT: "comments", WEB_DB_SITE: "web_db_site", WEB_DB_INSTANCE: "web_db_instance" };
@@ -27,7 +30,7 @@ export function parseCkl({ text, encoding }, check = () => {}) {
     const path = `${parent?.path ?? ""}/${tag.name}`;
     open.push({ path, name: tag.name, text: "", from: parser.position, closed: tag.isSelfClosing });
     if (path === "/CHECKLIST/STIGS/iSTIG") { stig = { info: {}, rules: [] }; stigs.push(stig); checkCount(stigs.length, LIMITS.stigs, "STIGs"); }
-    if (path === "/CHECKLIST/STIGS/iSTIG/STIG_INFO/SI_DATA") info = {};
+    if (path === SI_DATA) info = {};
     if (path === VULN) { rule = { attributes: {}, fields: {}, places: {} }; checkCount(++rules, LIMITS.rules, "rules"); }
     if (path === `${VULN}/STIG_DATA`) attribute = {};
   }
@@ -49,18 +52,19 @@ export function parseCkl({ text, encoding }, check = () => {}) {
       if (field) rule.places[field] = place(element);
     } else if (path === `/CHECKLIST/ASSET/${name}`) {
       if (Object.hasOwn(SYSTEM, name)) system[SYSTEM[name]] ??= element.text.trim();
-    } else if (path.endsWith("/SI_DATA/SID_NAME")) info.name = element.text.trim();
-    else if (path.endsWith("/SI_DATA/SID_DATA")) info.data = element.text.trim();
-    else if (path.endsWith("/STIG_INFO/SI_DATA")) { if (info.name) stig.info[info.name] ??= info.data ?? ""; }
+    } else if (path === `${SI_DATA}/SID_NAME`) info.name = element.text.trim();
+    else if (path === `${SI_DATA}/SID_DATA`) info.data = element.text.trim();
+    else if (path === SI_DATA) { if (info.name) stig.info[info.name] ??= info.data ?? ""; }
     else if (path === `${VULN}/STIG_DATA/VULN_ATTRIBUTE`) attribute.name = element.text.trim();
     else if (path === `${VULN}/STIG_DATA/ATTRIBUTE_DATA`) attribute.data = element.text;
-    else if (path === `${VULN}/STIG_DATA`) { if (attribute.name) rule.attributes[attribute.name] ??= attribute.data ?? ""; }
+    else if (path === `${VULN}/STIG_DATA`) addAttribute(rule.attributes, attribute);
     else if (path === VULN) stig.rules.push(cklRule(rule));
   }
 
   const characters = (value) => {
     const element = open.at(-1);
-    if (element) element.text = checkField(element.text + value);
+    // Space between elements is indentation, never part of a field.
+    if (element && !(element.hasElements && !value.trim())) element.text = checkField(element.text + value);
   };
   parser.on("xmldecl", (declaration) => checkEncoding(declaration.encoding, encoding));
   parser.on("doctype", () => refuse("This checklist has a document type declaration, which Gizmo never reads. Nothing was read."));
@@ -74,6 +78,12 @@ export function parseCkl({ text, encoding }, check = () => {}) {
   if (!stigs.length) damaged("it holds no STIG");
   return { system: withoutEmpty(system), stigs: stigs.map(({ info, rules }) => ({
     id: info.stigid ?? "", title: info.title ?? "", version: info.version ?? "", release: info.releaseinfo ?? "", uuid: info.uuid ?? "", rules })) };
+}
+
+function addAttribute(attributes, { name, data = "" }) {
+  if (!name) return;
+  if (SINGLE.has(name) && Object.hasOwn(attributes, name)) damaged(`a rule names "${name}" twice`);
+  attributes[name] ??= data;
 }
 
 // The bytes decided the encoding. A declaration that says otherwise would

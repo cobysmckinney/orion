@@ -6,21 +6,39 @@ import { isDeepStrictEqual } from "node:util";
 import { encodeText } from "../binary.js";
 import { cklEdit } from "./ckl.js";
 import { cklbEdit } from "./cklb.js";
-import { findRule, parseChecklist, ruleName } from "./checklist.js";
-import { EDITABLE, refuse, sameLines, STATUS_NAMES, LIMITS } from "./format.js";
+import { excerpt, findRule, parseChecklist, ruleName } from "./checklist.js";
+import { EDITABLE, HIDDEN, LIMITS, refuse, sameLines, STATUS_NAMES, UNKNOWN } from "./format.js";
 import { clipLine } from "../plain-text.js";
 
 export const MAX_CHANGES = 200;
 const EDITS = { ckl: cklEdit, cklb: cklbEdit };
 const FIELDS = new Set(["rule", "stig", ...EDITABLE]);
-// Text that only repeats the status is not evidence for it.
-const NO_EVIDENCE = /^(?:(?:this |it )?(?:is )?not ?a ?finding|n\/?a|none|compliant|pass(?:ed)?|ok(?:ay)?|yes|done|tbd|see comments?)$/i;
-const saysNothing = (text) => NO_EVIDENCE.test(text.trim().replaceAll("_", " ").replace(/[.!]+$/, ""));
 
-export const setsNotAFinding = (args) => Array.isArray(args?.changes) && args.changes.some((change) => change?.status === "not_a_finding");
+// Text that has only these words says the status again, or nothing.
+const EMPTY_WORDS = new Set(("this it the rule check status result finding findings is was a an as to set mark marked not notafinding notapplicable nf naf n na applicable none " +
+  "compliant pass passed passes ok okay yes done tbd see comment comments details").split(" "));
+function saysSomething(text) {
+  const words = text.normalize("NFKC").replace(HIDDEN, "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return words.some((word) => !EMPTY_WORDS.has(word));
+}
 
-// Checked before the file is read. The evidence for Not a Finding is the
-// finding_details of the same change, so it is reviewed and then saved.
+// A rule that ends in one of these counts as closed, so someone reviews
+// every change to it with what supports it: `fields` hold that, `needs` asks
+// for it.
+const CLOSED = {
+  not_a_finding: { fields: ["finding_details"], needs: "evidence in finding_details to be Not a Finding: what was checked and what it showed" },
+  not_applicable: { fields: ["finding_details", "comments"], needs: "the reason in finding_details or comments to be Not Applicable" },
+};
+
+// A new status is supported by the request itself, so it is reviewed and
+// then saved. A rule that keeps its status is supported by what it will say.
+function checkSupport(rule, status, values) {
+  const { fields, needs } = CLOSED[status];
+  const said = status === rule.status ? { ...rule, ...values } : values;
+  if (!fields.some((field) => saysSomething(said[field] ?? ""))) refuse(`Rule ${ruleName(rule)} needs ${needs}. Ask the user for it. Never infer it.`);
+}
+
+// Checked before the file is read.
 export function checkChanges(changes) {
   if (!Array.isArray(changes) || !changes.length) refuse("Name at least one rule to change.");
   if (changes.length > MAX_CHANGES) refuse(`Change at most ${MAX_CHANGES} rules at a time.`);
@@ -36,11 +54,12 @@ export function checkChanges(changes) {
       if (change[field].length > LIMITS.writtenChars) refuse(`The ${field} of rule ${name} is longer than ${LIMITS.writtenChars.toLocaleString("en-US")} characters, the limit.`);
     }
     if (EDITABLE.every((field) => change[field] === undefined)) refuse(`Say what to change for rule ${name}: status, finding_details or comments.`);
-    if (change.status === "not_a_finding" && (!change.finding_details?.trim() || saysNothing(change.finding_details))) {
-      refuse(`Rule ${name} needs evidence in finding_details to be set to Not a Finding: what was checked and what it showed. Ask the user for it. Never infer it.`);
-    }
   }
 }
+
+// The text already in the file that a closed rule keeps standing on.
+const existingSupport = (rule, status, values) => status !== rule.status ? {} : Object.fromEntries(CLOSED[status].fields
+  .filter((field) => values[field] === undefined && rule[field].trim()).map((field) => [field, excerpt(sameLines(rule[field]))]));
 
 // The rules as they are and as they will be: { review, edits, expected }.
 export function planUpdate(checklist, changes) {
@@ -51,15 +70,14 @@ export function planUpdate(checklist, changes) {
     if (seen.has(rule)) refuse(`Rule ${ruleName(rule)} is named twice. Put its changes together.`);
     seen.add(rule);
     const status = change.status ?? rule.status;
-    if (status === "not_a_finding" && change.finding_details !== undefined && !change.finding_details.trim()) {
-      refuse(`Rule ${ruleName(rule)} is Not a Finding. Its finding_details are the evidence and cannot be emptied.`);
-    }
     const values = Object.fromEntries(EDITABLE.filter((field) => change[field] !== undefined).map((field) => [field, sameLines(change[field])]));
     const changed = EDITABLE.filter((field) => values[field] !== undefined && values[field] !== sameLines(rule[field]));
+    const closes = Object.hasOwn(CLOSED, status) && changed.length > 0;
+    if (closes) checkSupport(rule, status, values);
     for (const field of changed) edits.push(EDITS[checklist.format](checklist.source, rule, field, values[field]));
     expected.set(rule, Object.fromEntries(changed.map((field) => [field, values[field]])));
     review.push({ stig: clipLine(stig.id || stig.title, 100), rule: ruleName(rule), rule_id: rule.rule_id, title: clipLine(rule.title, 160), severity: rule.severity,
-      old_status: rule.status, new_status: status, changed, replaces: changed.filter((field) => field !== "status" && rule[field].trim()),
+      old_status: rule.status, new_status: status, changed, closes, ...(closes && { existing: existingSupport(rule, status, values) }), replaces: changed.filter((field) => field !== "status" && rule[field].trim()),
       ...Object.fromEntries(["finding_details", "comments"].filter((field) => values[field] !== undefined).map((field) => [field, values[field]])) });
   }
   if (!edits.length) refuse("The checklist already says all of this. There is nothing to change.");
@@ -76,7 +94,7 @@ function splice(text, edits) {
   return parts.join("") + text.slice(at);
 }
 
-const comparable = ({ places, status_in_file, ...rule }) => ({ ...rule, finding_details: sameLines(rule.finding_details), comments: sameLines(rule.comments) });
+const comparable = ({ places, status_in_file, ...rule }) => ({ ...rule, ...(rule.status === UNKNOWN && { status_in_file }), finding_details: sameLines(rule.finding_details), comments: sameLines(rule.comments) });
 
 // The new file's bytes, read back whole: the same system, STIGs and rules,
 // with nothing different but what was asked for.

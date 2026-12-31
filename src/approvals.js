@@ -83,7 +83,7 @@ export function approvalEffect(tool, { detail, risk, shell, workspace, location 
 }
 export { modelReason };
 
-const PATH_FIELDS = ["path", "filename", "source", "destination", "cwd"];
+const PATH_FIELDS = ["path", "filename", "source", "destination", "cwd", "output_path", "before", "after"];
 const RULE_FIELDS = new Set(["tool", "decision", "command", "path", "operation", "cwd", "scripts", "note"]);
 // Allow rules read from the file. Deny and ask rules are not limited: leaving
 // one out could only let more through.

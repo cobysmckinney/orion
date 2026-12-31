@@ -10,7 +10,7 @@ import { fileRevision } from "../file-writes.js";
 import { clipLine } from "../plain-text.js";
 import { parseCkl } from "./ckl.js";
 import { parseCklb } from "./cklb.js";
-import { checklistText, LIMITS, refuse, sameLines, SEVERITIES, STATUS_NAMES, UNKNOWN } from "./format.js";
+import { checklistText, LIMITS, refuse, sameLines, SEVERITIES, shownStatus, STATUS_NAMES, UNKNOWN } from "./format.js";
 
 export const FORMATS = Object.freeze({ ".ckl": "ckl", ".cklb": "cklb" });
 export const formatOf = (path) => FORMATS[extname(path).toLowerCase()] ?? null;
@@ -50,7 +50,23 @@ export function readChecklist(path, { expected, check = () => {} } = {}) {
 // A rule answers to its group id (V-…), rule id (SV-…, with or without
 // "_rule") and version (RHEL-08-…).
 const plainId = (id) => id.trim().toLowerCase().replace(/^xccdf_mil\.disa\.stig_(?:rule|group)_/, "").replace(/_rule$/, "");
-const answersTo = (rule, id) => [rule.group_id, rule.rule_id, rule.version].some((name) => name && plainId(name) === id);
+const namesOf = (rule) => new Set([rule.group_id, rule.rule_id, rule.version].filter(Boolean).map(plainId));
+
+// Name -> its rules with their STIG, in the file's order. Kept as long as
+// the parsed checklist is.
+const indexes = new WeakMap();
+function rulesNamed({ stigs }, id) {
+  let index = indexes.get(stigs);
+  if (!index) {
+    indexes.set(stigs, index = new Map());
+    for (const stig of stigs) for (const rule of stig.rules) for (const name of namesOf(rule)) {
+      if (index.has(name)) index.get(name).push({ rule, stig });
+      else index.set(name, [{ rule, stig }]);
+    }
+  }
+  return index.get(plainId(id)) ?? [];
+}
+
 export const ruleName = (rule) => rule.group_id || rule.rule_id || rule.version || "without an id";
 const stigName = (stig) => clipLine(stig.id || stig.title || stig.uuid || "without a name", 100);
 
@@ -64,8 +80,8 @@ export function stigsNamed({ stigs }, name) {
 
 // The one rule a change names, or a refusal that says how to name it.
 export function findRule(checklist, { rule: id, stig }) {
-  const wanted = plainId(id);
-  const found = stigsNamed(checklist, stig).flatMap((from) => from.rules.filter((rule) => answersTo(rule, wanted)).map((rule) => ({ rule, stig: from })));
+  const stigs = stigsNamed(checklist, stig);
+  const found = rulesNamed(checklist, id).filter((item) => stigs.includes(item.stig));
   if (!found.length) refuse(`Rule ${clipLine(id, 60)} is not in ${stig === undefined ? "this checklist" : "that STIG"}.`);
   if (found.length === 1) return found[0];
   const names = [...new Set(found.map((item) => stigName(item.stig)))];
@@ -103,11 +119,11 @@ export function summary(checklist) {
 // --- Findings ---------------------------------------------------------------
 
 export function selectRules(checklist, { stig, status, severity, rules } = {}) {
-  const ids = rules?.map(plainId);
+  const wanted = rules && new Set(rules.flatMap((id) => rulesNamed(checklist, id).map((item) => item.rule)));
   const selected = stigsNamed(checklist, stig).flatMap((from) => from.rules
-    .filter((rule) => (!status || status.includes(rule.status)) && (!severity || severity.includes(rule.severity)) && (!ids || ids.some((id) => answersTo(rule, id))))
+    .filter((rule) => (!status || status.includes(rule.status)) && (!severity || severity.includes(rule.severity)) && (!wanted || wanted.has(rule)))
     .map((rule) => ({ rule, stig: from })));
-  const missing = rules?.filter((_, index) => !checklist.stigs.some((from) => from.rules.some((rule) => answersTo(rule, ids[index]))));
+  const missing = rules?.filter((id) => !rulesNamed(checklist, id).length);
   return { selected, ...(missing?.length && { not_in_checklist: missing.map((id) => clipLine(id, 60)) }) };
 }
 
@@ -128,27 +144,28 @@ export function findings(checklist, args) {
 // A rule id carries a revision that changes with each release of a STIG, so
 // rules pair up by STIG and group id. Repeated pairs match in order.
 function keyed({ stigs }) {
-  const found = new Map();
+  const found = new Map(), copies = new Map();
   for (const stig of stigs) for (const rule of stig.rules) {
-    const base = JSON.stringify([(stig.id || stig.title).toLowerCase(), plainId(ruleName(rule))]);
-    let key = base;
-    for (let copy = 2; found.has(key); copy++) key = `${base}#${copy}`;
-    found.set(key, { stig, rule });
+    const key = JSON.stringify([(stig.id || stig.title).toLowerCase(), plainId(ruleName(rule))]);
+    const copy = (copies.get(key) ?? 0) + 1;
+    copies.set(key, copy);
+    found.set(`${key}#${copy}`, { stig, rule });
   }
   return found;
 }
 
 const SHOWN_CHARS = 1000;
-const excerpt = (text) => text.length > SHOWN_CHARS ? `${text.slice(0, SHOWN_CHARS)}… (${text.length} characters)` : text;
+export const excerpt = (text) => text.length > SHOWN_CHARS ? `${text.slice(0, SHOWN_CHARS)}… (${text.length} characters)` : text;
 const COMPARED = ["status", "severity", "finding_details", "comments"];
 
 function ruleChange(before, after, statusOnly) {
   const { rule, stig } = after ?? before;
   const identity = { stig: stigName(stig), group_id: rule.group_id, rule_id: rule.rule_id, version: rule.version, title: rule.title };
   if (!before || !after) return { change: before ? "removed" : "added", ...identity, status: rule.status, severity: rule.severity };
-  const differ = COMPARED.filter((field) => sameLines(before.rule[field]) !== sameLines(after.rule[field]));
+  const [old, now] = [before.rule, after.rule].map((side) => ({ ...side, status: shownStatus(side) }));
+  const differ = COMPARED.filter((field) => sameLines(old[field]) !== sameLines(now[field]));
   if (statusOnly ? !differ.includes("status") : !differ.length) return null;
-  return { change: "changed", ...identity, ...Object.fromEntries(differ.map((field) => [field, { before: excerpt(before.rule[field]), after: excerpt(after.rule[field]) }])) };
+  return { change: "changed", ...identity, ...Object.fromEntries(differ.map((field) => [field, { before: excerpt(old[field]), after: excerpt(now[field]) }])) };
 }
 
 export function compare(before, after, args = {}) {

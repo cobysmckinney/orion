@@ -7,6 +7,7 @@
 import { decodeText, isLosslessText, lineEndingStyle } from "../binary.js";
 import { MAX_DOCUMENT_BYTES } from "../constants.js";
 import { isRecord } from "../is-record.js";
+import { clipLine } from "../plain-text.js";
 
 // Status names are STIG Viewer 3's; `ckl` is what STIG Viewer 2 writes.
 export const STATUSES = Object.freeze({
@@ -41,6 +42,14 @@ export const readSeverity = (value) => {
   const text = typeof value === "string" ? value.trim().toLowerCase() : "";
   return SEVERITIES.includes(text) ? text : UNKNOWN;
 };
+
+// A status as a comparison shows it, so two that the formats do not define
+// are not taken for the same one.
+export const shownStatus = ({ status, status_in_file: written }) => status !== UNKNOWN ? status : written === null ? "unknown: none" : `unknown: ${JSON.stringify(clipLine(written, 60))}`;
+
+// Characters that show as nothing or change the direction text is read in,
+// and control characters other than a tab and a line feed.
+export const HIDDEN = /(?![\t\n])[\p{Cc}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
 
 // Two spellings of the same lines are the same text.
 export const sameLines = (text) => text.replace(/\r\n?/g, "\n");

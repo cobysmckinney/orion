@@ -4,14 +4,14 @@
 // approval, the Lab or an unattended run matters.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig } from "./helpers/fixture-home.js";
 import { recordingUi } from "./helpers/agent-ui.js";
 
 const fixture = agentFixture("stig-checklists");
 const { workspace } = fixture;
-const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
+const { APPROVALS_PATH, CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { final, callsWith, recordingProvider } = await import("./helpers/model-replies.js");
 const { default: feature } = await import("../src/features/stig-checklists.js");
@@ -22,6 +22,8 @@ const { diagnosticEvents } = await import("../src/diagnostics.js");
 const { flushEventLog, readRecentEvents } = await import("../src/event-log.js");
 const { parseXlsx } = await import("../src/xlsx-extraction.js");
 const { LIMITS } = await import("../src/stig/format.js");
+const { compare, findings, findRule, parseChecklist } = await import("../src/stig/checklist.js");
+const { planUpdate, updatedBytes } = await import("../src/stig/update.js");
 const { availableToSubagents } = await import("../src/agent/subagents.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
 writeFileSync(CONFIG_PATH, `${baseConfig}LEARNING=off\n`);
@@ -60,11 +62,11 @@ const jsonFern = () => cklb([jsonRule("V-100", { severity: "high", status: "open
 
 // One update as dispatch makes it: assessed, approved, then run.
 async function change(args, { headless = false, between = () => {} } = {}) {
-  const refused = await feature.assess.checklist_update(args, { headless });
-  if (refused) return refused.blocked;
+  const assessment = await feature.assess.checklist_update(args, { headless });
+  if (assessment?.blocked) return assessment.blocked;
   const approval = feature.definitions.find((tool) => tool.function.name === "checklist_update").approvalDetail(args, {});
   await between();
-  return { ...await checklist_update(args, { headless: () => headless }), approval };
+  return { ...await checklist_update(args, { headless: () => headless }), approval, mustAsk: Boolean(assessment?.policy) };
 }
 const saved = (result) => { assert.equal(result.error, undefined, result.error); return result; };
 
@@ -178,8 +180,8 @@ test("a rule in several STIGs needs its STIG named", async () => {
   assert.match((await change({ path, output_path, changes: [{ rule: "V-999", comments: "x" }] })).error, /V-999 is not in this checklist/);
   assert.match((await change({ path, output_path, changes: [{ rule: "V-200", comments: "x" }, { rule: "FERN-200", status: "open" }] })).error, /V-200 is named twice/);
   assert.equal(existsSync(output_path), false);
-  saved(await change({ path, output_path, changes: [{ rule: "V-103", stig: "Moss_DB", status: "not_applicable" }] }));
-  assert.equal(readFileSync(output_path, "utf8"), twoStigs().replace(/(Moss_DB[\s\S]*?<STATUS>)Open/, "$1Not_Applicable"));
+  saved(await change({ path, output_path, changes: [{ rule: "V-103", stig: "Moss_DB", status: "not_reviewed" }] }));
+  assert.equal(readFileSync(output_path, "utf8"), twoStigs().replace(/(Moss_DB[\s\S]*?<STATUS>)Open/, "$1Not_Reviewed"));
   // The same STIG twice is told apart by its uuid.
   const copies = file("copies.ckl", ckl(istig("Moss_DB", [{ id: "V-1" }], "one"), istig("Moss_DB", [{ id: "V-1" }], "two")));
   assert.match((await change({ path: copies, output_path: here("copies-new.ckl"), changes: [{ rule: "V-1", stig: "Moss_DB", status: "open" }] })).error, /uuid in stig: one, two/);
@@ -194,8 +196,10 @@ test("Not a Finding needs evidence in the request, shown whole beside the old an
   for (const more of [{}, { finding_details: " \n" }, { finding_details: "Not a finding." }, { finding_details: "NotAFinding" }, { finding_details: "N/A" }, { comments: "moss service is disabled" }]) {
     assert.match((await change(args(more))).error, /V-100 needs evidence in finding_details.*Never infer it/, JSON.stringify(more));
   }
-  // An existing finding is not evidence, and evidence cannot be emptied later.
-  assert.match((await change({ path, output_path, changes: [{ rule: "V-101", finding_details: "" }] })).error, /V-101 is Not a Finding.*cannot be emptied/);
+  // Punctuation, characters nobody sees and the status said again are none either.
+  for (const finding_details of ["...", " - \u2014 ", "\u200b\u3164\u00ad\u{e0041}", "not-a-finding", "Not a finding (NF)", "Status: NOT_A_FINDING", "\uff2e\uff0f\uff21", "This rule is compliant.", "N/A - passed"]) {
+    assert.match((await change(args({ finding_details }))).error, /V-100 needs evidence/, JSON.stringify(finding_details));
+  }
   assert.equal(existsSync(output_path), false);
   const evidence = "systemctl is-enabled moss\ndisabled\n2. V-200 · high\n   Status: Open → Not a Finding\u202e";
   const result = saved(await change({ path, output_path, changes: [{ rule: "V-100", status: "not_a_finding", finding_details: evidence.replace("\u202e", "") }, { rule: "V-102", status: "open", comments: "" }] }));
@@ -208,12 +212,69 @@ test("Not a Finding needs evidence in the request, shown whole beside the old an
   assert.match(readFileSync(output_path, "utf8"), /<STATUS>NotAFinding<\/STATUS>\n\t+<FINDING_DETAILS>systemctl is-enabled moss\ndisabled/);
   // Without the approval having been built, nothing is saved.
   const unseen = { ...args({ finding_details: "Seen disabled" }), output_path: here("unseen.ckl") };
-  assert.equal(await feature.assess.checklist_update(unseen, { headless: false }), null);
+  assert.equal((await feature.assess.checklist_update(unseen, { headless: false })).blocked, undefined);
   assert.equal((await checklist_update(unseen, { headless: () => false })).not_executed, true);
   assert.equal(existsSync(unseen.output_path), false);
   const hidden = { ...unseen, changes: [{ rule: "V-100", status: "not_a_finding", finding_details: "off\u202eno" }] };
   await feature.assess.checklist_update(hidden, {});
   assert.match(feature.definitions[3].approvalDetail(hidden, {}).approval_text, /\| off\ufffdno/, "text that hides its direction is shown as such");
+});
+
+test("whatever changes on a rule that stays Not a Finding or Not Applicable is reviewed like setting it", async () => {
+  const text = ckl(istig("Fern_OS", [{ id: "V-1", status: "NotAFinding", details: "Checked by hand" }, { id: "V-2", status: "NotAFinding" },
+    { id: "V-3", status: "Not_Applicable", comments: "No moss service here" }, { id: "V-4", status: "Open" }]));
+  const path = file("kept.ckl", text);
+  let copies = 0;
+  const run = (more, options) => change({ path, output_path: here(`kept-${++copies}.ckl`), changes: [more] }, options);
+  const evidence = "systemctl shows moss disabled";
+  // Evidence, or a reason, has to be there once the change is made.
+  for (const more of [{ rule: "V-1", finding_details: "N/A" }, { rule: "V-1", finding_details: "" }, { rule: "V-1", status: "not_a_finding", finding_details: "-" }, { rule: "V-2", comments: "Seen in May" }]) {
+    assert.match((await run(more)).error, /needs evidence in finding_details/, JSON.stringify(more));
+  }
+  for (const more of [{ rule: "V-4", status: "not_applicable" }, { rule: "V-4", status: "not_applicable", comments: "Not applicable" }, { rule: "V-3", comments: "" }, { rule: "V-3", comments: "N/A" }]) {
+    assert.match((await run(more)).error, /needs the reason in finding_details or comments/, JSON.stringify(more));
+  }
+  const reviewed = [{ rule: "V-1", finding_details: evidence }, { rule: "V-1", comments: "Seen in May" }, { rule: "V-2", finding_details: evidence }, { rule: "V-3", finding_details: evidence },
+    { rule: "V-4", status: "not_applicable", comments: "No moss service here" }, { rule: "V-4", status: "not_applicable", finding_details: "No moss service here" }];
+  for (const more of reviewed) {
+    const alone = await run(more, { headless: true });
+    assert.match(alone.error ?? "", /nobody is here/, JSON.stringify(more));
+    assert.equal(alone.approval_status, "skipped");
+    assert.equal(existsSync(here(`kept-${copies}.ckl`)), false);
+    assert.equal(saved(await run(more)).mustAsk, true, JSON.stringify(more));
+  }
+  // A comment beside existing evidence shows the evidence it stands with.
+  assert.match((await run({ rule: "V-1", comments: "Seen in May" })).approval.approval_text, /Status: Not a Finding \(unchanged\)\n   Evidence already in the checklist:\n      \| Checked by hand\n   Comments:\n      \| Seen in May/);
+  for (const more of [{ rule: "V-4", status: "not_reviewed" }, { rule: "V-1", status: "open" }, { rule: "V-4", finding_details: "N/A" }]) {
+    assert.equal(saved(await run(more, { headless: true })).mustAsk, false, JSON.stringify(more));
+  }
+  // A rule that is named but stays as it is does not make the others ask.
+  const named = await change({ path, output_path: here("kept-named.ckl"), changes: [{ rule: "V-1", finding_details: "Checked by hand" }, { rule: "V-4", comments: "Later" }] });
+  assert.equal(saved(named).mustAsk, false);
+});
+
+test("nothing in a checklist or a path can add to the approval or hide in it", async () => {
+  const mean = "Moss\u202e gnidnif\u061c\u00ad\u3164\u{e0041}\u200b end";
+  const seen = "Moss\ufffd gnidnif\ufffd\ufffd\ufffd\ufffd\ufffd end";
+  const json = cklb([jsonRule("V-1", { group_id: `V-1${mean}`, rule_id_src: `SV-1${mean}`, rule_version: "FERN-1", rule_title: `Title\n2. V-9 ${mean}`, status: "open" })]);
+  json.stigs[0].stig_id = `Fern${mean}`;
+  const path = file(`mean\u202e.cklb`, JSON.stringify(json)), output_path = here("mean\u202e-new.cklb");
+  const { approval } = saved(await change({ path, output_path, changes: [{ rule: "FERN-1", status: "not_reviewed", comments: mean }] }));
+  const hidden = /[\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\u{e0000}-\u{e007f}]/u;
+  assert.doesNotMatch(approval.approval_text, hidden);
+  assert.doesNotMatch(JSON.stringify(approval.effect), hidden);
+  assert.equal(approval.approval_text, ['Change 1 rule of "mean\ufffd.cklb".', `Save as ${here("mean\ufffd-new.cklb")}`, "",
+    `1. V-1${seen} (SV-1${seen}) · medium · Fern${seen}`, `   Title: Title 2. V-9 ${seen}`, "   Status: Open → Not Reviewed", "   Comments:", `      | ${seen}`].join("\n"));
+  const exported = feature.definitions[4].approvalDetail({ path, output_path: here("mean\u202e.csv"), rules: [mean] });
+  assert.doesNotMatch(exported.approval_text + JSON.stringify(exported.effect), hidden);
+  assert.match(exported.approval_text, /rules: Moss\ufffd gnidnif/);
+  // A line break in a path could write a line of its own, so it is refused before anyone is asked.
+  const changes = [{ rule: "FERN-1", status: "not_reviewed" }];
+  for (const bad of ["a\n\n1. V-9 · low.cklb", "a\r.cklb", "a\u2028.cklb", "a\u001b[2K.cklb", "a\u0085.cklb"]) {
+    assert.match((await change({ path, output_path: here(bad), changes })).error, /control character/, JSON.stringify(bad));
+    assert.match((await change({ path: here(bad), output_path: here("plain.cklb"), changes })).error, /control character/, JSON.stringify(bad));
+    assert.match(feature.assess.checklist_export({ path, output_path: here(bad.replace("cklb", "csv")) }).blocked.error, /control character/, JSON.stringify(bad));
+  }
 });
 
 test("a source or destination that changed during the approval saves nothing", async () => {
@@ -243,8 +304,33 @@ test("a file is replaced only with overwrite, and only one of the same kind", as
   assert.equal(result.action, "checklist_replaced");
   assert.match(result.approval.approval_text, /^Replace /m);
   assert.equal(result.approval.effect.undoable, "no");
+  assert.equal(result.mustAsk, true, "replacing the source always asks");
+  // Another checklist is replaced only by someone who saw it, too.
+  const other = file("other-over.ckl", ckl(istig("Moss_DB", [{ id: "V-1" }]))), held = readFileSync(other, "utf8");
+  for (const output_path of [own, other]) {
+    const alone = await change({ path: own, output_path, overwrite: true, changes: [{ rule: "V-100", status: "open" }] }, { headless: true });
+    assert.match(alone.error, /nobody is here/);
+  }
+  assert.equal(readFileSync(other, "utf8"), held);
+  // A file that appears where a new one was announced is not replaced unasked.
+  const late = { path, output_path: here("over-late.ckl"), overwrite: true, changes };
+  assert.equal(await feature.assess.checklist_update(late, { headless: true }), null);
+  writeFileSync(late.output_path, "mine");
+  assert.match((await checklist_update(late, { headless: () => true })).error, /destination changed/);
+  assert.equal(readFileSync(late.output_path, "utf8"), "mine");
   assert.equal(readFileSync(own, "utf8"), twoStigs().replace("<STATUS>Open", "<STATUS>Not_Reviewed"));
   assert.match((await change({ path: own, output_path: here("same.ckl"), changes })).error, /nothing to change/);
+});
+
+test("an update that does not read back as planned is not saved", () => {
+  const source = parseChecklist(Buffer.from(twoStigs()), "ckl");
+  const plan = planUpdate(source, [{ rule: "V-100", status: "not_reviewed", comments: "Later" }]);
+  assert.ok(updatedBytes(source, plan).length);
+  const text = source.source.text, other = text.indexOf("Checked by hand");
+  for (const [what, edits] of [["another rule", [...plan.edits, { from: other, to: other + 7, text: "Skipped" }]], ["one edit left out", plan.edits.slice(1)],
+    ["the system", [...plan.edits, { from: text.indexOf(HOST), to: text.indexOf(HOST) + 4, text: "moss" }]]]) {
+    assert.throws(() => updatedBytes(source, { ...plan, edits }), /did not read the updated checklist back/, what);
+  }
 });
 
 // --- Untrusted files ---------------------------------------------------------
@@ -266,6 +352,7 @@ test("a document type, an entity or a damaged file is refused, and says nothing 
     "nested.ckl": [good.replace(FINDING, "<b>x</b>"), /unusual FINDING_DETAILS/],
     "latin.ckl": [Buffer.from(good.replace(FINDING, "caf\u00e9"), "latin1"), /UTF-8/],
     "declared.ckl": [good.replace("UTF-8", "ISO-8859-1"), /encoding/],
+    "twice.ckl": [good.replace(data("Vuln_Num", "V-100"), data("Vuln_Num", "V-100") + data("Vuln_Num", "V-101")), /names "Vuln_Num" twice/],
     "cut.cklb": [JSON.stringify(jsonFern()).slice(0, -30), /JSON is not complete/],
     "list.cklb": ["[]", /no STIG/],
     "rules.cklb": [JSON.stringify({ stigs: [{ rules: "x" }] }), /no list of rules/],
@@ -276,6 +363,12 @@ test("a document type, an entity or a damaged file is refused, and says nothing 
     assert.match(error ?? "", message, name);
     assert.doesNotMatch(error, new RegExp(`${HOST}|${ADDRESS}|moss|outside`, "i"), name);
   }
+  // Fields where the format has none are left alone, as any unknown element is.
+  const stray = file("stray.ckl", good.replace("</ASSET>", `${info("stigid", "x")}</ASSET>`).replace("<STIGS>", `<STIG_INFO>${info("title", "x")}</STIG_INFO><STIGS>`));
+  assert.equal(saved(await checklist_read({ path: stray })).stigs[0].stig_id, "Fern_OS");
+  // Several references of one kind are usual, and none of them names the rule.
+  const references = file("cci.ckl", good.replace(data("Vuln_Num", "V-100"), data("Vuln_Num", "V-100") + data("CCI_REF", "CCI-1") + data("CCI_REF", "CCI-2")));
+  saved(await checklist_read({ path: references }));
   assert.match((await checklist_read({ path: join(CONFIG_DIR, "config.ckl") })).error, /not found|not exposed/);
   assert.match((await checklist_read({ path: here("secret.txt") })).error, /ends in \.ckl/);
 });
@@ -286,6 +379,9 @@ test("size, rules and field length have limits, and a large checklist is read in
   assert.match((await checklist_read({ path: file("field.ckl", ckl(istig("F", [{ id: "V-1", details: "x".repeat(LIMITS.fieldChars + 1) }]))) })).error, /200,000 characters/);
   assert.match((await checklist_read({ path: file("big.ckl", Buffer.alloc(LIMITS.bytes + 1, 32)) })).error, /larger than 25 MB/);
   assert.match((await change({ path: here("two.ckl"), output_path: here("x.ckl"), changes: [{ rule: "V-100", comments: "x".repeat(LIMITS.writtenChars + 1) }] })).error, /32,000 characters/);
+  // The space between elements is no field, however many rules there are.
+  const spaced = ckl(istig("F", Array.from({ length: LIMITS.rules }, (_, i) => ({ id: `V-${i}` })))).replaceAll("\t\t\t<VULN>", `${" ".repeat(24)}<VULN>`);
+  assert.equal(saved(await checklist_read({ path: file("spaced.ckl", spaced) })).total.rules, LIMITS.rules);
   const text = ckl(istig("Fern_OS", Array.from({ length: 6000 }, (_, i) => ({ id: `V-${i}`, status: i % 2 ? "Open" : "Not_Reviewed", details: `moss ${i} `.repeat(200) }))));
   const path = file("large.ckl", text);
   assert.ok(text.length > 12_000_000);
@@ -316,6 +412,26 @@ test("two checklists are compared across formats and releases of a STIG", async 
   assert.equal(result.items[0].comments, undefined, "only what differs");
   assert.deepEqual((await checklist_compare({ before, after, status_only: true })).items.map((item) => item.group_id), ["V-100", "V-105", "V-104"]);
   assert.deepEqual((await checklist_compare({ before, after: file("same.cklb", JSON.stringify(cklb([...jsonFern().stigs[0].rules, jsonRule("V-104")]))) })).counts, {});
+});
+
+test("two statuses the formats do not define are still told apart", async () => {
+  const before = file("odd-1.ckl", ckl(istig("F", [{ id: "V-1", status: "Informational" }, { id: "V-2", status: "Draft" }])));
+  const after = file("odd-2.ckl", ckl(istig("F", [{ id: "V-1", status: "Error" }, { id: "V-2", status: "Draft" }])));
+  const result = saved(await checklist_compare({ before, after, status_only: true }));
+  assert.deepEqual(result.items.map((item) => [item.group_id, item.status]), [["V-1", { before: 'unknown: "Informational"', after: 'unknown: "Error"' }]]);
+});
+
+test("repeated ids and a long list of names stay quick on a full checklist", () => {
+  const list = (id) => ({ sha256: "", system: {}, stigs: [{ id: "F", title: "", version: "", release: "", uuid: "", rules: Array.from({ length: LIMITS.rules }, (_, i) => ({ ...jsonRule(id(i)),
+    rule_id: `SV-${i}`, version: "", title: "" })) }] });
+  const quick = (what, run) => { const start = performance.now(), result = run(), took = performance.now() - start; assert.ok(took < 2000, `${what} took ${Math.round(took)} ms`); return result; };
+  const same = list(() => "V-1"), many = list((i) => `V-${i}`);
+  // 6,000 already took seconds when each looked for a free name from the start.
+  assert.deepEqual(quick("comparing", () => compare(same, { ...same, stigs: [{ ...same.stigs[0], rules: same.stigs[0].rules.slice(1) }] })).counts, { removed: 1 });
+  const rules = Array.from({ length: 500 }, (_, i) => `V-${LIMITS.rules - 499 + i}`);
+  const result = quick("filtering", () => findings(many, { rules }));
+  assert.deepEqual([result.total_items, result.not_in_checklist], [499, [`V-${LIMITS.rules}`]]);
+  quick("naming", () => { for (let i = 0; i < 200; i++) findRule(many, { rule: `V-${LIMITS.rules - 1 - i}` }); });
 });
 
 test("the filtered list is exported to CSV and Excel, with no formula", async () => {
@@ -368,6 +484,59 @@ test("while the Lab is off there is no checklist tool, and a call is refused", a
   assert.ok(!other.tools.includes("checklist_read"), "any other message leaves them on demand");
   assert.match(JSON.stringify(other.first), /checklists: STIG checklists\. Load to read/);
   assert.equal(other.result.total.rules, 6);
+});
+
+test("no allow rule lets a cleared rule or a replaced checklist through, and nobody there means no", async () => {
+  await setLab("stig-checklists", true);
+  writeFileSync(APPROVALS_PATH, JSON.stringify({ rules: [{ tool: "*", decision: "allow" }] }));
+  try {
+    const path = file("ruled.ckl", twoStigs()), target = file("ruled-old.ckl", twoStigs());
+    const note = { finding_details: "systemctl shows moss disabled" }, later = { status: "not_reviewed" };
+    const cases = {
+      "evidence replaced": { output_path: path, overwrite: true, changes: [{ rule: "V-101", ...note }] },
+      "evidence in a new file": { output_path: here("ruled-1.ckl"), changes: [{ rule: "V-101", ...note }] },
+      "not applicable": { output_path: here("ruled-2.ckl"), changes: [{ rule: "V-100", status: "not_applicable", comments: "No moss service here" }] },
+      "source replaced": { output_path: path, overwrite: true, changes: [{ rule: "V-100", ...later }] },
+      "other checklist replaced": { output_path: target, overwrite: true, changes: [{ rule: "V-100", ...later }] },
+    };
+    for (const [what, args] of Object.entries(cases)) {
+      const no = await ask("checklist_update", { path, ...args }, { answer: () => false });
+      assert.equal(no.shown.length, 1, what);
+      assert.equal(no.shown[0].options.allowAlways, false, what);
+      assert.equal(no.result.not_executed, true, what);
+      const alone = await ask("checklist_update", { path, ...args }, { headless: true });
+      assert.match(alone.result.error ?? "", /nobody is here/, what);
+      assert.equal(alone.shown.length, 0, what);
+    }
+    assert.deepEqual([path, target].map((name) => readFileSync(name, "utf8")), [twoStigs(), twoStigs()]);
+    assert.deepEqual(["ruled-1.ckl", "ruled-2.ckl"].filter((name) => existsSync(here(name))), []);
+    const routine = await ask("checklist_update", { path, output_path: here("ruled-3.ckl"), changes: [{ rule: "V-100", ...later }] });
+    assert.deepEqual([routine.result.action, routine.shown.length], ["checklist_created", 0]);
+  } finally { rmSync(APPROVALS_PATH); }
+});
+
+test("a blocked folder is blocked for every path a checklist, tracker or batch call names", async () => {
+  await setLab("stig-checklists", true);
+  mkdirSync(here("locked"), { recursive: true });
+  const open = file("free.ckl", twoStigs()), inside = file(join("locked", "in.ckl"), twoStigs());
+  writeFileSync(APPROVALS_PATH, JSON.stringify({ rules: [{ tool: "*", decision: "allow" }, { tool: "*", path: `${workspace.replaceAll("\\", "/")}/locked/**`, decision: "deny" }] }));
+  try {
+    const changes = [{ rule: "V-100", status: "not_reviewed" }];
+    for (const [name, args] of [
+      ["checklist_read", { path: inside }], ["checklist_findings", { path: inside }],
+      ["checklist_compare", { before: inside, after: open }], ["checklist_compare", { before: open, after: inside }],
+      ["checklist_update", { path: open, output_path: here("locked/new.ckl"), changes }], ["checklist_update", { path: inside, output_path: here("free-new.ckl"), changes }],
+      ["checklist_export", { path: open, output_path: "locked/new.csv" }], ["checklist_export", { path: inside, output_path: here("free-new.csv") }],
+      ["tracker_export", { tracker_id: "00000000-0000-4000-8000-000000000000", revision: 1, output_path: here("locked/new.csv") }],
+      ["batch_export", { revision: "r", output_path: here("locked/new.csv") }],
+    ]) {
+      const { result, shown } = await ask(name, args);
+      assert.deepEqual([result.denied, result.approval_status, shown.length], [true, "blocked", 0], `${name} ${JSON.stringify(args)}: ${result.error}`);
+    }
+    assert.deepEqual(readdirSync(here("locked")), ["in.ckl"]);
+    assert.deepEqual(["free-new.ckl", "free-new.csv"].filter((name) => existsSync(here(name))), []);
+    assert.equal((await ask("checklist_export", { path: open, output_path: here("free-new.csv") })).result.action, "checklist_exported");
+  } finally { rmSync(APPROVALS_PATH); }
 });
 
 test("Not a Finding always asks and is refused unattended. Other updates follow the approval rules", async () => {
