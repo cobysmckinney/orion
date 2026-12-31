@@ -107,7 +107,8 @@ const detail = (result) => [...(result.warnings ?? []).map((warning) => `Warning
 export default {
   name: "scans",
   lab: "read-scans",
-  group: { id: "scans", title: "Scanned pages", summary: "Load to read text from a scanned PDF, or from a PNG or JPEG file, on this computer." },
+  group: { id: "scans", title: "Scanned pages", summary: "Load to read text from a scanned PDF, or from a PNG or JPEG file, on this computer.",
+    about: "Read text from scanned PDFs and pictures on this computer." },
   definitions: [toolDefinition(SCAN_TOOL,
     "Read the text in a scanned PDF, PNG or JPEG with OCR on this computer (printed English). Reads PDF pages that have no text layer, up to 10 per call, and any page named in pages that has a large picture beside its text. Reports confidence and what it could not read. OCR can be wrong.",
     { path: param.string("Path of the PDF, PNG or JPEG."), pages: param.string('PDF pages, e.g. "3" or "2-5, 9". Omit to start at the first.', { maxLength: 200 }) }, ["path"])],

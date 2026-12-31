@@ -172,7 +172,7 @@ const TOOLS = [
   "host_add", "host_credential_set", "host_facts", "host_list", "host_note", "host_remove", "host_test", "host_update",
   "list_files", "list_scheduled_tasks", "load_tools", "make_directory", "mark_done", "memory_delete", "memory_save",
   "memory_search", "move_path", "network_subnet", "network_transfer", "notify", "read_clipboard", "read_document_excerpt",
-  "read_file", "read_scheduled_result", "run_remote", "run_shell", "run_shell_elevated", "save_skill", "schedule_task",
+  "read_file", "read_scanned_pages", "read_scheduled_result", "run_remote", "run_shell", "run_shell_elevated", "save_skill", "schedule_task",
   "search_files", "session_read", "session_search", "shell_session", "show_artifact", "task_notes", "tracker_change",
   "tracker_create", "tracker_export", "tracker_read", "update_plan", "update_scheduled_task", "update_skill", "use_skill",
   "view_image", "watch_event", "web_fetch", "web_search", "windows_maintenance_review", "windows_restart_timeline",

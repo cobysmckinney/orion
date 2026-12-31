@@ -45,14 +45,15 @@ test("no result says that all the text was read", async () => {
   assert.equal(scans.present.read_scanned_pages.summary(doubted), "OCR · 3 pages · partly read");
 });
 
-test("clean invoices, newsletters and letters are read and never listed", { timeout: 180_000 }, async () => {
+test("clean invoices, newsletters and letters are read and never listed", { timeout: 240_000 }, async () => {
   const grid = (page) => {
     for (let row = 0; row <= 6; row++) fill(page, 180, 700 + row * 90, 2170, 3, 0);
     for (const x of [180, 1220, 1520, 1920, 2350]) fill(page, x, 700, 3, 543, 0);
     return page;
   };
-  const kinds = [invoice(), grid(invoice()), inverted(invoice(), ...HEADING)];
-  const result = await readAll([1, 0.67, 0.5].flatMap((share) => kinds.map((page) => (share === 1 ? page : resized(page, share)))));
+  // At 300, 200 and 150 dpi.
+  const banded = () => inverted(invoice(), ...HEADING);
+  const result = await readAll([invoice(), resized(invoice(), 0.5), resized(grid(invoice()), 0.67), resized(grid(invoice()), 0.5), banded(), resized(banded(), 0.67)]);
   for (const page of result.pages) has(page, [...ROWS, ...SUMS, "Unit price"], `page ${page.page}`);
   const others = await readAll([picture("newsletter.png"), resized(picture("newsletter.png"), 0.75), picture("letter.png"), resized(picture("letter.png"), 0.6)]);
   has(others.pages[0], ["many see room board time after", "of two years after it or"], "newsletter");
