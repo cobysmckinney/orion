@@ -805,6 +805,8 @@ test("an allow path rule still needs every path the call names to be inside it (
     assert.equal(decide({ name, args: { output_path: inside } }, rules).decision, "allow", name);
     assert.equal(decide({ name, args: { output_path: outside } }, rules).decision, "ask", name);
   }
+  // Only a tool that declares them has paths in before and after (test/stig-checklists.test.js runs a custom tool).
+  assert.equal(decide({ name: "purge_mail", args: { before: inside, after: inside } }, rules).decision, "ask");
   // A file a call only reads is not a path an allow rule is about: the rule does not start to cover uploads.
   assert.equal(decide({ name: "browser", args: { operation: "upload", files: [inside] } }, rules).decision, "ask");
 });

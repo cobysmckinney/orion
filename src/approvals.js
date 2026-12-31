@@ -74,6 +74,15 @@ export function declareCommandTools(definitions = []) {
   }
 }
 
+// Arguments that are paths in one tool only (pathArguments on its
+// definition), beside PATH_FIELDS. Declared by src/features/index.js for
+// Gizmo's own tools: a custom tool's definition is never asked, and no
+// declaration takes a field out of the general lists.
+const PATH_ARGUMENTS = new Map();
+export function declarePathArguments(definitions = []) {
+  for (const { pathArguments, function: tool } of definitions) if (pathArguments) PATH_ARGUMENTS.set(tool.name, pathArguments);
+}
+
 // What a call that asks will do, in plain words (src/approval-effect.js):
 // { kind, title, what, where, undo, undoable, count? }, or null for a tool
 // Gizmo cannot describe, which keeps its usual approval text. detail: the
@@ -83,7 +92,7 @@ export function approvalEffect(tool, { detail, risk, shell, workspace, location 
 }
 export { modelReason };
 
-const PATH_FIELDS = ["path", "filename", "source", "destination", "cwd", "output_path", "before", "after"];
+const PATH_FIELDS = ["path", "filename", "source", "destination", "cwd", "output_path"];
 const RULE_FIELDS = new Set(["tool", "decision", "command", "path", "operation", "cwd", "scripts", "note"]);
 // Allow rules read from the file. Deny and ask rules are not limited: leaving
 // one out could only let more through.
@@ -279,14 +288,15 @@ const GUARDED_FILE_FIELDS = [...PATH_FIELDS, "body_file", "attachment_file", "fi
 
 // Resolve the paths once per decision. Blocks and asks also guard files a
 // call only reads; an allow rule must not start covering those calls.
-function toolPaths(args, workspace) {
-  const named = [], guarded = [];
-  for (const field of GUARDED_FILE_FIELDS) {
+function toolPaths(tool, workspace) {
+  const { name } = tool, args = tool.args ?? {};
+  const named = [], guarded = [], declared = PATH_ARGUMENTS.get(name) ?? [];
+  for (const field of [...GUARDED_FILE_FIELDS, ...declared]) {
     const value = args[field];
     for (const path of Array.isArray(value) ? value : [value]) {
       if (typeof path !== "string" || !path) continue;
       const canonical = toSlashes(canonicalPath(resolveInFolder(path, workspace)));
-      if (PATH_FIELDS.includes(field) && !Array.isArray(value)) named.push(canonical);
+      if ((PATH_FIELDS.includes(field) || declared.includes(field)) && !Array.isArray(value)) named.push(canonical);
       guarded.push(canonical);
     }
   }
@@ -306,7 +316,7 @@ function callScope(tool, { workspace = workspaceDirectory(), location } = {}) {
   let scripts;
   let paths;
   const scope = {
-    paths: () => paths ??= toolPaths(args, workspace),
+    paths: () => paths ??= toolPaths(tool ?? {}, workspace),
     // The canonical folder a shell command runs in; null for any other call
     // and when the folder is not known.
     folder: () => (folder ??= { value: shell && !unknown ? toSlashes(canonicalPath(shellCommandCwd(args, workspace, location))) : null }).value,
@@ -545,7 +555,7 @@ function literalGlob(path) {
 // The chat's folder and everything below it when every path the call names
 // is there; else the one path it names. workspace: the chat's folder.
 function pathAlwaysAllowRule(tool, workspace) {
-  const { named: paths } = toolPaths(tool.args ?? {}, workspace);
+  const { named: paths } = toolPaths(tool, workspace);
   if (!paths.length) throw new Error("the call names no path.");
   const folder = toSlashes(canonicalPath(workspace));
   if (!broadFolder(folder) && paths.every((path) => insideFolder(path, folder))) {

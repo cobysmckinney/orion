@@ -51,6 +51,8 @@ function destination(args, formats, format) {
   if (protection) throw new Error(protection);
   const isKind = (file) => formats[extname(file).toLowerCase()] === format;
   const existing = existingFile(path, { overwrite: args.overwrite === true, protectionOf: describeProtection, isKind, extension: `.${format}` });
+  // On Windows replacing it would fail as if another program had it open.
+  if (existing && !(existing.previous.mode & 0o222)) throw new Error(`${path} is read-only, so it was not replaced. Ask the user to allow changes to it, or choose another name.`);
   return { path, replaces: Boolean(existing), ...(existing ?? { writePath: path, previous: null }) };
 }
 
@@ -123,16 +125,16 @@ function fieldReview(label, field, item) {
 }
 
 const EXISTING = { finding_details: "Finding details", comments: "Comments" };
-const existingReview = ({ existing = {}, new_status }) => Object.entries(existing).flatMap(([field, text]) =>
-  [`   ${new_status === "not_a_finding" ? "Evidence" : EXISTING[field]} already in the checklist:`, setIn(text)]);
+const existingReview = ({ existing = {}, closes }) => Object.entries(existing).flatMap(([field, text]) =>
+  [`   ${closes === "not_a_finding" ? "Evidence" : EXISTING[field]} already in the checklist:`, setIn(text)]);
 
 function reviewText(review) {
   return review.map((item, index) => [
     `${index + 1}. ${shownLine(item.rule, 80)}${item.rule_id && item.rule_id !== item.rule ? ` (${shownLine(item.rule_id, 80)})` : ""} · ${item.severity} · ${shownLine(item.stig, 100)}`,
     `   Title: ${shownLine(item.title, 160)}`,
-    `   Status: ${statusWords(item.old_status)}${item.new_status === item.old_status ? " (unchanged)" : ` → ${statusWords(item.new_status)}`}`,
+    `   Status: ${statusWords(item.old_status)}${item.old_in_file ? ` ("${shownLine(item.old_in_file, 60)}")` : ""}${item.new_status === item.old_status ? " (unchanged)" : ` → ${statusWords(item.new_status)}`}`,
     ...existingReview(item),
-    ...fieldReview(item.new_status === "not_a_finding" ? "Evidence, saved as finding details" : "Finding details", "finding_details", item),
+    ...fieldReview((item.closes ?? item.new_status) === "not_a_finding" ? "Evidence, saved as finding details" : "Finding details", "finding_details", item),
     ...fieldReview("Comments", "comments", item),
   ].join("\n")).join("\n");
 }
@@ -255,7 +257,7 @@ export default {
     toolDefinition(FINDINGS, "List a checklist's rules with status, severity, finding details and comments, in pages. Without filters it lists every rule.",
       { path: PATH, ...FILTERS, guidance: param.boolean("Also return each rule's discussion, check and fix text."), source_sha256: SHA, ...PAGING }, ["path"]),
     toolDefinition(COMPARE, "Compare two checklists, .ckl or .cklb: rules added, removed or changed, with old and new values. Long text is shortened.",
-      { before: PATH, after: PATH, status_only: param.boolean("Only rules whose status changed."), ...PAGING }, ["before", "after"]),
+      { before: PATH, after: PATH, status_only: param.boolean("Only rules whose status changed."), ...PAGING }, ["before", "after"], { pathArguments: ["before", "after"] }),
     toolDefinition(UPDATE, "Change the status, finding details or comments of named rules and save the result as a new checklist. Everything else stays byte for byte as it was.",
       { path: PATH, source_sha256: SHA, ...OUTPUT,
         changes: { type: "array", minItems: 1, maxItems: MAX_CHANGES, items: { type: "object", required: ["rule"], additionalProperties: false, properties: {

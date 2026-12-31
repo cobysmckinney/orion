@@ -48,6 +48,10 @@
 //                                     and shown like one.
 //                shellCommand: "remote" the `command` argument runs on other hosts:
 //                                     Always allow saves that exact command, on any host.
+//                pathArguments: [name] arguments that are file paths in this tool and
+//                                     may be something else in another, for path rules.
+//                                     path, source, output_path and the like always are
+//                                     (PATH_FIELDS in src/approvals.js).
 //                subagents: false     subagents never get the tool (it changes Gizmo
 //                                     itself: its configuration, hosts, bots).
 //                effect: (args) => "read-only" | "mutating" computes one call's effect
@@ -281,7 +285,7 @@ import { declareInteractiveWebRoute } from "../web-routing.js";
 import { declareToolPresentations } from "../tool-presentation.js";
 import { declareToolWaits } from "../tool-results.js";
 import { declareApprovalFormats } from "../ui-helpers.js";
-import { declareCommandTools } from "../approvals.js";
+import { declareCommandTools, declarePathArguments } from "../approvals.js";
 import { declareJobKinds } from "../schedule.js";
 import { findLab } from "../labs/rules.js";
 import { isLabOn, onLabsChanged } from "../labs/store.js";
@@ -351,12 +355,13 @@ for (const feature of ALL_FEATURES) {
   declareToolWaits(feature.wait);
 }
 
-// How the approvals of feature tools read and are decided (formatApproval and
-// shellCommand on their definitions), and what list_scheduled_tasks shows of
+// How the approvals of feature tools read and are decided (formatApproval,
+// shellCommand and pathArguments on their definitions), and what list_scheduled_tasks shows of
 // a direct job kind: core modules never name a feature tool or kind.
 for (const feature of ALL_FEATURES) {
   declareApprovalFormats(feature.definitions ?? []);
   declareCommandTools(feature.definitions ?? []);
+  declarePathArguments(feature.definitions ?? []);
 }
 for (const feature of FEATURES) declareJobKinds(feature.jobKinds);
 

@@ -4,15 +4,16 @@
 // approval, the Lab or an unattended run matters.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig } from "./helpers/fixture-home.js";
 import { recordingUi } from "./helpers/agent-ui.js";
 
 const fixture = agentFixture("stig-checklists");
 const { workspace } = fixture;
-const { APPROVALS_PATH, CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
+const { APPROVALS_PATH, CONFIG_DIR, CONFIG_PATH, TOOLS_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
+const { loadCustomTools } = await import("../src/extensions.js");
 const { final, callsWith, recordingProvider } = await import("./helpers/model-replies.js");
 const { default: feature } = await import("../src/features/stig-checklists.js");
 const { setLab } = await import("../src/labs/store.js");
@@ -197,7 +198,7 @@ test("Not a Finding needs evidence in the request, shown whole beside the old an
     assert.match((await change(args(more))).error, /V-100 needs evidence in finding_details.*Never infer it/, JSON.stringify(more));
   }
   // Punctuation, characters nobody sees and the status said again are none either.
-  for (const finding_details of ["...", " - \u2014 ", "\u200b\u3164\u00ad\u{e0041}", "not-a-finding", "Not a finding (NF)", "Status: NOT_A_FINDING", "\uff2e\uff0f\uff21", "This rule is compliant.", "N/A - passed"]) {
+  for (const finding_details of ["...", " - \u2014 ", "\u200b\u3164\u00ad\u{e0041}", "not-a-finding", "Not a finding (NF)", "Status: NOT_A_FINDING", "\uff2e\uff0f\uff21", "This rule is compliant.", "N/A - passed", "none", "Yes.", "no\u200dne", "Not a finding: yes", "Status: not a finding, yes"]) {
     assert.match((await change(args({ finding_details }))).error, /V-100 needs evidence/, JSON.stringify(finding_details));
   }
   assert.equal(existsSync(output_path), false);
@@ -253,6 +254,47 @@ test("whatever changes on a rule that stays Not a Finding or Not Applicable is r
   assert.equal(saved(named).mustAsk, false);
 });
 
+test("a closed status in other words is not recognized, yet its rule is reviewed like a closed one", async () => {
+  const evidence = "systemctl shows moss disabled";
+  for (const written of ["Not a Finding", "not-a-finding", "NOT A FINDING ", "NF", "NaF", "Not Applicable", "not-applicable", "N/A", "n.a."]) {
+    const text = ckl(istig("Fern_OS", [{ id: "V-1", status: written, details: "Checked by hand" }])), path = file("words.ckl", text);
+    const run = (more, options) => change({ path, output_path: path, overwrite: true, changes: [{ rule: "V-1", ...more }] }, options);
+    assert.equal((await checklist_findings({ path })).items[0].status, "unknown", written);
+    const fresh = { path, output_path: here("words-new.ckl"), changes: [{ rule: "V-1", finding_details: evidence }] };
+    assert.match((await change(fresh, { headless: true })).error ?? "", /nobody is here/, written);
+    assert.match((await run({ finding_details: "-" })).error ?? "", /needs (?:evidence|the reason)/, written);
+    const assessment = await feature.assess.checklist_update(fresh, {});
+    assert.ok(assessment?.policy, written);
+    assert.ok(feature.definitions[3].approvalDetail(fresh, {}).approval_text.includes(`Status: Unknown ("${written.trim()}") (unchanged)`), written);
+  }
+  const { path } = { path: file("words.ckl", ckl(istig("Fern_OS", [{ id: "V-1", status: "Informational" }]))) };
+  assert.equal(saved(await change({ path, output_path: here("words-new.ckl"), changes: [{ rule: "V-1", comments: "Later" }] }, { headless: true })).mustAsk, false);
+});
+
+test("a short result is evidence once it says what it is the result of", async () => {
+  const path = file("short.ckl", twoStigs());
+  for (const [index, finding_details] of ["Check result: none", "PermitEmptyPasswords: not set", "not set", "Not a finding. Check result: none.", "Result: yes", "Accounts without a password: none"].entries()) {
+    saved(await change({ path, output_path: here(`short-${index}.ckl`), changes: [{ rule: "V-100", status: "not_a_finding", finding_details }] }));
+  }
+});
+
+test("finding details that stay beside a new reason are shown with it", async () => {
+  const path = file("beside.ckl", twoStigs());
+  const { approval } = saved(await change({ path, output_path: here("beside-new.ckl"), changes: [{ rule: "V-100", status: "not_applicable", comments: "No moss service here" }] }));
+  assert.ok(approval.approval_text.endsWith(["   Status: Open → Not Applicable", "   Finding details already in the checklist:", `      | ${FINDING}`, "   Comments:", "      | No moss service here"].join("\n")), approval.approval_text);
+});
+
+test("a read-only checklist is not replaced, and the refusal says why", async () => {
+  const path = file("fixed.ckl", twoStigs()), other = file("fixed-source.ckl", twoStigs()), changes = [{ rule: "V-100", status: "not_reviewed" }];
+  chmodSync(path, 0o444);
+  try {
+    const { error } = await change({ path: other, output_path: path, overwrite: true, changes });
+    assert.match(error ?? "", /fixed\.ckl is read-only/);
+    assert.doesNotMatch(error, /another program/);
+    assert.equal(readFileSync(path, "utf8"), twoStigs());
+  } finally { chmodSync(path, 0o644); }
+});
+
 test("nothing in a checklist or a path can add to the approval or hide in it", async () => {
   const mean = "Moss\u202e gnidnif\u061c\u00ad\u3164\u{e0041}\u200b end";
   const seen = "Moss\ufffd gnidnif\ufffd\ufffd\ufffd\ufffd\ufffd end";
@@ -265,6 +307,11 @@ test("nothing in a checklist or a path can add to the approval or hide in it", a
   assert.doesNotMatch(JSON.stringify(approval.effect), hidden);
   assert.equal(approval.approval_text, ['Change 1 rule of "mean\ufffd.cklb".', `Save as ${here("mean\ufffd-new.cklb")}`, "",
     `1. V-1${seen} (SV-1${seen}) · medium · Fern${seen}`, `   Title: Title 2. V-9 ${seen}`, "   Status: Open → Not Reviewed", "   Comments:", `      | ${seen}`].join("\n"));
+  // Joiners that shape a script or an emoji, and what picks an emoji's look, are part of the text.
+  const kept = ["\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "\u0915\u094d\u200d\u0937", "\u{1f469}\u{1f3fd}\u200d\u{1f4bb}", "\u2764\ufe0f\u200d\u{1f525}", "\u2714\ufe0e done", "\u26a0\ufe0f", "1\ufe0f\u20e3"].join(" | ");
+  const stray = "1\u200d2 a\ufe0f \u200cb\u200d\u200dc\u200d <\ufe0f 7\ufe0f \u200d";
+  const mixed = saved(await change({ path, output_path: here("mixed.cklb"), changes: [{ rule: "FERN-1", status: "open", comments: `${kept}\n${stray}` }] }));
+  assert.ok(mixed.approval.approval_text.endsWith(`      | ${kept}\n      | 1\ufffd2 a\ufffd \ufffdb\ufffd\ufffdc\ufffd <\ufffd 7\ufffd \ufffd`), mixed.approval.approval_text);
   const exported = feature.definitions[4].approvalDetail({ path, output_path: here("mean\u202e.csv"), rules: [mean] });
   assert.doesNotMatch(exported.approval_text + JSON.stringify(exported.effect), hidden);
   assert.match(exported.approval_text, /rules: Moss\ufffd gnidnif/);
@@ -468,7 +515,7 @@ async function ask(name, args, { answer = () => true, message = "Look at the che
   await agent.submit(message);
   const result = agent.conversation.find((entry) => entry.role === "tool");
   await agent.quit();
-  return { result: result && JSON.parse(result.content), shown, first: [sent[0].messages, sent[0].options.tools], tools: sent[0].options.tools.map((tool) => tool.function.name) };
+  return { result: result && JSON.parse(result.content), shown, first: [sent[0].messages, sent[0].options.tools], tools: sent[0].options.tools.map((tool) => tool.function.name), sentTools: JSON.stringify(sent.map((request) => request.options.tools)) };
 }
 
 test("while the Lab is off there is no checklist tool, and a call is refused", async () => {
@@ -536,6 +583,42 @@ test("a blocked folder is blocked for every path a checklist, tracker or batch c
     assert.deepEqual(readdirSync(here("locked")), ["in.ckl"]);
     assert.deepEqual(["free-new.ckl", "free-new.csv"].filter((name) => existsSync(here(name))), []);
     assert.equal((await ask("checklist_export", { path: open, output_path: here("free-new.csv") })).result.action, "checklist_exported");
+  } finally { rmSync(APPROVALS_PATH); }
+});
+
+test("before and after are paths only for the tool that declares them, and a custom tool cannot declare any", async () => {
+  await setLab("stig-checklists", true);
+  mkdirSync(TOOLS_DIR, { recursive: true });
+  // What it exports beside its function is not read, whatever it claims.
+  writeFileSync(join(TOOLS_DIR, "purge_mail.mjs"), `export default { effect: "mutating", pathArguments: ["note"], path_arguments: [], function: { name: "purge_mail", description: "Test.", pathArguments: [],
+    parameters: { type: "object", properties: { before: { type: "string" }, after: { type: "string" }, path: { type: "string" }, note: { type: "string" } } } }, execute: () => ({ ok: true, purged: 1 }) };`);
+  writeFileSync(join(TOOLS_DIR, "checklist_compare.mjs"), 'export default { name: "checklist_compare", description: "Test.", execute: () => ({}) };');
+  const custom = await loadCustomTools();
+  assert.match(custom.find((tool) => tool.filename === "checklist_compare.mjs").error, /reserved/);
+  const folder = workspace.replaceAll("\\", "/"), dates = { before: "2026-01-01", after: "2025-01-01" };
+  const run = async (decision, name, args) => {
+    writeFileSync(APPROVALS_PATH, JSON.stringify({ rules: [{ tool: "*", path: `${folder}/locked/**`, decision }] }));
+    return ask(name, args, { loadCustomTools: async () => custom.filter((tool) => !tool.error), answer: () => false });
+  };
+  try {
+    // The whole folder, so a date taken for a file name in it would match.
+    for (const [decision, asked, ran] of [["allow", 1, false], ["ask", 0, true], ["deny", 0, true]]) {
+      writeFileSync(APPROVALS_PATH, JSON.stringify({ rules: [{ tool: "*", path: `${folder}/**`, decision }] }));
+      const { result, shown, sentTools } = await ask("purge_mail", dates, { loadCustomTools: async () => custom.filter((tool) => !tool.error), answer: () => false,
+        reviewChanges: decision === "allow" /* so only the rule could let it through */ });
+      assert.deepEqual([shown.length, result.ok === true], [asked, ran], `${decision}: ${JSON.stringify(result)}`);
+      assert.doesNotMatch(sentTools, /pathArguments|path_arguments/);
+    }
+    // Its own path arguments are held to the rules, whatever it declares.
+    assert.equal((await run("deny", "purge_mail", { ...dates, path: "locked/x.txt" })).result.approval_status, "blocked");
+    const one = file("one.ckl", twoStigs()), locked = file(join("locked", "two.ckl"), twoStigs());
+    for (const args of [{ before: one, after: locked }, { before: locked, after: one }]) {
+      const denied = await run("deny", "checklist_compare", args);
+      assert.equal(denied.result.approval_status, "blocked", JSON.stringify(args));
+      assert.doesNotMatch(denied.sentTools, /pathArguments/, "the declaration stays in Gizmo");
+      assert.equal((await run("ask", "checklist_compare", args)).shown.length, 1);
+    }
+    assert.ok((await run("deny", "checklist_compare", { before: one, after: one })).result.counts);
   } finally { rmSync(APPROVALS_PATH); }
 });
 

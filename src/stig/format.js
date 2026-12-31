@@ -48,8 +48,24 @@ export const readSeverity = (value) => {
 export const shownStatus = ({ status, status_in_file: written }) => status !== UNKNOWN ? status : written === null ? "unknown: none" : `unknown: ${JSON.stringify(clipLine(written, 60))}`;
 
 // Characters that show as nothing or change the direction text is read in,
-// and control characters other than a tab and a line feed.
-export const HIDDEN = /(?![\t\n])[\p{Cc}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
+// and control characters other than a tab and a line feed. What shapes the
+// text around it stays: a joiner between letters or emoji (Persian, Hindi, a
+// family), and a variation selector after a symbol or in a keycap.
+const JOINER = "(?<=[\\p{L}\\p{M}\\p{Extended_Pictographic}\\p{Emoji_Modifier}])[\\u200c\\u200d](?=[\\p{L}\\p{M}\\p{Extended_Pictographic}])";
+const SELECTOR = "(?<=(?!\\p{ASCII})[\\p{S}\\p{Extended_Pictographic}])[\\ufe0e\\ufe0f]|(?<=[0-9#*])\\ufe0f(?=\\u20e3)";
+export const HIDDEN = new RegExp(`(?![\\t\\n]|${JOINER}|${SELECTOR})[\\p{Cc}\\p{Default_Ignorable_Code_Point}\\u2028\\u2029]`, "gu");
+
+// Text as words to compare: lower case, without characters that show as nothing.
+export const wordsOf = (text) => text.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+// Statuses whose rules count as closed. A status in other words stays
+// unrecognized, but a rule that says it is closed is reviewed like one.
+const CLOSED_WORDS = { not_a_finding: /^(?:notafinding|na?f$)/, not_applicable: /^(?:notapplicable|na$)/ };
+export function closedStatus({ status, status_in_file: written }) {
+  if (Object.hasOwn(CLOSED_WORDS, status)) return status;
+  const words = status === UNKNOWN && written ? wordsOf(written).join("") : "";
+  return Object.keys(CLOSED_WORDS).find((name) => CLOSED_WORDS[name].test(words)) ?? null;
+}
 
 // Two spellings of the same lines are the same text.
 export const sameLines = (text) => text.replace(/\r\n?/g, "\n");

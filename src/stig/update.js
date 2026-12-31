@@ -7,7 +7,7 @@ import { encodeText } from "../binary.js";
 import { cklEdit } from "./ckl.js";
 import { cklbEdit } from "./cklb.js";
 import { excerpt, findRule, parseChecklist, ruleName } from "./checklist.js";
-import { EDITABLE, HIDDEN, LIMITS, refuse, sameLines, STATUS_NAMES, UNKNOWN } from "./format.js";
+import { closedStatus, EDITABLE, LIMITS, refuse, sameLines, STATUS_NAMES, UNKNOWN, wordsOf } from "./format.js";
 import { clipLine } from "../plain-text.js";
 
 export const MAX_CHANGES = 200;
@@ -15,11 +15,13 @@ const EDITS = { ckl: cklEdit, cklb: cklbEdit };
 const FIELDS = new Set(["rule", "stig", ...EDITABLE]);
 
 // Text that has only these words says the status again, or nothing.
-const EMPTY_WORDS = new Set(("this it the rule check status result finding findings is was a an as to set mark marked not notafinding notapplicable nf naf n na applicable none " +
+const EMPTY_WORDS = new Set(("this it the rule check status result finding findings is was a an as to set mark marked not no notafinding notapplicable nf naf n na applicable none " +
   "compliant pass passed passes ok okay yes done tbd see comment comments details").split(" "));
+// What a check can answer in those same words: "Check result: none", "not set".
+const SHORT_RESULT = /\b(?:check|results?)\b.*\b(?:none|no|yes)\b|\b(?:not|none) set\b/;
 function saysSomething(text) {
-  const words = text.normalize("NFKC").replace(HIDDEN, "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  return words.some((word) => !EMPTY_WORDS.has(word));
+  const words = wordsOf(text);
+  return words.some((word) => !EMPTY_WORDS.has(word)) || SHORT_RESULT.test(words.join(" "));
 }
 
 // A rule that ends in one of these counts as closed, so someone reviews
@@ -32,9 +34,9 @@ const CLOSED = {
 
 // A new status is supported by the request itself, so it is reviewed and
 // then saved. A rule that keeps its status is supported by what it will say.
-function checkSupport(rule, status, values) {
-  const { fields, needs } = CLOSED[status];
-  const said = status === rule.status ? { ...rule, ...values } : values;
+function checkSupport(rule, closes, values) {
+  const { fields, needs } = CLOSED[closes];
+  const said = values.status === undefined || values.status === rule.status ? { ...rule, ...values } : values;
   if (!fields.some((field) => saysSomething(said[field] ?? ""))) refuse(`Rule ${ruleName(rule)} needs ${needs}. Ask the user for it. Never infer it.`);
 }
 
@@ -57,8 +59,9 @@ export function checkChanges(changes) {
   }
 }
 
-// The text already in the file that a closed rule keeps standing on.
-const existingSupport = (rule, status, values) => status !== rule.status ? {} : Object.fromEntries(CLOSED[status].fields
+// The text that stays in the file and supports a closed rule, or speaks
+// against it.
+const existingSupport = (rule, closes, values) => Object.fromEntries(CLOSED[closes].fields
   .filter((field) => values[field] === undefined && rule[field].trim()).map((field) => [field, excerpt(sameLines(rule[field]))]));
 
 // The rules as they are and as they will be: { review, edits, expected }.
@@ -72,12 +75,13 @@ export function planUpdate(checklist, changes) {
     const status = change.status ?? rule.status;
     const values = Object.fromEntries(EDITABLE.filter((field) => change[field] !== undefined).map((field) => [field, sameLines(change[field])]));
     const changed = EDITABLE.filter((field) => values[field] !== undefined && values[field] !== sameLines(rule[field]));
-    const closes = Object.hasOwn(CLOSED, status) && changed.length > 0;
-    if (closes) checkSupport(rule, status, values);
+    // The status it ends in when that is a closed one, or null.
+    const closes = changed.length ? closedStatus(change.status ? { status } : rule) : null;
+    if (closes) checkSupport(rule, closes, values);
     for (const field of changed) edits.push(EDITS[checklist.format](checklist.source, rule, field, values[field]));
     expected.set(rule, Object.fromEntries(changed.map((field) => [field, values[field]])));
     review.push({ stig: clipLine(stig.id || stig.title, 100), rule: ruleName(rule), rule_id: rule.rule_id, title: clipLine(rule.title, 160), severity: rule.severity,
-      old_status: rule.status, new_status: status, changed, closes, ...(closes && { existing: existingSupport(rule, status, values) }), replaces: changed.filter((field) => field !== "status" && rule[field].trim()),
+      old_status: rule.status, new_status: status, changed, closes, ...(closes && { existing: existingSupport(rule, closes, values) }), ...(rule.status_in_file && { old_in_file: rule.status_in_file }), replaces: changed.filter((field) => field !== "status" && rule[field].trim()),
       ...Object.fromEntries(["finding_details", "comments"].filter((field) => values[field] !== undefined).map((field) => [field, values[field]])) });
   }
   if (!edits.length) refuse("The checklist already says all of this. There is nothing to change.");
