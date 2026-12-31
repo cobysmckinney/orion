@@ -350,13 +350,20 @@ test("a chat remembers what failed and who asked, not what the user refused or s
   telemetry.toolFinished({ name: "run_shell" }, { error: "Cancelled before operation dispatch; nothing executed.", not_executed: true }, 1);
   // A command that only prints such a word did fail.
   telemetry.toolFinished({ name: "run_shell" }, { exit_code: 1, stderr: "Local changes would be overwritten. Aborting" }, 1);
+  telemetry.toolFinished({ name: "run_shell" }, { exit_code: 1, stderr: "SyntaxError at line 512" }, 1);
+  telemetry.toolFinished({ name: "web_fetch" }, { error: "HTTP 503 Service Unavailable" }, 1);
   telemetry.toolFinished({ name: "read_file" }, { content: privateText }, 1);
   telemetry.approvalAsked({ name: "run_shell", args: { command: privateText } });
   telemetry.requestFinished("Needs attention", Object.assign(new Error(privateText), { failureKind: "rate_limit" }));
   telemetry.requestStarted(2, "native");
   telemetry.requestFinished("Stopped", new Error("aborted"));
   const trouble = telemetry.recentTrouble();
-  assert.deepEqual(trouble.steps.map(step => step.failure), ["command_failed", "timeout", "command_failed"]);
+  assert.deepEqual(trouble.steps.map(step => step.failure), ["command_failed", "timeout", "command_failed", "command_failed", "server_error"]);
+  // Another server's error is not the model service's.
+  const blamed = technicalFacts({ steps: trouble.steps, requests: [{ failure: "server_error" }] }, { events: [] });
+  assert.deepEqual(blamed.failed_steps.map(({ tool, problem }) => [tool, problem]),
+    [["run_shell", "stopped with an error code"], ["run_shell", "timed out"], ["web_fetch", "server error"]]);
+  assert.equal(blamed.failed_requests[0].problem, "model service error");
   assert.deepEqual(trouble.requests.map(request => request.failure), ["rate_limit"]);
   assert.deepEqual(trouble.approvals, ["run_shell"]);
   assert.ok(!JSON.stringify(trouble).includes(privateText));

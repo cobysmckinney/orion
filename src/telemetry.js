@@ -91,12 +91,12 @@ export function createTelemetry() {
       }
       timeline.push({ at: entry.at, request: request?.id, tool: entry.tool, action: entry.action, ok, duration_ms: durationMs, failure: entry.failure });
       if (timeline.length > TIMELINE_LIMIT) timeline.shift();
-      // An exit code or an unknown outcome says more than "other".
-      // "cancelled" is read from the text, so a command that prints "Aborting"
-      // has it too. Only a call the user stopped is left out.
+      // Some kinds are read from loose text: a command that prints "Aborting"
+      // is "cancelled", one that prints "line 512" a "server_error". Only a
+      // call the user stopped is left out, and an exit code says more.
       const stopped = result?.cancelled || result?.not_executed && entry.failure === "cancelled";
       if (!ok && !heldBack(result) && !stopped) {
-        const unnamed = entry.failure === "other" || entry.failure === "cancelled";
+        const unnamed = ["other", "cancelled"].includes(entry.failure) || entry.failure === "server_error" && result?.exit_code;
         remember(trouble.steps, { tool: entry.tool, code: entry.error_code,
           failure: unnamed && state === "outcome_unknown" ? state : unnamed && result?.exit_code ? "command_failed" : entry.failure });
       }

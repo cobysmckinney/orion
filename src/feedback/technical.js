@@ -67,6 +67,9 @@ const toolWord = tool => TOOLS.has(tool) ? tool : OTHER_TOOL;
 const problemOf = ({ failure, code }) =>
   ({ problem: PROBLEMS.get(failure) ?? (code === "ENOENT" ? "not found" : OTHER_PROBLEM), ...(CODES.has(code) ? { code } : {}) });
 
+// The model service answers requests, not steps: a step met another server.
+const stepProblem = step => ({ ...problemOf(step), ...(step.failure === "server_error" && { problem: "server error" }) });
+
 const thisComputer = () => ({ platform: process.platform, arch: process.arch, release: os.release(), version: os.version(),
   edition: POWERSHELL_HOST?.edition });
 
@@ -82,7 +85,7 @@ export function technicalFacts(work = {}, { exclude, computer = thisComputer(), 
     shell: computer.platform !== "win32" ? "bash" : computer.edition === "core" ? "PowerShell 7" : "Windows PowerShell 5.1",
     model: profile ? MODELS.get(profile) ?? "Other service" : null,
     tool_calls: { native: "native tool calls", bridge: "text-bridge tool calls" }[toolMode],
-    failed_steps: tally(steps.filter(step => other(step.tool)).map(step => ({ tool: toolWord(step.tool), ...problemOf(step) })), failed_steps.maxItems),
+    failed_steps: tally(steps.filter(step => other(step.tool)).map(step => ({ tool: toolWord(step.tool), ...stepProblem(step) })), failed_steps.maxItems),
     failed_requests: tally(requests.map(problemOf), failed_requests.maxItems),
     // Being asked once is how approvals work. Only a repeat says something.
     repeated_approvals: tally(approvals.filter(other).map(tool => ({ tool: toolWord(tool) })), repeated_approvals.maxItems, 2),
