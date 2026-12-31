@@ -28,7 +28,11 @@ Ask in chat, for example, “File a Gizmo bug. After I switch bots and restart G
 
 Gizmo shows you the full title and body of a **public GitHub issue**. Review it and choose **Allow once** to post it through Gizmo’s GitHub App. You don’t need a GitHub account. Choose **Don’t allow** to stop, then tell Gizmo what to change. Every submission needs a new approval.
 
-Gizmo builds the report from fixed choices and its release number. It can describe steps, symptoms and expected results without copying anything from your chat, files or logs. If the choices don’t fit, Gizmo should explain what it can’t describe. Keep sensitive information and security vulnerabilities out of public reports.
+If something important is missing, such as how often a bug happens, Gizmo may ask you first. The more you can say about when it happens and what you tried, the easier it is to fix.
+
+Gizmo builds the report from fixed choices and its release number. It can describe steps, symptoms and expected results without copying anything from your chat, files or logs. To a bug it adds a few technical facts, such as “Windows 11”, the kind of model connection and which of Gizmo’s own tools recently failed and how. They never include your name, file names, addresses, error messages or times. You see them in the preview. To file without them, choose **Don’t allow** and tell Gizmo to leave them out.
+
+If the choices don’t fit, Gizmo should explain what it can’t describe. Keep sensitive information and security vulnerabilities out of public reports.
 
 Gizmo returns a link to the new issue or to a matching recent report. If the shared submission limit is reached, Gizmo shows how long to wait before asking again. It won’t retry on its own. If Gizmo loses the reply, check the issue list before asking it to try again.
 

@@ -55,6 +55,7 @@ export function installLifecycle(ctx) {
     ctx.conversation = [];
     ctx.restoreTaskState();
     usage.reset();
+    ctx.telemetry.forgetTrouble();
     publishUsage();
     ctx.requestNumber = 0;
     old?.controller.abort(new DOMException("Conversation reset via /new.", "AbortError"));
