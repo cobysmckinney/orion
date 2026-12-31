@@ -109,3 +109,11 @@ export function sameDate(a, b) {
   const results = a.options.flatMap(one => b.options.map(other => compareOption(a, one, b, other)));
   return results.includes(true) ? true : results.includes(null) ? null : false;
 }
+
+// The fewest days between two readings, with a year only one gives taken from
+// the other. Infinity when either has no day.
+export function daysApart(a, b) {
+  const days = a.options.flatMap(one => b.options.map(other => one.d && other.d
+    ? Math.abs(Date.UTC(one.y ?? other.y ?? 2028, one.m, one.d) - Date.UTC(other.y ?? one.y ?? 2028, other.m, other.d)) / 86_400_000 : Infinity));
+  return Math.min(...days);
+}

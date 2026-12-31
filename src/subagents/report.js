@@ -7,6 +7,7 @@ import { resolveAbsPath } from "../paths.js";
 import { recordedActions, wasRetried } from "../task-evidence.js";
 import { isToolFailure, unsettledChange } from "../tool-results.js";
 import { toolDefinition, param } from "../features/tool-definition.js";
+import { checkedQuote } from "../agent/board-quotes.js";
 
 export const SUBMIT_REPORT_NAME = "submit_report";
 export const REPORT_STATUSES = ["complete", "partial", "blocked"];
@@ -15,7 +16,22 @@ const MAX_FINDINGS = 30;
 const MAX_GAPS = 20;
 const MAX_REFS = 8;
 
-export const SUBMIT_REPORT_DEFINITION = toolDefinition(SUBMIT_REPORT_NAME,
+// Only a guest on a board that compares prices is offered this.
+const QUOTE = {
+  type: "object", description: "One offer's price. Leave out what you didn't find.",
+  properties: {
+    offer: param.string("Seller or offer name."),
+    amount: param.number("Price of the whole quantity before fees."),
+    currency: param.string("ISO code."),
+    fee: param.number("All mandatory fees. 0 only if included or free."),
+    fee_unknown: param.boolean("A mandatory fee is not known."),
+    quantity: { type: "number" },
+  },
+  required: ["offer", "currency"],
+  additionalProperties: false,
+};
+
+const reportDefinition = (finding = {}) => toolDefinition(SUBMIT_REPORT_NAME,
   "Finish the delegated task and hand your report to Gizmo. Call it exactly once, alone in its reply; nothing runs " +
     "after it. Report only what successful tool results showed.",
   {
@@ -30,6 +46,7 @@ export const SUBMIT_REPORT_DEFINITION = toolDefinition(SUBMIT_REPORT_NAME,
           key: param.string("What the finding answers, e.g. 'launch date'."),
           value: { type: "string" },
           refs: { type: "array", maxItems: MAX_REFS, items: { type: "string" } },
+          ...finding,
         },
         required: ["key", "value"],
         additionalProperties: false,
@@ -38,6 +55,9 @@ export const SUBMIT_REPORT_DEFINITION = toolDefinition(SUBMIT_REPORT_NAME,
     gaps: { type: "array", maxItems: MAX_GAPS, items: { type: "string" },
       description: "What is unfinished, uncertain, conflicting, or needs the user." },
   }, ["status", "summary"], { effect: "read-only" });
+
+export const SUBMIT_REPORT_DEFINITION = reportDefinition();
+export const SUBMIT_QUOTES_DEFINITION = reportDefinition({ quote: QUOTE });
 
 function pathForms(ref) {
   try { return [ref, resolveAbsPath(ref)]; } catch { return [ref]; }
@@ -164,11 +184,15 @@ export function buildReport(outcome, { profile, observed, changes, blockedRetrie
   let status;
   let summary;
   let findings = [];
+  let quotes = [];
   if (outcome.submission) {
     const submitted = outcome.submission;
     status = REPORT_STATUSES.includes(submitted.status) ? submitted.status : "partial";
     summary = field(submitted.summary, MAX_SUMMARY_CHARS);
     findings = checkFindings(submitted.findings, { observed, requireSources: profile.requireSources === true, gaps, field, entries });
+    // Every quote counts, also in a finding that is left out above: a board
+    // that misses an offer could name the wrong one as the lowest.
+    if (postLimit && Array.isArray(submitted.findings)) quotes = submitted.findings.filter(item => item?.quote != null).map(item => checkedQuote(item.quote));
     for (const gap of entries(submitted.gaps, MAX_GAPS)) {
       const text = field(gap, 500);
       if (text) gaps.push(text);
@@ -191,15 +215,19 @@ export function buildReport(outcome, { profile, observed, changes, blockedRetrie
   }
   if (!summary && !findings.length && !gaps.length) gaps.push("No result returned.");
   const reportedGaps = entries(gaps, MAX_GAPS + 10);
-  if (status === "complete" && (gaps.length || truncated)) status = "partial";
+  if (status === "complete" && gaps.length) status = "partial";
+  // A board reads the guest's own status apart from what the host cut.
+  const ownStatus = status;
+  if (status === "complete" && truncated) status = "partial";
   return {
     action: "agent_report",
     agent: profile.name,
     status,
     summary,
     findings,
+    ...(quotes.length && { quotes }),
     gaps: reportedGaps,
-    ...(truncated && { truncated: true }),
+    ...(truncated && { truncated: true, ...(postLimit && { ownStatus }) }),
     changes,
     // A refused retry has no action of its own in changes.
     ...(blockedRetries > 0 && { blocked_retries: blockedRetries }),

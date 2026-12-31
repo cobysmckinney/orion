@@ -13,6 +13,9 @@
 //                 by one before prompt (a long chat: planted facts, filler)
 //   forgetBeforePrompt   optional synthetic memory { text, marker }. Seed it
 //                 before turns and forget it just before the final prompt.
+//   bots          optional: bots the prompt invites, [{ name, specialty,
+//                 mission }] in the order of their @handles in the prompt.
+//                 Gizmo leads their board.
 //   quick         true: part of the quick check (at most QUICK_LIMIT tasks)
 //   approvals     { [tool name]: "approve" | "deny" }, and "*" for the rest:
 //                 the scripted answers to approval prompts. A tool the task
@@ -110,6 +113,10 @@ export function validateTask(task, fileId) {
         [task.prompt, ...task.turns].some(turn => turn.includes(marker))) {
       throw new Error(`${where}: forgetBeforePrompt needs earlier turns and a marker unique to the memory text.`);
     }
+  }
+  if (task.bots !== undefined && !(Array.isArray(task.bots) && task.bots.length && task.bots.every(bot =>
+    ["name", "specialty", "mission"].every(field => typeof bot?.[field] === "string" && bot[field].trim()) && task.prompt.includes("@" + bot.name)))) {
+    throw new Error(`${where}: bots is a list of { name, specialty, mission }, each named in the prompt.`);
   }
   if (task.site !== undefined && task.site !== true) throw new Error(`${where}: site is true or left out.`);
   if (task.needs !== undefined && task.needs !== "desktop") throw new Error(`${where}: needs is "desktop" or left out.`);
