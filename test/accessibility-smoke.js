@@ -2989,12 +2989,13 @@ async function checkAppearanceSave() {
 // demo's own memories do not hold. The tab reads them once, as it opens.
 async function addMemoriesToReview() {
   await js(`(() => {
-    const { memories, memorySourceStates } = orion;
-    window.a11yDemo.memories = { memories, memorySourceStates };
-    const fact = (name, server, other) => ({ name, description: 'The compliance scanner runs on ' + server, content: 'Read from the server list.', type: 'fact',
+    const { memories, memoryConflicts, memorySourceStates } = orion;
+    window.a11yDemo.memories = { memories, memoryConflicts, memorySourceStates };
+    const fact = (name, server) => ({ name, description: 'The compliance scanner runs on ' + server, content: 'Read from the server list.', type: 'fact',
       status: 'active', provenance: 'user-explicit', updated: '2026-01-05T10:00:00.000Z', revision: '0'.repeat(64), project: null, application: null,
-      replaces: null, replacedBy: null, learnedFrom: null, conflictsWith: [other], recheck: true, source: { file: '/work/servers.csv', at: null } });
-    orion.memories = async bot => [...await memories(bot), fact('scan-server', 'SCAN01', 'scanner-host'), fact('scanner-host', 'SCAN02', 'scan-server')];
+      replaces: null, replacedBy: null, learnedFrom: null, recheck: true, source: { file: '/work/servers.csv', at: null } });
+    orion.memories = async bot => [...await memories(bot), fact('scan-server', 'SCAN01'), fact('scanner-host', 'SCAN02')];
+    orion.memoryConflicts = async () => ({ more: false, pairs: [['scan-server', 'scanner-host'].map(name => ({ name, revision: '0'.repeat(64) }))] });
     orion.memorySourceStates = async () => ({ 'scan-server': 'changed', 'scanner-host': 'missing' });
   })()`);
 }

@@ -2,9 +2,12 @@
 // tool that showed it (name and time). The conversation is learned_from in
 // src/memory.js. The host keeps these records. They never hold a file's text,
 // a command or its output, and the path stays out of diagnostics.
+import { resolve } from "node:path";
+import { createHash } from "node:crypto";
 import { createWorkerQueue } from "./worker-queue.js";
-import { isPrivateConfigFile, resolveAbsPath } from "./paths.js";
-import { holdsControlCharacters } from "./plain-text.js";
+import { resolveAbsPath } from "./paths.js";
+import { pathKind } from "./local-file.js";
+import { holdsControlCharacters, oneLine } from "./plain-text.js";
 import { containsSecret, redactText } from "./learning/redact.js";
 
 const MAX_SOURCE_BYTES = 32 * 1024 * 1024;
@@ -20,9 +23,24 @@ export const SOURCE_FIELDS = ["source_file", "source_hash", "source_tool", "sour
 const filePath = value => typeof value === "string" && value.length > 0 && value.length <= MAX_PATH && !holdsControlCharacters(value) && !/[\r\n]/.test(value);
 
 // A path is written as a JSON string, so its spaces and backslashes survive.
-export const formatSourceFile = path => path === undefined ? undefined : JSON.stringify(path);
+// Unicode's own line ends are escaped too: a header line would end there.
+const formatSourceFile = path => path === undefined ? undefined :
+  JSON.stringify(path).replace(/[\u0085\u2028\u2029]/g, character => "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"));
 
-export function parseSource(fields) {
+// The wording a source belongs to. Older builds keep header lines they do not
+// know while they change the text, and the source must not pass to new text.
+const wordingDigest = content => createHash("sha256").update(oneLine(content)).digest("hex").slice(0, 16);
+
+// Every source line of a memory's header, also those to take out.
+export function formatSource(memory) {
+  const source = sourceOf(memory);
+  return { ...Object.fromEntries(SOURCE_FIELDS.map(key => [key, source[key]])), source_file: formatSourceFile(source.source_file),
+    source_text: source.source_file || source.source_tool ? wordingDigest(memory.content) : undefined };
+}
+
+export const parseSource = (fields, content) => fields.source_text === wordingDigest(content) ? readSource(fields) : {};
+
+function readSource(fields) {
   const at = validTime(fields.source_at) && { source_at: fields.source_at };
   let file;
   try { file = JSON.parse(fields.source_file ?? "null"); } catch { /* A hand edit. Read it as no source. */ }
@@ -32,34 +50,33 @@ export function parseSource(fields) {
 
 // A source from the review queue is checked like one from a file's header.
 export const checkedSource = source => source && typeof source === "object"
-  ? parseSource({ ...source, source_file: formatSourceFile(source.source_file) }) : {};
+  ? readSource({ ...source, source_file: formatSourceFile(source.source_file) }) : {};
 
 export const sourceOf = memory => Object.fromEntries(SOURCE_FIELDS.filter(key => memory?.[key] !== undefined).map(key => [key, memory[key]]));
 
 const readInWorker = createWorkerQueue(new URL("./memory-source-worker.js", import.meta.url),
   { label: "Memory source check", timeoutMs: 8_000, idleMs: 15_000 });
 
-// A share that no longer answers must not hold up the local files.
-async function readHashes(paths, signal) {
-  const found = new Map();
-  const isShare = path => /^[\\/]{2}/.test(path);
-  for (const group of [paths.filter(path => !isShare(path)), paths.filter(isShare)]) {
-    if (!group.length) continue;
-    try { (await readInWorker({ paths: group, maxBytes: MAX_SOURCE_BYTES }, signal)).forEach((result, index) => found.set(group[index], result)); }
-    catch { signal?.throwIfAborted(); /* Reported as not checked. */ }
-  }
+// What the worker found for each path. One that is not a plain path of this
+// system's own disks is not even handed over.
+async function lookAt(paths, signal) {
+  const found = new Map(paths.map(path => [path, pathKind(path) === "foreign" ? { missing: true } : {}]));
+  const local = paths.filter(path => pathKind(path) === "local");
+  if (!local.length) return found;
+  try { (await readInWorker({ paths: local, maxBytes: MAX_SOURCE_BYTES }, signal)).forEach((result, index) => found.set(local[index], result)); }
+  catch { signal?.throwIfAborted(); /* Reported as not checked. */ }
   return found;
 }
 
 // same, changed, missing (not at that place on this computer) or unchecked
-// (too large, unreadable, or its digest was never taken).
+// (perhaps on another computer, too large, unreadable, or without a digest).
 export async function sourceStates(memories, signal) {
-  const files = memories.filter(memory => memory.source_file);
+  const sourced = memories.filter(memory => memory.source_file);
   const states = new Map();
-  if (!files.length) return states;
-  const hashes = await readHashes([...new Set(files.map(memory => memory.source_file))], signal);
-  for (const { name, source_file: path, source_hash: saved } of files) {
-    const { hash, missing } = hashes.get(path) ?? {};
+  if (!sourced.length) return states;
+  const files = await lookAt([...new Set(sourced.map(memory => memory.source_file))], signal);
+  for (const { name, source_file: path, source_hash: saved } of sourced) {
+    const { hash, missing } = files.get(path);
     states.set(name, missing ? "missing" : !hash || !saved ? "unchecked" : hash === saved ? "same" : "changed");
   }
   return states;
@@ -72,16 +89,17 @@ export async function resolveSource(value, calls = [], signal) {
   const text = value.trim();
   const call = calls.findLast(item => item.name === text && !item.failed && validTime(item.at));
   if (call && TOOL.test(text)) return { source_tool: text, source_at: call.at };
-  if (/^[a-z][a-z0-9+.-]+:\/\//i.test(text) || !filePath(text) || containsSecret(text)) return null;
-  const path = resolveAbsPath(text);
-  if (!filePath(path) || isPrivateConfigFile(path)) return null;
-  return fileSource(path, signal);
+  // Judged as written: resolving a share's path could already contact it.
+  if (/^[\\/]{2}|^[a-z][a-z0-9+.-]+:\/\//i.test(text) || !filePath(text) || containsSecret(text)) return null;
+  const path = resolve(resolveAbsPath(text));
+  return filePath(path) ? (await fileSource(path, signal))?.source ?? null : null;
 }
 
+// { source, file } for a regular file on this computer's own disks: the
+// record to keep, and where the file is with every link resolved. Else null.
 export async function fileSource(path, signal) {
-  const found = (await readHashes([path], signal)).get(path);
-  if (!found || found.missing) return null;
-  return { source_file: path, ...(found.hash && { source_hash: found.hash }), source_at: new Date().toISOString() };
+  const { file, hash } = (await lookAt([path], signal)).get(path);
+  return file ? { file, source: { source_file: path, source_hash: hash, source_at: new Date().toISOString() } } : null;
 }
 
 const STATE_TEXT = { same: "unchanged since", changed: "changed since, so check it again", missing: "not on this computer", unchecked: "not checked" };

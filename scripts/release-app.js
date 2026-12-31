@@ -45,6 +45,7 @@ const ENTRY_POINTS = {
   "desktop/history-worker.js": [],
   "desktop/attachment-worker.js": [],
   "desktop/library-counts-worker.js": [],
+  "memory-conflicts-worker.js": [],
   "memory-source-worker.js": [],
   "artifacts/preview-worker.js": [],
   "documents/xlsx-worker.js": [],

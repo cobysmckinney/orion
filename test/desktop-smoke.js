@@ -1571,9 +1571,11 @@ try {
     const source = join(fixture, 'servers.csv');
     writeFileSync(source, 'scanner,SCAN02\n');
     const hash = createHash('sha256').update('scanner,SCAN01\n').digest('hex');
+    const text = 'Read from the server list.';
+    const wording = createHash('sha256').update(text).digest('hex').slice(0, 16);
     const stated = ['type: fact', 'updated: ' + new Date().toISOString(), 'provenance: user-explicit'];
     memoryFixture('scan-server', ['description: The compliance scanner runs on SCAN01', ...stated,
-      `source_file: ${JSON.stringify(source)}`, `source_hash: ${hash}`, 'source_at: 2026-09-10T10:00:00.000Z'], 'Read from the server list.');
+      `source_file: ${JSON.stringify(source)}`, `source_hash: ${hash}`, 'source_at: 2026-09-10T10:00:00.000Z', `source_text: ${wording}`], text);
     memoryFixture('scanner-host', ['description: The compliance scanner runs on SCAN02', ...stated], 'Said in the weekly review.');
     await clickBot('#place-back');
     await openPlace('memory');

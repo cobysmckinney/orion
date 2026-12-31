@@ -1385,6 +1385,7 @@ in main.
 | `relatedMemories(botId, query)` | `memory-related` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `query`: text of at most 512 characters, not blank | Invalid memory query. |
 | `saveMemory(botId, fields)` | `memory-save` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `fields`: an object | Invalid memory. |
 | `setMemoryRecall(botId, name, revision, enabled)` | `memory-recall` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters; `revision`: text of 64 to 64 characters; `enabled`: a boolean | Invalid memory preference. |
+| `memoryConflicts(botId)` | `memory-conflicts` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
 | `memorySourceStates(botId)` | `memory-sources` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
 | `revealMemorySource(botId, name)` | `memory-source-reveal` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters | Invalid memory. |
 | `confirmMemory(botId, name, revision)` | `memory-confirm` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters; `revision`: text of 64 to 64 characters | Invalid memory. |

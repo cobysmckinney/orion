@@ -117,17 +117,14 @@ export function countInferredMemories(memories = []) {
   return listOf(memories).filter(memory => memory?.status !== 'replaced' && memory?.provenance === 'inferred').length;
 }
 
-// The pairs main found, each once: the newer memory first.
-export function conflictPairsOf(memories = []) {
+// The pairs main found, each with its newer memory first. One that changed
+// since is left out until main has compared it again.
+export function conflictPairsOf(memories = [], found = []) {
   const byName = new Map(listOf(memories).map(memory => [memory.name, memory]));
-  const pairs = [];
-  for (const memory of sortMemories(memories)) {
-    for (const name of memory.conflictsWith ?? []) {
-      const other = byName.get(name);
-      if (other && !pairs.some(pair => pair.includes(memory) && pair.includes(other))) pairs.push([memory, other]);
-    }
-  }
-  return pairs;
+  return found.map(pair => pair.map(({ name, revision }) => {
+    const memory = byName.get(name);
+    return memory?.revision === revision ? memory : null;
+  })).filter(pair => pair.every(Boolean)).map(pair => sortMemories(pair));
 }
 
 // Facts worth another look: the file they came from changed, or nobody has
@@ -136,9 +133,9 @@ export const needsCheck = (memory, states = {}) => memory?.status !== 'replaced'
   Boolean(memory?.recheck || (memory?.source?.file && states[memory.name] === 'changed'));
 
 const SOURCE_STATES = {
-  changed: 'Source changed since this was saved.', missing: 'Not on this computer.', unchecked: 'Not checked for changes.',
+  changed: 'Source changed since this was saved.', missing: 'Not on this computer.', unchecked: 'Not checked.',
 };
-export const canShowSource = (memory, state) => Boolean(memory?.source?.file && state && state !== 'missing');
+export const canShowSource = (memory, state) => Boolean(memory?.source?.file && (state === 'same' || state === 'changed'));
 
 const summaryOf = (memories, name) => {
   const memory = listOf(memories).find(item => item.name === name);

@@ -538,6 +538,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     useModel: guarded(useModel),
     memories: guarded(botId => botId ? [] : data.memories),
     trackers: { list: value(() => []) },
+    memoryConflicts: guarded(() => ({ pairs: [], more: false })),
     memorySourceStates: guarded(() => ({})),
     relatedMemories: guarded(() => []), // The demo has no local embedding model.
     schedule: value(() => ({ ...data.schedule, background })),

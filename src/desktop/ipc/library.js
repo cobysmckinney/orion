@@ -29,6 +29,7 @@ export default [
     params: [bot, arg('name', v.string({ min: 1, max: 64 })), arg('revision', v.string({ min: 64, max: 64 })), arg('enabled', v.boolean())],
     invalid: 'Invalid memory preference.',
   }),
+  method('memoryConflicts', 'memory-conflicts', { params: [bot] }),
   method('memorySourceStates', 'memory-sources', { params: [bot] }),
   method('revealMemorySource', 'memory-source-reveal', {
     params: [bot, arg('name', v.string({ min: 1, max: 64 }))], invalid: 'Invalid memory.',

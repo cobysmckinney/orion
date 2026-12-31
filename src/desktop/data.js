@@ -92,11 +92,6 @@ export function memoriesView(sessions) {
   const undos = records.some(memory => memory.replaces || memory.restoreVersion)
     ? availableMemoryUndos(new Map(records.map(memory => [memory.name, memory]))) : null;
   const sources = records.some(memory => memory.learned_from) ? memorySources(sessions ?? listSessions()) : null;
-  const conflicts = new Map();
-  for (const [a, b] of memoryConflicts(records)) {
-    conflicts.set(a.name, [...conflicts.get(a.name) ?? [], b.name]);
-    conflicts.set(b.name, [...conflicts.get(b.name) ?? [], a.name]);
-  }
   return records.map(memory => ({
     name: memory.name, description: memory.description, type: memory.type, updated: memory.updated, content: memory.content,
     provenance: memory.provenance, project: memory.project ?? null, application: memory.application ?? null,
@@ -109,7 +104,6 @@ export function memoriesView(sessions) {
     ...(memory.source_file ? { source: { file: memory.source_file, at: memory.source_at ?? null } } :
       memory.source_tool ? { source: { tool: memory.source_tool, at: memory.source_at } } : {}),
     ...(memory.confirmed_at && { confirmedAt: memory.confirmed_at }),
-    ...(conflicts.has(memory.name) && { conflictsWith: conflicts.get(memory.name) }),
     ...(needsRecheck(memory) && { recheck: true }),
   })).sort((a, b) => b.updated.localeCompare(a.updated));
 }
@@ -120,12 +114,20 @@ export async function memorySourceStates() {
   return Object.fromEntries(await sourceStates(listMemories()));
 }
 
+// The pairs under Possible conflicts, by name and revision. The page asks
+// after it shows its list, like for the source files.
+export async function memoryConflictsView() {
+  const { pairs, more } = await memoryConflicts();
+  return { more, pairs: pairs.map(pair => pair.map(memory => ({ name: memory.name, revision: memoryRevision(memory) }))) };
+}
+
 // The path comes from the memory's own record, never from the renderer, and
 // is only shown in its folder.
 export async function memorySourceFile(name) {
   const path = shortText(name, 64) && readMemory(name)?.source_file;
-  if (!path || !await fileSource(path)) throw new Error('That file is not on this computer any more.');
-  return path;
+  const found = path && await fileSource(path);
+  if (!found) throw new Error('Gizmo can’t show that file. It is no longer there, or it is not on this computer’s own disks.');
+  return found.file;
 }
 
 const revisionText = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);

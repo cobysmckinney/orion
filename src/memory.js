@@ -15,10 +15,11 @@ import { memoryFeatures, memoryPassage, rankRecall, recallQuery, recallTerms } f
 import { localMemoryDay, memoryExpired, validMemoryDate } from "./memory-validity.js";
 import { prepareEmbeddingModel } from "./memory-embedding.js";
 import { encodeMemory, queryWords, semanticCandidates, semanticMatches } from "./memory-semantic.js";
-import { conflictPairs, memoryFacts, pairKey, similarMemories } from "./memory-conflicts.js";
-import { checkedSource, fileSource, formatSourceFile, parseSource, resolveSource, sourceLine, sourceOf, sourceStates } from "./memory-source.js";
-import { recallFilter } from "./learning/recall.js";
-import { recallCandidates } from "./sessions.js";
+import { memoryFacts, pairKey, similarMemories } from "./memory-conflicts.js";
+import { createWorkerQueue } from "./worker-queue.js";
+import { checkedSource, fileSource, formatSource, parseSource, resolveSource, sourceLine, sourceOf, sourceStates } from "./memory-source.js";
+import { modelRecallFilter } from "./learning/recall.js";
+import { loadSession, recallCandidates } from "./sessions.js";
 import { oneLine, holdsControlCharacters } from "./plain-text.js";
 import { toolDefinition, param } from "./features/tool-definition.js";
 import { containsSecret, redactText, REDACTED } from "./learning/redact.js";
@@ -65,6 +66,7 @@ export function parseMemory(text, fallbackName = "") {
     if (field) fields[field[1]] = field[2].trim();
   }
   const dated = ["dated", "dated_off"].includes(fields.auto_recall);
+  const content = (match ? text.slice(match[0].length) : text).trim();
   return {
     name: fields.name || fallbackName,
     description: fields.description || "",
@@ -80,9 +82,9 @@ export function parseMemory(text, fallbackName = "") {
     replaced_by: NAME_PATTERN.test(fields.replaced_by ?? '') ? fields.replaced_by : undefined,
     ...(["off", "excluded", "dated_off"].includes(fields.auto_recall) && { auto_recall: "off" }),
     learned_from: CONVERSATION_PATTERN.test(fields.learned_from ?? '') ? fields.learned_from : undefined,
-    ...parseSource(fields),
+    ...parseSource(fields, content),
     ...(DATE_PATTERN.test(fields.confirmed_at ?? '') && { confirmed_at: fields.confirmed_at }),
-    content: (match ? text.slice(match[0].length) : text).trim(),
+    content,
   };
 }
 
@@ -141,9 +143,7 @@ function formatMemory({ content, ...fields }, original) {
     fields.auto_recall = dated ? (fields.auto_recall === "off" ? "dated_off" : "dated") : "excluded";
     fields.replaced_by = undefined;
   }
-  // Name every source field, so a new save also takes away the old lines.
-  return `${formatFrontMatter({ ...fields, auto_recall: fields.auto_recall, source_file: formatSourceFile(fields.source_file),
-    source_hash: fields.source_hash, source_tool: fields.source_tool, source_at: fields.source_at, confirmed_at: fields.confirmed_at,
+  return `${formatFrontMatter({ ...fields, auto_recall: fields.auto_recall, ...formatSource({ ...fields, content }), confirmed_at: fields.confirmed_at,
     learning_previous: undefined }, original)}\n${content}\n`;
 }
 
@@ -468,7 +468,7 @@ export async function setMemoryRecall(name, revision, enabled) {
 export async function confirmMemory(name, revision) {
   const seen = typeof name === "string" ? readMemory(name) : null;
   if (!seen || seen.status !== "active" || memoryRevision(seen) !== revision) throw staleMemory();
-  const source = seen.source_file && await fileSource(seen.source_file);
+  const source = seen.source_file && (await fileSource(seen.source_file))?.source;
   try {
     await updateMemoryAsync(name, text => {
       checkRevision(text, revision);
@@ -500,12 +500,22 @@ function readKeptPairs() {
   try { return new Set(keptPairs().read()); } catch { return new Set(); }
 }
 
-// Active memories of this bot that seem to give different answers.
-export function memoryConflicts(memories = listMemories()) {
-  const pairs = conflictPairs(memories.filter(memory => recallableMemory(memory)), storedFacts);
-  if (!pairs.length) return pairs;
-  const kept = readKeptPairs();
-  return pairs.filter(pair => !kept.has(pairKey(...pair)));
+const isKeptPair = () => {
+  let kept;
+  return (a, b) => (kept ??= readKeptPairs()).has(pairKey(a, b));
+};
+
+// Comparing a full library takes a while, so the list is made in a worker.
+const findConflicts = createWorkerQueue(new URL("./memory-conflicts-worker.js", import.meta.url), { label: "Memory comparison", timeoutMs: 20_000, scoped: false });
+
+// { pairs, more }: active memories of this bot that seem to give different
+// answers, without the pairs the user keeps. more: there are others.
+export async function memoryConflicts(memories = listMemories()) {
+  const active = memories.filter(memory => recallableMemory(memory));
+  if (active.length < 2) return { pairs: [], more: false };
+  const { pairs, more } = await findConflicts({ kept: [...readKeptPairs()],
+    memories: active.map(({ name, description, content, project, application }) => ({ name, description, content, project, application })) });
+  return { pairs: pairs.map(pair => pair.map(index => active[index])), more };
 }
 
 // "Keep both": each memory stays exactly as it is.
@@ -924,10 +934,11 @@ const CONFLICT_STEPS = {
 // The saved memories closest to the one just saved, so the model can replace
 // the old one, keep both or ask. Found from the words, with no model request.
 function withSimilar(result, saved, unattended) {
-  if (!["memory_created", "memory_updated"].includes(result.action)) return result;
+  // One that is already replaced is out of use, so it contradicts nothing.
+  if (saved.status !== "active" || !["memory_created", "memory_updated"].includes(result.action)) return result;
   let similar;
   // The save is done. A failure here must not report it as failed.
-  try { similar = similarMemories(saved, listMemories().filter(memory => recallableMemory(memory)), storedFacts); } catch { return result; }
+  try { similar = similarMemories(saved, listMemories().filter(memory => recallableMemory(memory)), { facts: storedFacts, keep: isKeptPair() }); } catch { return result; }
   if (!similar.length) return result;
   result.similar = similar.map(({ memory, conflict }) => ({ name: memory.name, description: redactText(memory.description),
     content: oneLine(redactText(memory.content), SIMILAR_CHARS), ...(conflict && { may_conflict: true }) }));
@@ -937,7 +948,7 @@ function withSimilar(result, saved, unattended) {
   return result;
 }
 
-const NO_SOURCE = "The source was not recorded. Name a file that is on this computer or a tool that ran in this request.";
+const NO_SOURCE = "The source was not recorded. Name a file on this computer's own disks or a tool that ran in this request.";
 
 export function memorySaveTool(args = {}, context = {}) {
   const { headless, scheduled, toolCalls, signal } = context;
@@ -945,10 +956,10 @@ export function memorySaveTool(args = {}, context = {}) {
     const result = saveFromTool(args, context, source);
     const saved = !result.error && readMemory(args.name);
     if (saved) withSimilar(result, saved, scheduled || headless?.());
-    if (args.source && !source && !result.error && result.action !== "memory_unchanged") result.source_note = NO_SOURCE;
+    if (args.source?.trim?.() && !source && !result.error && result.action !== "memory_unchanged") result.source_note = NO_SOURCE;
     return result;
   };
-  if (args.source === undefined || args.source === "") return finish();
+  if (args.source === undefined || (typeof args.source === "string" && !args.source.trim())) return finish();
   return resolveSource(args.source, toolCalls?.(), signal).then(finish, error => ({ error: error.message }));
 }
 
@@ -991,10 +1002,14 @@ function savedConversations(memories) {
   const found = new Map();
   if (!wanted.size) return found;
   try {
-    const allowed = recallFilter();
+    const allowed = modelRecallFilter();
     for (const session of recallCandidates(MAX_SESSION_READS).sessions) {
       const id = session.conversationId || session.id;
-      if (wanted.has(id) && !found.has(id) && allowed(session)) found.set(id, session.id);
+      if (!wanted.has(id) || found.has(id) || !allowed(session)) continue;
+      // The list does not say which automatic run a session is of, and with
+      // that session_read may refuse it.
+      try { if (!session.scheduled || allowed({ ...loadSession(session.id), id: session.id })) found.set(id, session.id); }
+      catch { /* Gone or unreadable, so there is nothing to point to. */ }
     }
   } catch { /* The memory itself was read. */ }
   return found;

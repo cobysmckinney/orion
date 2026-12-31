@@ -24,6 +24,10 @@ const words = text => new Set(text.split(" "));
 const SLOTS = words("host server machine computer name address location site current currently now new");
 // "The backup host" and "the host" are two things; so are these in what is said.
 const LIMITS = words("backup secondary second spare test staging temporary old former except unless until during when if only planned next last some");
+// The same service in two environments is two things. A fact that names none
+// is about production.
+const ENVIRONMENTS = new Map(["|prod|production|live", "dev|development", "test|testing|qa", "staging|preprod", "uat|acceptance", "reporting",
+  "training", "demo", "sandbox", "recovery"].flatMap(line => line.split("|").map((word, _, group) => [word, group[0]])));
 const LINK = /(?<![\p{L}\p{N}_-])(?:(is|are|=|equals?|remains?|stays?|moved to)|(was|were|had|used to)|(runs?|lives?|sits?|resides?)|(uses?|has|have|includes?|contains?|supports?|needs?|requires?|owns?|manages?|likes?|works?|knows?|covers?|serves?|handles?|drinks?|speaks?)|(starts?|begins?|ends?|opens?|closes?|expires?|renews?|costs?|takes?|keeps?|leaves?|arrives?|happens?|meets?|reports?|sends?|goes|go|prefers?|wants?|allows?|blocks?|listens?|points?|connects?|exports?|signs?))(?![\p{L}\p{N}_-])|:(?=\s)/iu;
 const PLACE = /(?<=\S\s)(?:on|at|in|to|by)(?=\s)/i;
 const DENIAL = /\b(?:not|never|no longer|cannot|\w+n['’]t)\b/i;
@@ -83,6 +87,12 @@ function reading(text) {
   return { values, others };
 }
 
+// Null when no word names one, so that the note's own heading decides.
+function environmentOf(terms) {
+  const found = terms.filter(word => word && ENVIRONMENTS.has(word)).map(word => ENVIRONMENTS.get(word));
+  return found.length ? [...new Set(found)].sort().join(" ") : null;
+}
+
 const isValueOnly = ({ values, others }) => !others.size && (values.has("name") || values.has("id"));
 
 function parseStatement({ text, head }) {
@@ -108,27 +118,41 @@ function parseStatement({ text, head }) {
     if (!others.size) return null;
     for (const word of others) named.add(word);
   }
-  return { key: [relation, ...[...named].sort()].join(" "), many: Boolean(many), denied, values, others, head, named };
+  const setting = environmentOf(tokenize(text));
+  // Two statements of one kind can only disagree when this differs.
+  const sense = JSON.stringify([denied, setting, [...values].map(([kind, list]) => [kind, [...list].sort()]).sort(), [...others].sort()]);
+  return { key: [relation, ...[...named].sort()].join(" "), many: Boolean(many), denied, values, others, head, named, setting, sense };
 }
 
 const disjoint = (a, b) => ![...a].some(value => b.has(value));
 const without = (a, b) => [...a].filter(value => !b.has(value));
 
-// A word can be written longer elsewhere (scan, scanner).
-const known = (word, terms) => terms.has(word) || (word.length >= 4 && [...terms].some(term => term.startsWith(word) || (term.length >= 4 && word.startsWith(term))));
+// A word can be written longer elsewhere (scan, scanner). beginnings: every
+// start of a term, so that looking one up does not go through them all.
+function vocabulary(terms) {
+  const beginnings = new Set();
+  for (const term of terms) for (let end = 4; end <= term.length; end++) beginnings.add(term.slice(0, end));
+  return { terms, beginnings };
+}
+function known(word, { terms, beginnings }) {
+  if (terms.has(word) || beginnings.has(word)) return true;
+  for (let end = 4; end < word.length; end++) if (terms.has(word.slice(0, end))) return true;
+  return false;
+}
 
 export function memoryFacts(memory) {
   const statements = statementsOf(memory).map(parseStatement).filter(Boolean);
-  const head = new Set(tokenize([memory.name?.replaceAll("-", " "), memory.description].join(" ")));
-  return { statements, head, terms: new Set([...head, ...tokenize((memory.content ?? "").slice(0, MAX_TEXT))]),
-    wording: new Set(tokenize(memory.description)) };
+  const heading = tokenize([memory.name?.replaceAll("-", " "), memory.description].join(" "));
+  const head = new Set(heading);
+  return { statements, head: vocabulary(head), terms: vocabulary(new Set([...head, ...tokenize((memory.content ?? "").slice(0, MAX_TEXT))])),
+    setting: environmentOf(heading) ?? "", wording: new Set(tokenize(memory.description)) };
 }
 
 // "Retention is 30 days" is about whatever its note is about. "Ledger runs
 // on APP04" says so itself when both notes are about Ledger.
 function sameTopic(a, b, { named }) {
   if ([...named].every(word => known(word, a.head) && known(word, b.head))) return true;
-  const own = (x, y) => [...x.head].some(word => /\p{L}/u.test(word) && !known(word, y.terms));
+  const own = (x, y) => [...x.head.terms].some(word => /\p{L}/u.test(word) && !known(word, y.terms));
   return !own(a, b) || !own(b, a);
 }
 
@@ -136,7 +160,7 @@ function disagree(a, b) {
   if (a.key !== b.key) return false;
   const [onlyA, onlyB] = [without(a.others, b.others), without(b.others, a.others)];
   // Each names a case of its own ("for staff", "for contractors").
-  if ((onlyA.length && onlyB.length) || [...onlyA, ...onlyB].some(word => LIMITS.has(word))) return false;
+  if ((onlyA.length && onlyB.length) || [...onlyA, ...onlyB].some(word => LIMITS.has(word) || ENVIRONMENTS.get(word))) return false;
   const shared = [...a.values.keys()].filter(kind => b.values.has(kind));
   const clash = shared.filter(kind => disjoint(a.values.get(kind), b.values.get(kind)));
   if (a.denied !== b.denied) return !onlyA.length && !onlyB.length && !clash.length && a.values.size === b.values.size;
@@ -144,9 +168,12 @@ function disagree(a, b) {
   return !a.denied && clash.some(kind => !a.many || kind.startsWith("number") || kind.startsWith("choice"));
 }
 
-export function factsConflict(a, b) {
+// What the notes around two disagreeing statements say about them.
+const sameMatter = (a, x, b, y) => (x.setting ?? a.setting) === (y.setting ?? b.setting) && ((x.head && y.head) || sameTopic(a, b, x));
+
+function factsConflict(a, b) {
   for (const x of a.statements) for (const y of b.statements) {
-    if (disagree(x, y) && ((x.head && y.head) || sameTopic(a, b, x))) return true;
+    if (disagree(x, y) && sameMatter(a, x, b, y)) return true;
   }
   return false;
 }
@@ -159,8 +186,9 @@ function overlap(a, b) {
 export const sameMemoryScope = (a, b) => a.project === b.project && a.application === b.application;
 
 // The saved memories closest to a new one: those that seem to disagree, then
-// near copies of it. facts(memory) gives each one's parsed facts.
-export function similarMemories(memory, memories, facts = memoryFacts) {
+// near copies of it. facts(memory) gives each one's parsed facts, and
+// keep(a, b) tells whether the user has already judged a pair.
+export function similarMemories(memory, memories, { facts = memoryFacts, keep = () => false } = {}) {
   const own = memoryFacts(memory);
   const found = [];
   for (const other of memories) {
@@ -168,36 +196,48 @@ export function similarMemories(memory, memories, facts = memoryFacts) {
     const theirs = facts(other);
     const score = overlap(own.wording, theirs.wording);
     const conflict = factsConflict(own, theirs);
-    if (conflict || score >= NEAR_DUPLICATE) found.push({ memory: other, conflict, score });
+    if ((conflict || score >= NEAR_DUPLICATE) && !keep(memory, other)) found.push({ memory: other, conflict, score });
   }
   return found.sort((a, b) => Number(b.conflict) - Number(a.conflict) || b.score - a.score || a.memory.name.localeCompare(b.memory.name))
     .slice(0, MAX_SIMILAR);
 }
 
-// Every pair that seems to disagree, for the Memory page. Only statements
-// about one subject are compared, so a full library stays quick.
-export function conflictPairs(memories, facts = memoryFacts) {
+// { pairs, more }: the pairs that seem to disagree, for the Memory page.
+// more: there are others beyond the first MAX_PAIRS. Only statements about
+// one subject are compared, and those that say the same thing only once.
+export function conflictPairs(memories, { facts = memoryFacts, keep = () => false } = {}) {
   const parsed = memories.map(memory => facts(memory));
   const subjects = new Map();
   for (const [index, memory] of memories.entries()) {
-    for (const key of new Set(parsed[index].statements.map(statement => statement.key))) {
-      const place = [memory.project, memory.application, key].join("\n");
-      if (!subjects.has(place)) subjects.set(place, []);
-      subjects.get(place).push(index);
+    for (const statement of parsed[index].statements) {
+      const place = [memory.project, memory.application, statement.key].join("\n");
+      if (!subjects.has(place)) subjects.set(place, new Map());
+      const senses = subjects.get(place);
+      if (!senses.has(statement.sense)) senses.set(statement.sense, []);
+      senses.get(statement.sense).push({ index, statement });
     }
   }
   const seen = new Set(), pairs = [];
-  for (const group of subjects.values()) {
-    for (let i = 0; i < group.length; i++) for (let j = i + 1; j < group.length; j++) {
-      const id = group[i] + " " + group[j];
-      if (seen.has(id)) continue;
-      seen.add(id);
-      if (!factsConflict(parsed[group[i]], parsed[group[j]])) continue;
-      pairs.push([memories[group[i]], memories[group[j]]]);
-      if (pairs.length === MAX_PAIRS) return pairs;
+  // Whether the list is full.
+  function add(a, b) {
+    const [first, second] = [Math.min(a.index, b.index), Math.max(a.index, b.index)];
+    const id = first * memories.length + second;
+    if (first === second || seen.has(id) || !sameMatter(parsed[a.index], a.statement, parsed[b.index], b.statement)) return false;
+    seen.add(id);
+    const pair = [memories[first], memories[second]];
+    if (keep(...pair)) return false;
+    if (pairs.length === MAX_PAIRS) return true;
+    pairs.push(pair);
+    return false;
+  }
+  for (const senses of subjects.values()) {
+    const groups = [...senses.values()];
+    for (let i = 0; i < groups.length; i++) for (let j = i + 1; j < groups.length; j++) {
+      if (!disagree(groups[i][0].statement, groups[j][0].statement)) continue;
+      for (const a of groups[i]) for (const b of groups[j]) if (add(a, b)) return { pairs, more: true };
     }
   }
-  return pairs;
+  return { pairs, more: false };
 }
 
 // A pair the user has judged, as a digest: it names no memory and stops

@@ -312,7 +312,7 @@ export function MemoryNotice({ notice, onJump, onDelete, onDismiss }) {
 
 // Secondary filter bar (source, scope, sort) and review/count summary.
 export function MemoryFilters({ sources, source, onSource, scopes, scope, onScope, sort, onSort,
-  totalActive, shownActive, shownReplaced, expiredCount, inferredCount, conflictCount = 0, checkCount = 0, review = '', onReview, hasFilters, onReviewInferred, onClear }) {
+  totalActive, shownActive, shownReplaced, expiredCount, inferredCount, conflictCount = 0, moreConflicts = false, checkCount = 0, review = '', onReview, hasFilters, onReviewInferred, onClear }) {
   const showSource = sources.length > 1;
   const showScope = scopes.choices.length > 1;
   const countText = `${hasFilters ? `Showing ${shownActive} of ` : ''}${totalActive} ${expiredCount ? 'saved' : 'active'} ${totalActive === 1 ? 'memory' : 'memories'}` +
@@ -338,7 +338,7 @@ export function MemoryFilters({ sources, source, onSource, scopes, scope, onScop
           Review inferred ({inferredCount})
         </Button>}
         {conflictCount > 0 && review !== 'conflicts' && <Button variant="text" small onClick={() => onReview('conflicts')}>
-          Possible conflicts ({conflictCount})
+          Possible conflicts ({conflictCount}{moreConflicts && '+'})
         </Button>}
         {checkCount > 0 && review !== 'check' && <Button variant="text" small onClick={() => onReview('check')}>
           Facts to check ({checkCount})
@@ -382,6 +382,20 @@ function useSourceStates(botId, data) {
   return states;
 }
 
+const NO_CONFLICTS = { pairs: [], more: false };
+
+// Comparing a full library takes a while, so this too comes after the list.
+function useConflicts(botId, data) {
+  const [conflicts, setConflicts] = useState(NO_CONFLICTS);
+  useEffect(() => {
+    if (!(data?.length > 1)) { setConflicts(NO_CONFLICTS); return; }
+    let active = true;
+    api.memoryConflicts(botId).then(next => { if (active) setConflicts(next); }, () => { if (active) setConflicts(NO_CONFLICTS); });
+    return () => { active = false; };
+  }, [botId, data]);
+  return conflicts;
+}
+
 // focus: { name, nonce } opens the page on one memory. onOpenSession(id) resumes a saved conversation.
 export const MemoryPage = memo(function MemoryPage({ botId, directory, refresh, focus, onError, onChanged, onOpenSession, embedded }) {
   const bot = directory?.profiles.find(profile => profile.id === (botId ?? MAIN_BOT));
@@ -403,6 +417,7 @@ export const MemoryPage = memo(function MemoryPage({ botId, directory, refresh, 
   const [replacedOpen, setReplacedOpen] = useState(false);
   const [review, setReview] = useState('');
   const sourceState = useSourceStates(botId, memories.data);
+  const found = useConflicts(botId, memories.data);
 
   const sources = useMemo(() => sourcesOf(data), [data]);
   const scopes = useMemo(() => scopesOf(data), [data]);
@@ -415,7 +430,7 @@ export const MemoryPage = memo(function MemoryPage({ botId, directory, refresh, 
   const inferredCount = useMemo(() => countInferredMemories(data), [data]);
   const hasFilters = Boolean(query.trim()) || type !== 'all' || Boolean(source) || Boolean(scope);
 
-  const conflicts = useMemo(() => conflictPairsOf(data ?? []), [data]);
+  const conflicts = useMemo(() => conflictPairsOf(data ?? [], found.pairs), [data, found]);
   const toCheck = useMemo(() => (data ?? []).filter(memory => needsCheck(memory, sourceState)), [data, sourceState]);
   const { current: literal, replaced } = useMemo(
     () => visibleMemories(review === 'check' ? toCheck : data, { query, type, source, scope, sort }),
@@ -668,7 +683,7 @@ export const MemoryPage = memo(function MemoryPage({ botId, directory, refresh, 
           sort={sort} onSort={setSort}
           totalActive={totalActive} shownActive={current.length} shownReplaced={replaced.length}
           expiredCount={data.filter(memory => memory.expired && memory.status !== 'replaced').length}
-          inferredCount={inferredCount} conflictCount={conflicts.length} checkCount={toCheck.length}
+          inferredCount={inferredCount} conflictCount={conflicts.length} moreConflicts={found.more} checkCount={toCheck.length}
           review={review} onReview={next => { clearFilters(); setReview(next); }} hasFilters={hasFilters}
           onReviewInferred={() => { clearFilters(); setSource('inferred'); }} onClear={clearFilters}
         />
@@ -684,6 +699,7 @@ export const MemoryPage = memo(function MemoryPage({ botId, directory, refresh, 
       {review === 'conflicts' && <section aria-label="Possible conflicts">
         <h2 className="section-title">Possible conflicts</h2>
         <p className="subtext">These may give different answers to the same question. Gizmo uses both until you change one.</p>
+        {found.more && <p className="subtext" role="status">Only the first {found.pairs.length} pairs are listed. More appear as you review these.</p>}
         {conflicts.length ? <div className="rows">{conflicts.map(pair => <ConflictPair key={pair.map(memory => memory.name).join(' ')} pair={pair}
           busy={pair.some(memory => busyNames.has(memory.name))} onEdit={memory => (editing?.draft ? edit(memory) : jumpToMemory(memory.name, { edit: true }))} onDelete={remove} onKeep={keepBoth} />)}</div>
           : <Empty title="No possible conflicts">Every pair has been reviewed.</Empty>}

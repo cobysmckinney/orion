@@ -367,13 +367,16 @@ test("MemoryDetails, MemoryEditor, MemoryNotice, MemoryFilters and SuggestedMemo
 });
 
 const HOST = { name: "scan-server", description: "Scanner runs on SCAN01", content: "The scanner runs on SCAN01.", type: "fact", status: "active",
-  provenance: "user-explicit", updated: "2026-12-01T10:00:00.000Z", conflictsWith: ["scanner-host"] };
+  provenance: "user-explicit", updated: "2026-12-01T10:00:00.000Z", revision: "1" };
 const OTHER = { ...HOST, name: "scanner-host", description: "Scanner runs on SCAN02", content: "The scanner runs on SCAN02.",
-  provenance: "inferred", updated: "2026-12-20T10:00:00.000Z", conflictsWith: ["scan-server"] };
+  provenance: "inferred", updated: "2026-12-20T10:00:00.000Z", revision: "2" };
 
-test("a pair of possible conflicts is listed once, newest first, with both facts in full", () => {
-  assert.deepEqual(conflictPairsOf([HOST, OTHER]).map(pair => pair.map(memory => memory.name)), [["scanner-host", "scan-server"]]);
-  assert.deepEqual(conflictPairsOf([HOST]), []);
+test("a pair of possible conflicts is listed newest first, with both facts in full", () => {
+  const found = [[HOST, OTHER].map(({ name, revision }) => ({ name, revision }))];
+  assert.deepEqual(conflictPairsOf([HOST, OTHER], found).map(pair => pair.map(memory => memory.name)), [["scanner-host", "scan-server"]]);
+  // One that is gone or was edited meanwhile waits for the next comparison.
+  assert.deepEqual(conflictPairsOf([HOST], found), []);
+  assert.deepEqual(conflictPairsOf([HOST, { ...OTHER, revision: "3" }], found), []);
   assert.deepEqual(conflictPairsOf(FIXTURES), []);
   const html = markup(ConflictPair, { pair: [OTHER, HOST], onEdit: NOOP, onDelete: NOOP, onKeep: NOOP });
   for (const text of ["The scanner runs on SCAN01.", "The scanner runs on SCAN02.", "Keep both", "Forget Scanner runs on SCAN01", "Edit Scanner runs on SCAN02"]) {
@@ -390,6 +393,7 @@ test("the review buttons appear beside Review inferred only when there is someth
   const some = markup(MemoryFilters, { ...props, conflictCount: 1, checkCount: 3 });
   assert.match(some, /Review inferred \(1\)[\s\S]*Possible conflicts \(1\)[\s\S]*Facts to check \(3\)/);
   const open = markup(MemoryFilters, { ...props, conflictCount: 1, review: "conflicts" });
+  assert.match(markup(MemoryFilters, { ...props, conflictCount: 100, moreConflicts: true }), /Possible conflicts \(100\+\)/);
   assert.match(open, /Show all memories/);
   assert.doesNotMatch(open, /Possible conflicts/);
 });
@@ -401,7 +405,8 @@ test("a memory shows its source, what became of the file and how to confirm it",
   assert.equal(facts("changed"), "/work/servers.csv · Source changed since this was saved.");
   assert.equal(facts("missing"), "/work/servers.csv · Not on this computer.");
   assert.equal(canShowSource(memory, "missing"), false);
-  assert.equal(canShowSource(memory, undefined), false);
+  assert.equal(facts("unchecked"), "/work/servers.csv · Not checked.");
+  for (const state of [undefined, "unchecked"]) assert.equal(canShowSource(memory, state), false);
   assert.equal(canShowSource(memory, "changed"), true);
   const tool = { ...HOST, source: { tool: "run_shell", at: "2026-12-01" } };
   assert.deepEqual(memoryFacts(tool, [tool]).find(([label]) => label === "Read from"), ["Read from", "The run_shell tool, 2026-12-01"]);

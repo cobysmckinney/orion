@@ -277,14 +277,27 @@ export function approvalRulesUnchanged(snapshot, path = APPROVALS_PATH) {
 // guards its folder against these too.
 const GUARDED_FILE_FIELDS = [...PATH_FIELDS, "body_file", "attachment_file", "files"];
 
+// memory_save's source is a path the model only mentions, or a tool's name.
+// It may be on a network share, which resolving it here would contact before
+// anyone decides (src/local-file.js), so it is compared as it is written.
+function writtenPath(path, workspace) {
+  const written = toSlashes(resolve(resolveInFolder(path, workspace)));
+  return process.platform === "win32" ? written.toLowerCase() : written;
+}
+
 // Resolve the paths once per decision. Blocks and asks also guard files a
 // call only reads; an allow rule must not start covering those calls.
-function toolPaths(args, workspace) {
+function toolPaths(tool, workspace) {
+  const { name } = tool, args = tool.args ?? {};
   const named = [], guarded = [];
   for (const field of GUARDED_FILE_FIELDS) {
     const value = args[field];
     for (const path of Array.isArray(value) ? value : [value]) {
       if (typeof path !== "string" || !path) continue;
+      if (name === "memory_save" && field === "source") {
+        if (/[\\/.]/.test(path)) guarded.push(writtenPath(path, workspace));
+        continue;
+      }
       const canonical = toSlashes(canonicalPath(resolveInFolder(path, workspace)));
       if (PATH_FIELDS.includes(field) && !Array.isArray(value)) named.push(canonical);
       guarded.push(canonical);
@@ -306,7 +319,7 @@ function callScope(tool, { workspace = workspaceDirectory(), location } = {}) {
   let scripts;
   let paths;
   const scope = {
-    paths: () => paths ??= toolPaths(args, workspace),
+    paths: () => paths ??= toolPaths(tool ?? {}, workspace),
     // The canonical folder a shell command runs in; null for any other call
     // and when the folder is not known.
     folder: () => (folder ??= { value: shell && !unknown ? toSlashes(canonicalPath(shellCommandCwd(args, workspace, location))) : null }).value,
@@ -545,7 +558,7 @@ function literalGlob(path) {
 // The chat's folder and everything below it when every path the call names
 // is there; else the one path it names. workspace: the chat's folder.
 function pathAlwaysAllowRule(tool, workspace) {
-  const { named: paths } = toolPaths(tool.args ?? {}, workspace);
+  const { named: paths } = toolPaths(tool, workspace);
   if (!paths.length) throw new Error("the call names no path.");
   const folder = toSlashes(canonicalPath(workspace));
   if (!broadFolder(folder) && paths.every((path) => insideFolder(path, folder))) {

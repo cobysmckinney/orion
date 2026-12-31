@@ -42,17 +42,21 @@ Choose **Review inferred** to check what Gizmo learned. Filter by source or scop
 
 When Gizmo saves a memory, it looks for active memories of the same bot, project and app that seem to give another answer, such as “The compliance scanner runs on SCAN01” and “… runs on SCAN02”. It returns up to three close memories with the save. In a chat, Gizmo then shows you both facts and asks which is right, if they really disagree. A scheduled run keeps both and asks nothing.
 
-**Possible conflicts** on the Memory page lists every such pair in full. Edit or forget one, or choose **Keep both**. A pair you keep comes back only if one of the two changes. Gizmo never deletes, hides or merges a memory because it looks similar to another, and it keeps using both until you decide.
+**Possible conflicts** on the Memory page lists the pairs in full, 100 at a time, and says when there are more. Edit or forget one, or choose **Keep both**. A pair you keep comes back, there or in a chat, only if one of the two changes. Gizmo never deletes, hides or merges a memory because it looks similar to another, and it keeps using both until you decide.
 
-The comparison uses the words alone. It runs on this computer and makes no extra model request. It prefers to miss a conflict over warning about two facts that agree. On 239 made-up memories with 19 real conflicts it found 17 and wrongly paired 2. One of those was among the 92 memories that were not used while writing the rules. Longer notes are harder: of the 3 conflicts among 40 longer notes, it found 2. The [conflict tests](../test/memory-conflicts.test.js) hold these numbers.
+The comparison uses the words alone. It runs on this computer and makes no extra model request. It prefers to miss a conflict over warning about two facts that agree. Facts about different environments, such as production and reporting, are not compared; a fact that names none counts as production. Expect a wrong pair now and then, and some conflicts that are missed. In an independent check with 19 ordinary notes and 8 real conflicts, made before the rule about environments, it wrongly paired 2 and found 6. The [conflict tests](../test/memory-conflicts.test.js) use 239 made-up memories by the author of the rules, where it does better than you should expect.
 
 ### Where a memory came from
 
 Each memory saved in a chat or scheduled run records its conversation. For a fact that Gizmo read in a file, it also records the file’s path and a SHA-256 digest. For a fact from a command or another tool, it records the tool’s name and the time. It never records file text, the command or its output. Gizmo names the source itself, so treat it as a pointer, not as proof. New wording without a source drops the old one.
 
-The Memory page shows the source of an open memory, with **Open the conversation** and **Show file in folder** while they exist. **Source changed** marks a memory whose file no longer has the same content. A file that is not at its recorded place reads “Not on this computer”: it was moved or deleted, or the memory came from another computer. A different file at the same path there reads as changed. Files over 32 MB are not checked.
+The Memory page shows the source of an open memory, with **Open the conversation** and **Show file in folder** while they exist. **Source changed** marks a memory whose file no longer has the same content. A file that is not at its recorded place reads “Not on this computer”: it was moved or deleted, or the memory came from another computer. A different file at the same path there reads as changed.
 
-Files are read only when you open the Memory page or Gizmo reads that memory. Gizmo then sees one short line with the source. The memory index does not hold it, and diagnostics never include the path.
+Gizmo records and checks only regular files on this computer’s own fixed disks. It never contacts another computer to check a source, so it leaves out network shares, mapped network drives, removable drives and links that lead to one. A memory from an import can still name such a path. It then reads “Not checked”, like a file over 32 MB and a cloud file that is not downloaded.
+
+Files are read only when you open the Memory page, when you choose **Still right**, or when Gizmo saves or reads that memory. Gizmo then sees one short line with the source. The memory index does not hold it, and diagnostics never include the path.
+
+An export for another computer (Settings, Data, or `gizmo export`) includes these records: the paths and digests of source files, tool names and conversation ids. Keep that in mind before you share its folder.
 
 ### Facts to check
 
