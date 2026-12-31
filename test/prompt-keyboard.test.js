@@ -104,8 +104,8 @@ async function openWindow(browser, { embedded, proxy }) {
       return w.sync();
     },
     // What the site or the page does.
-    ask(details = {}, url = PORTAL) {
-      if (details.firstAuthAttempt !== false) { asks = nextRequest++; sent(url); }
+    ask(details = {}, url = PORTAL, { goesOn = details.firstAuthAttempt === false } = {}) {
+      if (!goesOn) { asks = nextRequest++; sent(url); }
       if (!embedded) loading = true;
       app.emit("login", { preventDefault() {} }, w.contents, { url, firstAuthAttempt: true, isMainFrame: !embedded, isRequestForNavigation: true, ...details },
         { isProxy: proxy, scheme: "basic", host: proxy ? "proxy.example" : new URL(url).hostname, port: 443, realm: "r" }, () => {});
@@ -180,10 +180,11 @@ const TABLE = [
   ["refused, sent again and accepted", async (w) => { await answered(w); w.refuse().click("prompt"); await w.answer(); w.reply().commit(); }, "page"],
   ["refused for good", async (w) => { await answered(w); w.refusedFor(); }, "nowhere"],
   ["redirected to another request", async (w) => { await answered(w); w.redirect("https://portal.example/again").ask({ firstAuthAttempt: false }, "https://portal.example/again"); }, "nowhere"],
-  ["redirected to another request, and let in there", async (w) => {
-    await answered(w); w.redirect("https://portal.example/again").ask({ firstAuthAttempt: false }, "https://portal.example/again").click("prompt");
+  // Electron may call that its first attempt or not.
+  ...[true, false].map((firstAuthAttempt) => [`redirected to another request, and let in there (first attempt: ${firstAuthAttempt})`, async (w) => {
+    await answered(w); w.redirect("https://portal.example/again").ask({ firstAuthAttempt }, "https://portal.example/again", { goesOn: true }).click("prompt");
     await w.answer(); w.reply().commit();
-  }, "page"],
+  }, "page"]),
   ["refused, and another request of the page's to that address is let in", async (w) => { await answered(w); w.other()(200); w.refuse(); }, "nowhere"],
   ["accepted, but it is not sure which request asked", async (w) => { const other = w.other(); await answered(w); other(200); w.reply().commit(); }, "nowhere"],
   ["redirected, then refused there", async (w) => { await answered(w); w.redirect("https://portal.example/again").refusedFor("https://portal.example/again"); }, "nowhere"],
