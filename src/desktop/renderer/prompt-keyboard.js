@@ -120,6 +120,7 @@ export function createPromptKeyboard({ focusPage = (_tab, done) => done(false), 
     // once it took it. commits: how many pages the tab has loaded. loading:
     // whether one is on its way. null: the panel is gone.
     show(next) {
+      if ((next?.tab ?? null) !== facts.tab) inPage = false;
       facts = next ?? NOTHING;
       if (!next) isDisplayed = false;
       if (wasLeft()) free();
@@ -127,9 +128,16 @@ export function createPromptKeyboard({ focusPage = (_tab, done) => done(false), 
       followLoad();
       settle();
     },
-    // The user's click put the system's focus in the page (main tells): keys go
-    // there now, whatever was held here.
-    pageFocused() { free(); wanted = null; leaving = 0; inPage = true; settle(); },
+    // Main tells: the user's click put the system's focus in the page, so keys
+    // go there now, whatever was held here; or the page lost it.
+    pageFocused(on = true) {
+      inPage = on;
+      if (!on) return;
+      free();
+      wanted = null;
+      leaving = 0;
+      settle();
+    },
     // Gizmo's own window has it again.
     windowFocused() { inPage = false; if (wanted) wanted.asked = false; settle(); },
     // The window has just opened, or was loaded again: whether a prompt is on

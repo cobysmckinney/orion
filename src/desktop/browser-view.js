@@ -874,8 +874,10 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     // The page has the system's focus, so keys go there: the panel must not say
     // otherwise. Measured on 44.4.5: only the user's click, focusPage and the
     // window coming back to a page that had it do this. Nothing a page runs
-    // does, nor a click of Gizmo's.
-    onPage("focus", () => { if (displayed(tab)) send({ type: "browser-page-focus", tab: tab.id }); });
+    // does, nor a click of Gizmo's. A page that has it and goes on to another
+    // loses it and gets it back at once.
+    onPage("focus", () => { if (displayed(tab)) send({ type: "browser-page-focus", tab: tab.id, focused: true }); });
+    onPage("blur", () => send({ type: "browser-page-focus", tab: tab.id, focused: false }));
     onPage("did-start-loading", stage("start"));
     onPage("dom-ready", () => { if (tab.loadStage) { tab.loadStage = "dom"; publishSoon(); } });
     onPage("did-stop-loading", stage(null));

@@ -84,7 +84,7 @@ function useBrowserPanel(onShow) {
         keyboard.shortcut(event.action);
         setShortcut(value => ({ action: event.action, count: (value?.count ?? 0) + 1 }));
       }
-      else if (event?.type === 'browser-page-focus') keyboard.pageFocused();
+      else if (event?.type === 'browser-page-focus') keyboard.pageFocused(event.focused === true);
       else if (event?.type === 'browser-user-load' && typeof event.tab === 'string') keyboard.expectPage(event.tab);
       else if (event?.type === 'browser-find' && typeof event.tab === 'string') {
         setFindResult({ tab: event.tab, active: Number(event.active) || 0, matches: Number(event.matches) || 0 });

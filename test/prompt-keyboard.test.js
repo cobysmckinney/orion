@@ -42,7 +42,7 @@ async function openWindow(browser, { embedded, proxy }) {
   window.isFocused = () => front;
   browser.attachWindow(window);
   const keyboard = createPromptKeyboard({ now: () => time, focusPage: (id, done) => done(browser.user.focusPage(id)) });
-  browser.onSend((event) => { if (event.type === "browser-page-focus") { focus = "page"; keyboard.pageFocused(); } });
+  browser.onSend((event) => { if (event.type === "browser-page-focus") { if (event.focused) focus = "page"; keyboard.pageFocused(event.focused); } });
   const sent = (url) => requestEvents.onSendHeaders({ id: asks, webContentsId: w.contents.id, url });
   // The user is in Gizmo's window: in the prompt, or elsewhere.
   const at = (where) => { focus = dom = where; };
@@ -71,10 +71,12 @@ async function openWindow(browser, { embedded, proxy }) {
     // What the user does.
     click(where) {
       if (where === "page") w.contents.emit("focus");
-      else { if (focus === "page") keyboard.windowFocused(); keyboard.release(); at(where); }
+      else { if (focus === "page") { w.contents.emit("blur"); keyboard.windowFocused(); } keyboard.release(); at(where); }
       used = true;
       return w.sync();
     },
+    // The keyboard comes to the prompt without a click or a key.
+    moved() { at("prompt"); used = true; return w; },
     // Another program comes in front of Gizmo, or goes.
     inFront(value) { front = value; if (front && focus !== "page") keyboard.windowFocused(); return w.sync(); },
     key(key, extra) {
@@ -207,6 +209,9 @@ const TABLE = [
   ["sent, then a click in the page", async (w) => { await answered(w); w.click("page"); }, "page"],
   ["sent, a click in the page, then refused", async (w) => { await answered(w); w.key("x"); w.click("page").refuse(); }, "page"],
   ["a click from the prompt into the page, then cancelled by the page", (w) => { typing(w); w.click("page").fail(); }, "page"],
+  ["the page lost the keyboard to the prompt, which it then cancels", (w) => { w.click("page").ask().contents.emit("blur"); w.moved().fail(); }, "nowhere"],
+  ["the same, by way of another tab", (w) => { w.click("page").openTab(); w.sync().browser.user.activate(w.tab); w.sync().ask().moved().fail(); }, "nowhere"],
+  ["a click in the page, which goes on to another and asks", (w) => { w.click("page").contents.emit("blur"); w.contents.emit("focus"); w.commit().ask().fail(); }, "page"],
   ["the same, but back in the prompt before", (w) => { typing(w); w.click("page").click("prompt").fail(); }, "nowhere"],
 
   ["cancelled by the user", async (w) => { typing(w); await w.answer(null); }, "gizmo"],

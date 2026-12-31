@@ -698,8 +698,8 @@ Ctrl+PageDown / PageUp; Cmd works as Ctrl): run it as the panel would;
 `browser-find` `{ tab, active, matches }` with find in page's count (`active`
 is the shown match, from 1); `browser-user-load` `{ tab }` when the user chose a
 page from a native menu, as the panel cannot see that; `browser-page-focus`
-`{ tab }` when the shown page got the system's focus, which nothing a page runs
-can cause; `app-shortcut`
+`{ tab, focused }` when the shown page got the system's focus, which nothing a
+page runs can cause, or a page lost it; `app-shortcut`
 `{ action, index? }` when one of the app's own shortcuts was pressed while a
 page had the keyboard (`action` is an id from `src/desktop/shortcuts.js`,
 `index` 0-8 for Ctrl+1..9). The app's page has the keyboard by then; run the
