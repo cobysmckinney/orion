@@ -11,7 +11,7 @@ import { createServer } from 'node:http';
 import { createServer as createSecureServer } from 'node:https';
 import { createServer as createSocketServer } from 'node:net';
 
-const NAME = 'jane-1606', PASSWORD = 'made-up-password-1606';
+export const NAME = 'jane-1606', PASSWORD = 'made-up-password-1606';
 const PRIVATE = /made-up-password-1606|jane-1606/;
 const LISTED = 'portal.sign-in.test', SINGLE = 'gizmosignin';
 const UNLISTED = [SINGLE, 'sub.portal.sign-in.test', 'evilportal.sign-in.test', 'portal.sign-in.test.other.sign-in.test', 'portal.sign-in.test.', 'sign-in.test'];
@@ -47,7 +47,7 @@ const ntlmMessage = header => Buffer.from(header.split(' ')[1] ?? '', 'base64');
 const ntlmUser = message => message.subarray(message.readUInt32LE(40), message.readUInt32LE(40) + message.readUInt16LE(36)).toString('utf16le');
 
 // seen: { host, kind, user } of every request that carried a sign-in.
-async function signInServer() {
+export async function signInServer() {
   const seen = [];
   const state = { typed: false };
   const basic = `Basic ${Buffer.from(`${NAME}:${PASSWORD}`).toString('base64')}`;
@@ -381,7 +381,7 @@ export async function checkSignIn({ app, window, webContents, osFocus, session, 
       const press = async (keyCode, modifiers = []) => {
         for (const type of ['keyDown', ...(keyCode === 'Tab' ? [] : ['char']), 'keyUp']) window.webContents.sendInputEvent({ type, modifiers, keyCode: type === 'char' ? { Enter: '\r', Space: ' ' }[keyCode] ?? keyCode : keyCode });
       };
-      // How long Tab still counts as typing (focus-policy.js), and a little more.
+      // How long Tab still counts as typing (prompt-keyboard.js), and a little more.
       const PAUSE_MS = 1_600;
       const typedInto = card => js(`document.querySelector('${card} input:not([type=radio])')?.value ?? ''`);
       const onWhoAsks = card => js(`document.activeElement === document.querySelector('${card} form > p') || [document.activeElement.tagName, document.activeElement.className, document.activeElement.id].join()`);
@@ -457,6 +457,7 @@ export async function checkSignIn({ app, window, webContents, osFocus, session, 
         const chat = await js("document.querySelectorAll('.turn').length"), tabs = (await browserState()).tabs.map(each => each.url);
         for (const key of ['R', 'E', 'Tab', 'S', 'T']) await press(key);
         await pause(100);
+        assert.match(await js("document.getElementById('held-keys')?.textContent ?? ''"), /is gone\. Click, or pause and press Tab\.$/, `${name}: and it says so`);
         // Before Enter, so a failure here sends nothing anywhere.
         assert.deepEqual([await field('browser-address').then(value => /res?t?$/i.test(value)), await field('input'), await typedInto('.browser-dialog')], [false, '', ''], `${name}: typed nowhere`);
         await press('Enter');

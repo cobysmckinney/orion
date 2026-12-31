@@ -12,7 +12,8 @@
 //     card only: a page can swap one prompt for another at any moment, also
 //     while the user pauses in the middle of a password;
 //   - when such a prompt goes while the user is typing in it, the rest of what
-//     they type reaches nothing (holdKeys below), whatever takes focus then;
+//     they type reaches nothing, whatever takes focus then, and no page is
+//     given the keyboard (one rule: prompt-keyboard.js);
 //   - a prompt that arrives while the user is typing gets focus on its card,
 //     not on a button, so no key press answers it;
 //   - a prompt's affirmative buttons accept nothing for a moment after it
@@ -22,10 +23,9 @@
 // confirm(), a site asking for a client certificate) and its address bar.
 
 import { useEffect, useState } from "react";
-import { browserShortcut, shortcutFor } from "../shortcuts.js";
+import { keyboard, TYPING_WINDOW_MS } from "./prompt-keyboard.js";
 
-// How long after a key press the user still counts as typing.
-export const TYPING_WINDOW_MS = 1_500;
+export { TYPING_WINDOW_MS };
 // How long a new prompt's Approve button ignores clicks and keys.
 export const ARM_DELAY_MS = 600;
 
@@ -45,7 +45,7 @@ export function isTextEntry(element) {
 // Whether a hint to focus the message box may be followed: not while the
 // user is in another field, a menu or a dialog such as the tour.
 export function mayTakeFocus(active, { ownField = null } = {}) {
-  if (held) return false;
+  if (keyboard.held()) return false;
   if (!active || active === ownField) return true;
   if (isTextEntry(active)) return false;
   return !active.closest?.('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"]');
@@ -122,7 +122,7 @@ export function focusRow(element) {
 // in the second case: a stray Enter there denies, which is the safe answer.
 export function promptFocus({ active, lastKeyAt = 0, now = Date.now(), affirmative = true, elsewhere = false } = {}) {
   if (elsewhere || isTextEntry(active)) return "stay";
-  if (held) return "card";
+  if (keyboard.held()) return "card";
   return affirmative && now - lastKeyAt < TYPING_WINDOW_MS ? "card" : "button";
 }
 
@@ -159,54 +159,19 @@ export function noteKey(event, now = Date.now()) {
 }
 export const lastTypedAt = () => lastKeyAt;
 
-// --- Keys meant for a prompt that is gone ------------------------------------
-//
-// A web page can take a prompt away, or put another in its place, while the
-// user types a password into it. Many things move focus afterwards (a new tab's
-// address bar, the message box when a reply ends, a menu, a search field), so
-// this does not depend on them: the keys themselves are held. Until a click, a
-// shortcut or two unhurried presses of Tab, no key reaches a control.
-
-// held: until when Tab is still part of the typing, and whether a first Tab
-// has gone to who asks.
-let held = null;
-export function holdKeys(now = Date.now()) { held = { until: now + TYPING_WINDOW_MS, landed: false }; }
-export function releaseKeys() { held = null; }
-
-const ALWAYS_PASS = /^(?:Shift|Control|Alt|AltGraph|Meta|CapsLock|Escape|F\d{1,2})$/;
-
-// What to do with a key press: "pass" it on, "drop" it, or "land": put focus
-// on the text that says who asks. Tab is the usual key after a user name, so
-// it is dropped until the user pauses. The first one after that lands on text,
-// and only another, after another pause, goes on to the controls.
-export function heldKey(event, now = Date.now(), mac = false) {
-  if (!held || ALWAYS_PASS.test(event.key)) return "pass";
-  const command = (mac ? event.metaKey : event.ctrlKey && !event.metaKey) && !event.altKey;
-  if (shortcutFor(event, { mac }) || (command && browserShortcut(String(event.key).toLowerCase(), event.shiftKey))) {
-    releaseKeys();
-    return "pass";
-  }
-  if (event.key !== "Tab") { held.until = now + TYPING_WINDOW_MS; return "drop"; }
-  if (now < held.until) return "drop";
-  if (held.landed) { releaseKeys(); return "pass"; }
-  held = { until: now + TYPING_WINDOW_MS, landed: true };
-  return "land";
-}
-
-// Who asks in the prompt on display, or the place it was in.
+// Puts focus on who asks in the prompt on display, or on the line that says it is gone.
 function landOnText() {
   const prompt = document.activeElement?.closest(".browser-dialog") ?? document.querySelector(".browser-dialog");
   document.activeElement?.blur();
-  const text = prompt?.querySelector("[tabindex='0']") ?? document.getElementById("browser-panel") ?? document.getElementById("conversation");
-  if (text && !text.hasAttribute("tabindex")) text.tabIndex = -1;
-  text?.focus();
+  (prompt?.querySelector("[tabindex='0']") ?? document.getElementById("held-keys"))?.focus();
 }
 
 // Starts watching key presses in a window; returns a function that stops.
 export function watchTyping(target, { mac = false } = {}) {
   const onKeyDown = (event) => {
     noteKey(event);
-    const verdict = heldKey(event, Date.now(), mac);
+    const active = document.activeElement;
+    const verdict = keyboard.key(event, { mac, inControl: Boolean(active) && active !== document.body });
     if (verdict === "pass") return;
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -215,10 +180,10 @@ export function watchTyping(target, { mac = false } = {}) {
     else if (isTextEntry(document.activeElement)) document.activeElement.blur();
   };
   // Text that comes without a key press (dictation, the emoji window).
-  const onInput = (event) => { if (held) event.preventDefault(); };
+  const onInput = (event) => { if (keyboard.held()) event.preventDefault(); };
   // A screen reader presses a control without a pointer. Keys cannot click here.
-  const onClick = (event) => { if (event.isTrusted) releaseKeys(); };
-  const listeners = [["keydown", onKeyDown], ["beforeinput", onInput], ["pointerdown", releaseKeys], ["click", onClick]];
+  const onClick = (event) => { if (event.isTrusted) keyboard.release(); };
+  const listeners = [["keydown", onKeyDown], ["beforeinput", onInput], ["pointerdown", keyboard.release], ["click", onClick]];
   for (const [name, listener] of listeners) target.addEventListener(name, listener, true);
   return () => { for (const [name, listener] of listeners) target.removeEventListener(name, listener, true); };
 }

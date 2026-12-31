@@ -25,6 +25,7 @@ import { createCopyCheck } from './helpers/smoke-clipboard.js';
 import { oldRoles } from './helpers/legacy-roles.js';
 import { checkTeaching, teachingPages, teachingResponse } from './helpers/browser-teaching-smoke.js';
 import { checkSignIn, useSignInHosts } from './helpers/browser-sign-in-smoke.js';
+import { checkPromptKeyboard } from './helpers/prompt-keyboard-smoke.js';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { removeTreeSync } from '../src/core/remove-tree.js';
@@ -4023,13 +4024,15 @@ try {
   if (signInMode) {
     const { BROWSER_PROFILE_DIR } = await import('../src/constants.js');
     const { browserHost } = await import('../src/browser/host.js');
-    await checkSignIn({ app, window, webContents, osFocus, session, profile: BROWSER_PROFILE_DIR, js, until, click: clickBot, shot, browserState, browserHost, selectedChat,
+    const parts = { app, window, webContents, osFocus, session, profile: BROWSER_PROFILE_DIR, js, until, click: clickBot, shot, browserState, browserHost, selectedChat };
+    await checkSignIn({ ...parts,
       heldReply: async () => {
         heldExplanation = null;
         await send('Hold the explanation request open');
         await waitFor(() => heldExplanation);
         return async () => { say(heldExplanation, 'Original answer.'); heldExplanation = null; await until(idle); };
       } });
+    await checkPromptKeyboard(parts);
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Windows sign-in for exact hosts only, and Basic, Digest, NTLM, frame and proxy sign-in in the Browser panel passed.');

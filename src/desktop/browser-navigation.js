@@ -28,9 +28,9 @@ export function reloadTab(tab, { fresh = false } = {}) {
 }
 
 // The native menu of a tab's pages before (back) or after (forward) the
-// one shown, nearest first; choosing one goes there. A menu is drawn by
+// one shown, nearest first; choosing one goes there (chosen() is told first). A menu is drawn by
 // the system, over the page, so nothing of the app's covers it.
-export function showHistoryMenu(tab, direction, window) {
+export function showHistoryMenu(tab, direction, window, chosen = () => {}) {
   const contents = tab.view.webContents;
   const history = contents.navigationHistory;
   const entries = history.getAllEntries();
@@ -42,7 +42,9 @@ export function showHistoryMenu(tab, direction, window) {
     if (!isWebUrl(url) || url === BLANK) continue;
     template.push({ label: menuLabel(title || url), click: () => {
       // Only the page the row named: the history may have changed meanwhile.
-      if (!contents.isDestroyed() && history.getAllEntries()[index]?.url === url) history.goToIndex(index);
+      if (contents.isDestroyed() || history.getAllEntries()[index]?.url !== url) return;
+      chosen();
+      history.goToIndex(index);
     } });
   }
   if (template.length && window) Menu.buildFromTemplate(template).popup({ window });

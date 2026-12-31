@@ -11,7 +11,9 @@ import { Sidebar, SidebarOpenerContext } from './Sidebar.jsx';
 import { ChatView } from './ChatView.jsx';
 import { SectionPage, dialogPage } from './SectionPage.jsx';
 import { useAppShortcuts } from './app-shortcuts.js';
-import { releaseKeys } from './focus-policy.js';
+import { keyboard } from './prompt-keyboard.js';
+import { loadPage } from './load-page.js';
+import { HeldKeys } from './HeldKeys.jsx';
 import { ActivityDrawer } from './ActivityDrawer.jsx';
 import { BrowserPanel } from './BrowserPanel.jsx';
 import { ManagedNotice } from './ManagedNotice.jsx';
@@ -79,9 +81,10 @@ function useBrowserPanel(onShow) {
       else if (event?.type === 'browser-bookmarks') setBookmarks(bookmarksOf(event.bookmarks));
       else if (event?.type === 'browser-show') onShow(event.requested === true);
       else if (event?.type === 'browser-shortcut' && typeof event.action === 'string') {
-        releaseKeys();
+        keyboard.shortcut(event.action);
         setShortcut(value => ({ action: event.action, count: (value?.count ?? 0) + 1 }));
       }
+      else if (event?.type === 'browser-user-load' && typeof event.tab === 'string') keyboard.expectPage(event.tab);
       else if (event?.type === 'browser-find' && typeof event.tab === 'string') {
         setFindResult({ tab: event.tab, active: Number(event.active) || 0, matches: Number(event.matches) || 0 });
       }
@@ -147,7 +150,7 @@ function useUncleanExitNotice(onDetails) {
 // The site a scheduled run waits for. A tab already on it is shown again.
 function showSite(origin, view, chatId) {
   const tab = view.tabs.find(({ url }) => URL.canParse(url) && new URL(url).origin === origin);
-  return tab ? api.browser.activate(tab.id) : api.browser.open(origin, chatId);
+  return tab ? api.browser.activate(tab.id) : loadPage.open(origin, chatId);
 }
 
 // Undo brings completed work back into the conversation.
@@ -477,6 +480,7 @@ export function App() {
       <div className="workspace-body">
         <div className="main-pane">
           {!covered && !browserSolo && notices}
+          {!browserShown && <HeldKeys />}
           {!toast && <DoneNotice notice={handlers.doneNotice} onUndo={handlers.undoDone} onDismiss={handlers.dismissDone} />}
           <FallbackBar {...update} />
           {showChat && !covered && !browserSolo && !store.setupRequired && summary?.ready && !chat?.prompt && !chat?.busy &&

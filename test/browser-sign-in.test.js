@@ -364,7 +364,9 @@ test("nothing a page causes moves the keyboard to Gizmo's window", { skip }, () 
   // Measured in the pinned Electron: without this, a page that loads takes it.
   assert.equal(contents.options?.webPreferences?.focusOnNavigation ?? "not recorded", false);
   browser.user.reload(id);
-  assert.deepEqual(focused, ["page"], "the user's own Reload gives it to the page");
+  browser.user.navigate(id, "https://typed.example/");
+  await settle(3);
+  assert.deepEqual(focused, [], "nor does a load by itself: the panel asks for it (prompt-keyboard.test.js)");
 }));
 
 test("a tab that waits for a sign-in stays loaded, and its page is not waited for", { skip }, () => withBrowser("waiting", async (browser) => {

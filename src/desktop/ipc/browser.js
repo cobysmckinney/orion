@@ -97,6 +97,12 @@ export default [
     returns: '`true`',
     notes: '`{ x, y, width, height }` (whole pixels inside the window\'s content, at least 50 x 50): where the shown tab\'s page is drawn. `null` hides it; the tab keeps running out of sight. The page is a native layer above the app\'s own content, so send `null` while anything is drawn over the page area.',
   }),
+  // Gives the shown page the keyboard. Resolves whether it got it.
+  browser('focusPage', 'browser:focus-page', {
+    params: [tab()],
+    returns: 'boolean',
+    notes: 'Gives the page the keyboard. `false`, and nothing happens, while the tab is not on display, a prompt (dialog, certificate, sign-in) waits in it, or a sign-in was sent and the site has not replied. The panel decides when to ask (src/desktop/renderer/prompt-keyboard.js); nothing else gives a page the keyboard but a click in it.',
+  }),
   // Answers a page's alert, confirm or prompt: OK (true) or Cancel, with a prompt's text. Resolves
   // false when that dialog is no longer waiting.
   browser('answerDialog', 'browser:dialog', {

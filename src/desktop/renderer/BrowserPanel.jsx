@@ -8,7 +8,10 @@ import { tabLabel, addressOf, securityOf, downloadLabel, hostOf, certificateDeta
   LIBRARY_SECTIONS, visitsOf, timelineOf, timelineText, byDay, dayLabel, clockTime, suggestionRows, chosenRow, SUGGESTION_GROUPS, addressAtRest, addressParts } from './browser-panel-view.js';
 import { useFields, useSubmission } from './EditorForm.jsx';
 import { SuggestionInput } from './SuggestionInput.jsx';
-import { holdKeys, lastTypedAt, mayTakeFocus, releaseKeys, usePagePromptFocus } from './focus-policy.js';
+import { lastTypedAt, mayTakeFocus, usePagePromptFocus } from './focus-policy.js';
+import { keyboard } from './prompt-keyboard.js';
+import { loadPage } from './load-page.js';
+import { HeldKeys } from './HeldKeys.jsx';
 import { IS_MAC } from './app-shortcuts.js';
 import { browserShortcut } from '../shortcuts.js';
 import { PanelHead } from './PanelHead.jsx';
@@ -120,7 +123,7 @@ function HistoryButton({ tab, direction, onError }) {
     onContextMenu={event => { event.preventDefault(); release(); openMenu(); }}
     onClick={() => {
       if (held.current) { held.current = false; return; }
-      if (tab) api.browser[direction](tab.id).catch(onError);
+      if (tab) loadPage[direction](tab.id).catch(onError);
     }} />;
 }
 
@@ -152,7 +155,7 @@ function AddressBar({ chatId, tab, field, home, onNavigate, reset = 0, suggestio
     if (!address) return;
     leave();
     onNavigate();
-    (tab ? api.browser.navigate(tab.id, address) : api.browser.open(address, chatId)).catch(onError);
+    (tab ? loadPage.navigate(tab.id, address) : loadPage.open(address, chatId)).catch(onError);
   };
   const onKeyDown = event => {
     if (event.nativeEvent.isComposing) return;
@@ -230,38 +233,43 @@ function LoadFailed({ tab, suggestions, onError }) {
     {host && <p className="browser-failed-host">{host}</p>}
     <p>{detail}</p>
     {meant && <p className="browser-failed-meant">Did you mean <Button variant="text" className="browser-failed-suggestion"
-      onClick={() => api.browser.navigate(tab.id, meant).catch(onError)}>{hostOf(meant)}</Button>?</p>}
+      onClick={() => loadPage.navigate(tab.id, meant).catch(onError)}>{hostOf(meant)}</Button>?</p>}
     {tab.failed.url && <p className="browser-failed-address">{tab.failed.url}</p>}
     <div className="browser-failed-actions">
-      {tab.canGoBack && <Button small onClick={() => api.browser.back(tab.id).catch(onError)}>Go back</Button>}
-      <Button variant="primary" small onClick={() => api.browser.reload(tab.id).catch(onError)}>Try again</Button>
+      {tab.canGoBack && <Button small onClick={() => loadPage.back(tab.id).catch(onError)}>Go back</Button>}
+      <Button variant="primary" small onClick={() => loadPage.reload(tab.id).catch(onError)}>Try again</Button>
     </div>
   </div>;
 }
 
 // asks: who asks, first in the card and where Tab goes first, so that a Tab
-// meant for the prompt before this one ends on text. onAccept: false when it
-// answered nothing. A prompt that goes unanswered while the user is in it, or
-// typed at it, holds the keys (focus-policy.js).
-function BrowserPrompt({ card, label, className = '', asks, asksId, asksClass, armed, onAccept, onCancel, children }) {
-  const answered = useRef(false);
+// meant for the prompt before this one ends on text. How the prompt ended decides who gets the keyboard next
+// (prompt-keyboard.js): the answers say so themselves, going without one does here.
+function BrowserPrompt({ id, tab, kind, card, label, className = '', asks, asksId, asksClass, armed, onAccept, onCancel, children }) {
   useLayoutEffect(() => {
     const node = card.current, shownAt = Date.now();
     return () => {
       const active = document.activeElement;
-      if (!answered.current && node.contains(active) && (active !== node || lastTypedAt() > shownAt)) holdKeys();
+      keyboard.promptLeft(id, { tab, kind, engaged: node.contains(active) && (active !== node || lastTypedAt() > shownAt) });
     };
   }, []);
-  const done = () => { answered.current = true; releaseKeys(); };
   return <div ref={card} tabIndex={-1} className={`browser-dialog ${className}`} role="alertdialog" aria-label={label}
-    onKeyDown={event => { if (onCancel && event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); done(); onCancel(); } }}
-    onClick={event => { if (event.target.closest('.browser-dialog-actions button:not([type=submit])')) done(); }}>
-    <form className="vstack" onSubmit={event => { event.preventDefault(); if (armed && onAccept() !== false) done(); }}>
+    onKeyDown={event => { if (onCancel && event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); onCancel(); } }}>
+    <form className="vstack" onSubmit={event => { event.preventDefault(); if (armed) onAccept(); }}>
       <p id={asksId} className={asksClass} tabIndex={0}>{asks}</p>
       {children}
     </form>
   </div>;
 }
+
+// Sends the user's answer to a prompt. how: what follows it (prompt-keyboard.js).
+function sendAnswer(id, how, sending, onError, options) {
+  keyboard.answered(id, how, options);
+  sending.catch(error => { keyboard.notAnswered(id); onError(error); });
+}
+
+// The ids of a tab's prompts on display, as the keyboard's rule knows them.
+const promptIds = tab => tab ? [tab.dialog, tab.certificate, tab.signIn].filter(Boolean).map(({ id }) => `${tab.id}:${id}`) : [];
 
 // A page's alert, confirm or prompt, answered here instead of in a native
 // window. The page waits until it is answered (by the user, or by Gizmo).
@@ -277,9 +285,9 @@ function PageDialog({ tab, onError }) {
   // Keyed on the dialog's id: the same question asked again is a new card, unarmed (#997).
   const armed = usePagePromptFocus(`${tab.id}:${dialog.id}`, card);
   const answer = accept => {
-    if (dialog.id) api.browser.answerDialog(tab.id, dialog.id, accept, dialog.type === 'prompt' && accept ? text : null).catch(onError);
+    if (dialog.id) sendAnswer(`${tab.id}:${dialog.id}`, 'answered', api.browser.answerDialog(tab.id, dialog.id, accept, dialog.type === 'prompt' && accept ? text : null), onError);
   };
-  return <BrowserPrompt card={card} label="The page asks" armed={armed} onAccept={() => answer(true)} onCancel={() => answer(dialog.type === 'alert')}
+  return <BrowserPrompt id={`${tab.id}:${dialog.id}`} tab={tab.id} kind="dialog" card={card} label="The page asks" armed={armed} onAccept={() => answer(true)} onCancel={() => answer(dialog.type === 'alert')}
     asks={`${hostOf(tab.url) || 'This page'} says`} asksClass="browser-dialog-origin caption">
     <p className="browser-dialog-message">{dialog.message || '(no message)'}</p>
     {dialog.type === 'prompt' && <input type="text" aria-label="Your answer" maxLength={2000} value={text} onChange={event => setText(event.target.value)} />}
@@ -301,8 +309,8 @@ function CertificatePrompt({ tab, onError }) {
   const [selected, setSelected] = useState(() => defaultCertificate(certificate.choices));
   const card = useRef(null);
   const armed = usePagePromptFocus(`${tab.id}:${certificate.id}`, card);
-  const answer = index => api.browser.chooseCertificate(tab.id, certificate.id, index).catch(onError);
-  return <BrowserPrompt card={card} className="browser-certificate" label="Choose a certificate" armed={armed} onAccept={() => answer(selected)}
+  const answer = index => sendAnswer(`${tab.id}:${certificate.id}`, 'loads', api.browser.chooseCertificate(tab.id, certificate.id, index), onError);
+  return <BrowserPrompt id={`${tab.id}:${certificate.id}`} tab={tab.id} kind="certificate" card={card} className="browser-certificate" label="Choose a certificate" armed={armed} onAccept={() => answer(selected)}
     asks={`${certificate.site || 'This site'} asks for a certificate to identify you`} asksClass="browser-dialog-origin caption">
     <div className="browser-certificate-list vstack" role="radiogroup" aria-label="Your certificates">
       {certificate.choices.map((choice, index) => <label key={index} className={`browser-certificate-choice${choice.expired ? ' expired' : ''}`}>
@@ -336,13 +344,12 @@ function SignInPrompt({ tab, onError }) {
   const { asks, where, warning } = signInText(signIn);
   const about = [`${id}-asks`, where && `${id}-where`, signIn.refused && `${id}-refused`, warning && `${id}-warning`].filter(Boolean).join(' ');
   const answer = accept => {
-    if (accept && !name.current.value.trim()) { name.current.focus(); return false; }
+    if (accept && !name.current.value.trim()) { name.current.focus(); return; }
     const typed = accept ? [name.current.value, password.current.value] : [null, ''];
     password.current.value = '';
-    api.browser.signIn(tab.id, signIn.id, ...typed).catch(onError);
-    return true;
+    sendAnswer(`${tab.id}:${signIn.id}`, accept ? 'sent' : 'cancelled', api.browser.signIn(tab.id, signIn.id, ...typed), onError, { embedded: signIn.embedded });
   };
-  return <BrowserPrompt card={card} className="browser-sign-in" label={asks} armed={armed} onAccept={() => answer(true)} onCancel={() => answer(false)}
+  return <BrowserPrompt id={`${tab.id}:${signIn.id}`} tab={tab.id} kind="sign-in" card={card} className="browser-sign-in" label={asks} armed={armed} onAccept={() => answer(true)} onCancel={() => answer(false)}
     asks={asks} asksId={`${id}-asks`} asksClass="browser-sign-in-asks">
     {where && <p id={`${id}-where`} className="browser-certificate-note">{where}</p>}
     {signIn.refused && <p id={`${id}-refused`} className="browser-sign-in-refused">The last name or password was not accepted.</p>}
@@ -461,7 +468,7 @@ function Bookmarks({ chatId, bookmarks, query, onOpened, onEdit, onError }) {
     </Select>}
     <ul className="browser-bookmark-list">
       {shown.map(bookmark => <li key={bookmark.id} className="browser-bookmark hstack" data-bookmark-id={bookmark.id}>
-        <button type="button" className="browser-bookmark-open vstack" title={bookmark.url} onClick={() => api.browser.openBookmark(bookmark.id, chatId).then(onOpened, onError)}>
+        <button type="button" className="browser-bookmark-open vstack" title={bookmark.url} onClick={() => loadPage.openBookmark(bookmark.id, chatId).then(onOpened, onError)}>
           <span className="browser-bookmark-title">{bookmark.title}</span>
           <span className="browser-bookmark-detail">{bookmarkDetail(bookmark)}</span>
         </button>
@@ -583,9 +590,9 @@ function LibraryChat({ view, query, onDone, onError }) {
     {entries.length > 0 && <><h3 className="browser-group">Timeline</h3><ul className="browser-rows" id="browser-timeline">
       {entries.map((entry, index) => <Row key={`${entry.at}:${index}`} lead={<span className="browser-row-time caption">{clockTime(entry.at)}</span>} label={entry.url}
         title={timelineText(entry, { botName })} detail={hostOf(entry.url)}
-        onOpen={entry.url ? () => api.browser.open(entry.url, view.chatId).then(onDone, onError) : undefined}
+        onOpen={entry.url ? () => loadPage.open(entry.url, view.chatId).then(onDone, onError) : undefined}
         end={entry.kind === 'closed' && entry.url && !entry.open ? <Button variant="text" small className="browser-reopen"
-          onClick={() => api.browser.open(entry.url, view.chatId).then(onDone, onError)}>Reopen</Button> : null} />)}
+          onClick={() => loadPage.open(entry.url, view.chatId).then(onDone, onError)}>Reopen</Button> : null} />)}
     </ul></>}
   </>;
 }
@@ -605,7 +612,7 @@ function LibraryHistory({ chatId, query, onDone, onError }) {
       <h3 className="browser-group">{group.day}</h3>
       <ul className="browser-rows">{group.items.map(visit => <Row key={visit.url} lead={<SiteLead url={visit.url} />} label={visit.url} title={visit.title}
         detail={[hostOf(visit.url), clockTime(visit.at), visit.here ? 'in this session' : 'in another session', visit.byAgent ? 'by a bot' : ''].filter(Boolean).join(' · ')}
-        onOpen={() => api.browser.open(visit.url, chatId).then(onDone, onError)} />)}</ul>
+        onOpen={() => loadPage.open(visit.url, chatId).then(onDone, onError)} />)}</ul>
     </React.Fragment>) : <p className="browser-bookmarks-note">{query.trim() ? 'No visited page matches.' : 'No visited pages yet.'}</p>)}
     <div className="browser-bookmarks-foot wrap-row">
       <span className="browser-bookmarks-note">Pages visited with this profile stay here for 90 days. The list is never given to the model.</span>
@@ -799,6 +806,17 @@ function ProfileOptions({ chatId, onClose, onError }) {
 
 const browserScope = (view, name) => view.tabs.length ? `${name} · ${plural(view.tabs.length, 'tab')}` : name;
 
+// Puts the page over its place in the panel, or takes it away (null), and
+// tells the keyboard's rule once it is there.
+let placing = 0;
+async function placePage(bounds) {
+  const mine = ++placing;
+  if (!bounds) keyboard.displayed(false);
+  const placed = await api.browser.setBounds(bounds);
+  if (bounds && mine === placing) keyboard.displayed(true);
+  return placed;
+}
+
 // head: the switch and buttons in PanelHead. In solo mode the browser
 // fills the workspace and the chat stays open behind it.
 // shortcut: { action, count }, a browser key pressed while a page had the
@@ -864,7 +882,7 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
   // panel as key presses (Ctrl, or Cmd on a Mac).
   const runShortcut = action => {
     if (action === 'new-tab') selectTab(null);
-    else if (action === 'reopen') { revealPage(); api.browser.reopen(view.chatId).catch(onError); }
+    else if (action === 'reopen') { revealPage(); loadPage.reopen(view.chatId).catch(onError); }
     else if (action === 'find') { if (tab && !tab.failed) openFind(); }
     else if (action === 'bookmark') bookmarkPage();
     else if (action === 'library') toggleLibrary();
@@ -914,7 +932,13 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
   const start = !tab || (!addressOf(tab) && !tab.loading && !tab.canGoBack && !tab.canGoForward &&
     !tab.agent && !tab.takenOver && !tab.failed && !tab.crashed && !tab.dialog && !tab.certificate && !tab.signIn && !tab.handoff);
   const home = start && !library;
-  const covered = useStage(stage, !home && !suggesting && !library && !reviewing, api.browser.setBounds);
+  const covered = useStage(stage, !home && !suggesting && !library && !reviewing, placePage);
+  // The keyboard's rule hears of every change of what is on display.
+  const prompts = promptIds(tab).join();
+  useLayoutEffect(() => {
+    keyboard.show({ tab: tab?.id ?? null, prompts: prompts ? prompts.split(',') : [], sent: tab?.signInSent ?? '', commits: tab?.commits ?? 0 });
+  }, [tab?.id, prompts, tab?.signInSent, tab?.commits]);
+  useLayoutEffect(() => () => keyboard.show(null), []);
   const addressField = useRef(null);
   // Closing the library removes its focused control. On a new tab the
   // address bar returns here, while an open page keeps its toolbar.
@@ -932,10 +956,10 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
     else {
       revealPage();
       const address = row.kind === 'search' ? row.text : row.url;
-      (tab ? api.browser.navigate(tab.id, address) : api.browser.open(address, view.chatId)).catch(onError);
+      (tab ? loadPage.navigate(tab.id, address) : loadPage.open(address, view.chatId)).catch(onError);
     }
   };
-  const act = name => () => { if (tab) api.browser[name](tab.id).catch(onError); };
+  const act = name => () => { if (tab) (loadPage[name] ?? api.browser[name])(tab.id).catch(onError); };
   const saved = Boolean(tab?.bookmark);
   // The bookmark in the editor; it closes when that bookmark is removed.
   const edited = editing ? bookmarks.find(bookmark => bookmark.id === editing) ?? null : null;
@@ -955,7 +979,7 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
       <HistoryButton tab={tab} direction="forward" onError={onError} />
       <IconButton icon={tab?.loading ? 'stop' : 'reload'} label={tab?.loading ? 'Stop loading' : 'Reload'}
         title={tab?.loading ? 'Stop loading' : `Reload (${COMMAND}+R). Shift: without the cache`} disabled={!tab}
-        onClick={event => (tab?.loading || !event.shiftKey ? act(tab?.loading ? 'stop' : 'reload')() : api.browser.reloadFresh(tab.id).catch(onError))} />
+        onClick={event => (tab?.loading || !event.shiftKey ? act(tab?.loading ? 'stop' : 'reload')() : loadPage.reloadFresh(tab.id).catch(onError))} />
       {address}
       <IconButton id="browser-find-toggle" icon="search" size={15} label="Find in page" title={`Find in page (${COMMAND}+F)`}
         onClick={() => (finding ? setFinding(false) : openFind())} disabled={!tab || Boolean(tab.failed)} aria-pressed={finding} />
@@ -977,6 +1001,7 @@ export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], h
       </button>
     </div>}
     <p className="sr-only" role="alert">{tab ? promptAnnouncement(tab) : ''}</p>
+    <HeldKeys />
     {tab?.dialog && <PageDialog key={`${tab.id}:${tab.dialog.id}`} tab={tab} onError={onError} />}
     {tab?.certificate && <CertificatePrompt key={`${tab.id}:${tab.certificate.id}`} tab={tab} onError={onError} />}
     {tab?.signIn && <SignInPrompt key={`${tab.id}:${tab.signIn.id}`} tab={tab} onError={onError} />}

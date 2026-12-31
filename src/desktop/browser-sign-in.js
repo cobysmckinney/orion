@@ -67,6 +67,7 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
     if (waiting && waiting.loads.length < MAX_JOINED) { waiting.loads.push(load); return; }
     if (waiting || tab.signInRequests.length >= MAX_SIGN_IN_REQUESTS) { callback(); return; }
     record("browser_sign_in", { kind: "asked" });
+    if (!tab.signInSent.size) tab.signInOutcome = "";
     tab.signInRequests.push({ id: `s${nextRequest++}`, key, triesKey, loads: [load], shown, origin: originOf(details?.url) });
     if (tab.signInRequests.length === 1) asked(tab);
     changed();
@@ -91,8 +92,28 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
     const tab = tabOf(webContentsId);
     const sent = tab?.signInSent.get(url);
     if (!sent) return;
+    const taken = statusCode !== (sent.proxy ? 407 : 401);
+    if (taken) tab.signInTries.delete(sent.triesKey);
+    ended(tab, url, taken);
+  }
+  // A load that a password was sent for came to an end. Once the last one
+  // did, the tab's outcome says whether the site took it.
+  function ended(tab, url, taken) {
+    if (!tab?.signInSent.has(url)) return;
     tab.signInSent.delete(url);
-    if (statusCode !== (sent.proxy ? 407 : 401)) tab.signInTries.delete(sent.triesKey);
+    if (!taken) tab.signInOutcome = "";
+    if (tab.signInSent.size) return;
+    tab.signInOutcome = taken && tab.signInOutcome ? "accepted" : "";
+    changed();
+  }
+  // A redirect takes the password as far as the count of tries goes. Whether
+  // the user is through shows only where it leads: that may ask again.
+  function redirected(details) {
+    const tab = tabOf(details.webContentsId), sent = tab?.signInSent.get(details.url);
+    if (!sent) return;
+    tab.signInTries.delete(sent.triesKey);
+    tab.signInSent.delete(details.url);
+    tab.signInSent.set(details.redirectURL, sent);
   }
 
   return {
@@ -106,10 +127,12 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
       });
       browserSession.webRequest.onCompleted(({ id }) => { inFlight.delete(id); });
       browserSession.webRequest.onErrorOccurred(({ id, webContentsId, url }) => {
-        loadGone(tabOf(webContentsId ?? inFlight.get(id)?.pageId), id, url);
+        const tab = tabOf(webContentsId ?? inFlight.get(id)?.pageId);
+        loadGone(tab, id, url);
+        ended(tab, url, false);
         inFlight.delete(id);
       });
-      browserSession.webRequest.onBeforeRedirect(loadAnswered);
+      browserSession.webRequest.onBeforeRedirect(redirected);
       browserSession.webRequest.onResponseStarted(loadAnswered);
     },
     // The oldest request of a tab, as the panel shows it; null when none waits.
@@ -118,6 +141,9 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
       if (!request) return null;
       return { id: request.id, ...request.shown };
     },
+    // What became of the user's last answer: "sent" while the site has not
+    // replied, "accepted" once it let them in, "" otherwise.
+    outcome: (tab) => (tab.signInSent.size ? "sent" : tab.signInOutcome),
     // The user's answer; a null name cancels. False when it no longer waits.
     answer(tab, requestId, name, password) {
       checkSignInAnswer(requestId, name, password);
@@ -126,7 +152,10 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
       const [{ triesKey, shown: { proxy }, loads }] = tab.signInRequests.splice(position, 1);
       const sent = name !== null;
       tab.signInTries.set(triesKey, { sent, count: triesOf(tab, triesKey) + 1 });
-      if (sent) for (const { url } of loads) tab.signInSent.set(url, { triesKey, proxy });
+      if (sent) {
+        for (const { url } of loads) tab.signInSent.set(url, { triesKey, proxy });
+        tab.signInOutcome = "sent";
+      }
       settle(loads, ...(sent ? [name, password] : []));
       // Prompts already waiting do not get past the limit either.
       if (triesOf(tab, triesKey) >= MAX_SIGN_IN_TRIES) {
@@ -140,8 +169,10 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
     },
     // The load that asked is gone: its requests are cancelled.
     drop(tab) {
+      const told = tab.signInOutcome;
       tab.signInSent.clear();
-      if (!tab.signInRequests.length) return;
+      tab.signInOutcome = "";
+      if (!tab.signInRequests.length) { if (told) changed(); return; }
       for (const request of tab.signInRequests.splice(0)) settle(request.loads);
       changed();
     },

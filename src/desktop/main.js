@@ -1023,6 +1023,7 @@ function installBrowserHandlers() {
   handle('browser:history-menu', user.historyMenu);
   handle('browser:tab-menu', user.tabMenu);
   handle('browser:bounds', value => user.setBounds(panelBounds(value, 'browser')));
+  handle('browser:focus-page', user.focusPage);
   handle('browser:find', (id, text, forward, next) => user.find(id, text, { forward, next }));
   handle('browser:find-stop', user.stopFind);
   handle('browser:dialog', (id, dialogId, accept, text) => user.answerDialog(id, dialogId, accept, text ?? undefined));

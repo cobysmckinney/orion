@@ -377,6 +377,11 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       certificate: certificateView(tab),
       // A site or proxy waiting for the user's name and password.
       signIn: signIns.view(tab),
+      // What the site made of the name and password sent last: "sent" (no
+      // reply yet), "accepted" or "". And how many pages the tab has shown.
+      // Both decide when the page may have the keyboard (prompt-keyboard.js).
+      signInSent: signIns.outcome(tab),
+      commits: tab.commits,
       // Gizmo handed this tab to the user: { reason, waiting } (waiting: it
       // holds its work until they hand it back), or null.
       handoff: tab.handoff ? { reason: tab.handoff.reason, waiting: tab.handoff.waiting, ...(tab.handoff.since ? { since: tab.handoff.since } : {}) } : null,
@@ -740,7 +745,10 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       loads: 0, certificateRequests: [],
       // Sites waiting for a name and password, how often each was answered in
       // vain, and the loads an answer was sent for.
-      signInRequests: [], signInTries: new Map(), signInSent: new Map(),
+      signInRequests: [], signInTries: new Map(), signInSent: new Map(), signInOutcome: "",
+      // Pages shown so far, blank ones aside, and whether the user is on the
+      // way to another place in the history (which can be in the same page).
+      commits: 0, userMoves: false,
       // When the user or Gizmo last used it, for unloading (#810); and
       // { url, title } while it is unloaded, and { url, title, loaded, show } from
       // when it loads again until that reload lands.
@@ -881,11 +889,13 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     // The user's right-click in the page they are looking at.
     onPage("context-menu", (_event, params) => {
       if (agentCaused(tab) || tab.running || !displayed(tab)) return;
-      showPageMenu(tab, params, mainWindow, value => { if (current() && displayed(tab)) user.open(value); });
+      showPageMenu(tab, params, mainWindow, value => { if (current() && displayed(tab)) userLoads(user.open(value)); });
     });
     onPage("did-navigate", (_event, url, status) => {
       tab.driver.navigationEvent("committed", url);
       tab.loads++; tab.lastStatus = status; tab.crashed = false;
+      if (url !== BLANK) tab.commits++;
+      tab.userMoves = false;
       // A late notification for the superseded restore cannot confirm
       // a redirect of the address now loading in its place.
       if (url !== BLANK && tab.pendingAddress?.landing && contents.getURL() === url) tab.pendingAddress.landing.resolve(true);
@@ -895,6 +905,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     });
     onPage("did-navigate-in-page", (_event, _url, isMainFrame) => {
       if (isMainFrame) tab.driver.navigationEvent("in-page");
+      // A page goes on within itself whenever it likes: only the user's own
+      // step in the history counts as another page.
+      if (isMainFrame && tab.userMoves) { tab.commits++; tab.userMoves = false; }
       publishSoon();
     });
     onPage("page-title-updated", () => { retitled(tab); publishSoon(); });
@@ -1184,18 +1197,26 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     const tab = userTab(id);
     signIns.allowAgain(tab);
     reloadTab(tab, options);
-    keyboardToPage(tab);
     return true;
   }
-  // Only what the user does in the panel gives a page the keyboard.
-  function keyboardToPage(tab) {
-    if (displayed(tab)) tab.view.webContents.focus();
+  // The one way a page gets the keyboard without a click in it. The panel
+  // asks, by the one rule about it (src/desktop/renderer/prompt-keyboard.js).
+  // Never while something waits for the user's answer or a sign-in for the
+  // site's: the panel may not have heard of it yet.
+  function focusPage(id) {
+    const tab = userTab(id, { wake: false });
+    if (!displayed(tab) || !livePage(tab) || tab.host !== mainWindow) return false;
+    if (tab.signInRequests.length || tab.signInSent.size || tab.certificateRequests.length || tab.driver.pendingDialog()) return false;
+    tab.view.webContents.focus();
+    return true;
   }
+  // The user loads a page from a native menu, which the panel does not see.
+  function userLoads(id) { send({ type: "browser-user-load", tab: id }); }
   function goInHistory(id, direction) {
     const tab = userTab(id), history = tab.view.webContents.navigationHistory;
     if (direction === "back" ? !canGoBack(history) : !history.canGoForward()) return true;
+    tab.userMoves = true;
     if (direction === "back") history.goBack(); else history.goForward();
-    keyboardToPage(tab);
     return true;
   }
 
@@ -1207,7 +1228,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       if (!url) throw new Error("Enter a web address.");
       // A tab the user opens belongs to the chat in view (owner decision 8 b).
       const tab = createTab({ scope: viewScope(chatId), opening: url !== BLANK });
-      if (url !== BLANK) { void loadWhenReady(tab, url); keyboardToPage(tab); }
+      if (url !== BLANK) void loadWhenReady(tab, url);
       return tab.id;
     },
     navigate(id, address) {
@@ -1216,7 +1237,6 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       const tab = userTab(id);
       signIns.allowAgain(tab);
       void loadWhenReady(tab, url);
-      keyboardToPage(tab);
       return url;
     },
     back: (id) => goInHistory(id, "back"),
@@ -1234,7 +1254,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     // native menu. Resolves how many pages it lists (0: no menu opened).
     historyMenu(id, direction) {
       if (direction !== "back" && direction !== "forward") throw new Error("Invalid history direction.");
-      return showHistoryMenu(userTab(id), direction, mainUsable() ? mainWindow : null);
+      const tab = userTab(id);
+      return showHistoryMenu(tab, direction, mainUsable() ? mainWindow : null, () => { tab.userMoves = true; userLoads(tab.id); });
     },
     // Every tab of the chat in view, as a native menu.
     tabMenu,
@@ -1274,9 +1295,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     async answerDialog(id, dialogId, accept, text) {
       const tab = userTab(id, { wake: false });
       if (tab.unloaded) return false;
-      const answered = await tab.driver.answerDialog(dialogId, accept === true, typeof text === "string" ? text : undefined);
-      if (answered) keyboardToPage(tab);
-      return answered;
+      return tab.driver.answerDialog(dialogId, accept === true, typeof text === "string" ? text : undefined);
     },
     // The user's certificate for a site that asked: its place among the
     // request's choices, or null to continue without one. False when that
@@ -1284,18 +1303,13 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     chooseCertificate(id, requestId, index) {
       const tab = userTab(id);
       checkCertificateAnswer(requestId, index);
-      const answered = answerCertificateRequest(tab, requestId, index);
-      if (answered) keyboardToPage(tab);
-      return answered;
+      return answerCertificateRequest(tab, requestId, index);
     },
     // The user's name and password for a site or proxy that asked; a null
     // name cancels. They go to that sign-in and are not kept here. False
     // when the request is no longer waiting.
     signIn(id, requestId, name, password) {
-      const tab = userTab(id);
-      const answered = signIns.answer(tab, requestId, name, password);
-      if (answered && !tab.signInRequests.length) keyboardToPage(tab);
-      return answered;
+      return signIns.answer(userTab(id), requestId, name, password);
     },
     // The sites that may use the Windows account: { available, managed, hosts }.
     signInHosts: () => signInHostsView(),
@@ -1335,6 +1349,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       endTakeOver(tab, "handed_back", text);
       return true;
     },
+    focusPage,
     // Where the panel shows the active tab (in the main window's content
     // area), or null while the panel is closed or covered.
     setBounds(bounds) {

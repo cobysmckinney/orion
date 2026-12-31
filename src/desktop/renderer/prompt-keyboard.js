@@ -1,0 +1,186 @@
+// Who gets the keyboard around a prompt a web page causes (a sign-in, a
+// dialog, a certificate). One rule, kept here and asked by everything else:
+//
+//   From the moment a prompt shows until the site has taken the answer, or
+//   the user acts on purpose (a click, a shortcut, two unhurried presses of
+//   Tab), no page is given the keyboard, and keys that were meant for a prompt
+//   that is not there any more go nowhere.
+//
+// A page can take a prompt away, put another in its place, open a tab, go on
+// to another page or refuse a password at any moment, also in the middle of
+// typing. So nothing decides by itself where the keyboard goes: the panel
+// reports what is on display (show, displayed), a prompt how it ended
+// (answered, promptLeft), the window its keys and clicks (key, release), and
+// whoever loads a page for the user that they want to be in it (expectPage).
+// Pure: no DOM, tested as a table in test/prompt-keyboard.test.js.
+//
+// The state:
+//   free  nothing is held. The page may be given the keyboard if the user
+//         asked for it and no prompt is on display
+//   sent  a name and password are on their way: keys go nowhere until the
+//         site takes them (the page gets the keyboard) or does not (held)
+//   held  the prompt went without an answer, or another one came: keys go
+//         nowhere until the user acts
+import { browserShortcut, shortcutFor } from "../shortcuts.js";
+
+// How long after a key press the user still counts as typing.
+export const TYPING_WINDOW_MS = 1_500;
+// How long a shortcut that leaves the tab may take to do so.
+const LEAVING_MS = 3_000;
+// Shortcuts that leave the tab, its panel and the bot as they are.
+const STAYS = new Set(["zoom-in", "zoom-out", "zoom-reset", "stop", "toggle-sidebar", "take-over", "bookmark"]);
+const ALWAYS_PASS = /^(?:Shift|Control|Alt|AltGraph|Meta|CapsLock|Escape|F\d{1,2})$/;
+
+const NOTHING = Object.freeze({ tab: null, prompts: [], sent: "", commits: 0 });
+
+export function createPromptKeyboard({ focusPage = () => {}, now = Date.now } = {}) {
+  let state = "free";
+  // Of a hold: until when Tab is still part of the typing, whether a first Tab
+  // has gone to who asks, whether keys were dropped, what kind of prompt went
+  // and in which tab.
+  let hold = {};
+  let answer = null; // the sign-in that was sent: { id, tab, embedded, commits }
+  let answered = null; // the id of the prompt the user answered last
+  let wanted = null; // the page the user wants to be in: { tab, after, over }
+  let leaving = 0; // until when the user's own shortcut may take the prompt away
+  let facts = NOTHING, isDisplayed = false;
+  let notice = "";
+  const listeners = new Set();
+
+  function noticeText() {
+    if (state === "free" || (state === "sent" && !hold.typed)) return "";
+    if (hold.landed) return "Pause, then press Tab again to go on.";
+    const how = "Click, or pause and press Tab.";
+    if (state === "sent") return `The site has not answered yet. ${how}`;
+    if (facts.prompts.length) return `Keys do nothing yet, as this request is new. ${how}`;
+    return `${hold.kind === "dialog" ? "The page’s question" : hold.kind === "certificate" ? "The certificate request" : "The sign-in request"} is gone. ${how}`;
+  }
+  // After every event: gives the page the keyboard if all allows it, and tells
+  // the panel what to say.
+  function settle() {
+    if (state !== "free" || facts.prompts.some((id) => id !== answered && !wanted?.over.includes(id))) wanted = null;
+    if (wanted && isDisplayed && !facts.prompts.length && facts.tab === wanted.tab && (wanted.after === null || facts.commits > wanted.after)) {
+      wanted = null;
+      focusPage(facts.tab);
+    }
+    const text = noticeText();
+    if (text === notice) return;
+    notice = text;
+    for (const listener of listeners) listener();
+  }
+  function start(next, { kind = hold.kind, tab = facts.tab, typed = false } = {}) {
+    state = next;
+    hold = { until: now() + TYPING_WINDOW_MS, landed: false, typed, kind, tab };
+  }
+  function free() { state = "free"; hold = {}; answer = null; }
+  const want = (tab, after) => { wanted = { tab, after, over: facts.prompts }; };
+
+  // The prompt went as its tab, the panel or the bot did, by the user's own shortcut.
+  const wasLeft = () => state === "held" && hold.tab !== undefined && facts.tab !== hold.tab && now() < leaving;
+
+  // The answer was sent. What the site made of it, once it shows.
+  function followAnswer() {
+    if (facts.tab !== answer.tab || facts.prompts.some((id) => id !== answer.id)) return start("held");
+    if (facts.prompts.length || facts.sent === "sent") return undefined;
+    // Keys pressed meanwhile were for a prompt, and more may follow.
+    if (facts.sent !== "accepted" || hold.typed) return start("held", { typed: hold.typed });
+    const { tab, embedded, commits } = answer;
+    free();
+    // The page that is signed in to, not the one it was opened from.
+    return want(tab, embedded ? null : commits);
+  }
+
+  const keyboard = {
+    connect(page) { focusPage = page; },
+    // Whether keys go nowhere, and nothing may take the focus.
+    held: () => state !== "free",
+    notice: () => notice,
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+
+    // What the panel shows. tab: the tab's id. prompts: the ids of those on
+    // display. sent: "sent" while a sign-in waits for the site, "accepted"
+    // once it took it. commits: how many pages the tab has loaded. null: the
+    // panel is gone.
+    show(next) {
+      facts = next ?? NOTHING;
+      if (!next) isDisplayed = false;
+      if (wasLeft()) free();
+      else if (state === "sent") followAnswer();
+      settle();
+    },
+    // Whether the page itself is in view, not covered by the panel's lists.
+    displayed(value) { isDisplayed = value; settle(); },
+
+    // The user answered a prompt. how: "sent" (a name and password),
+    // "answered" (a dialog: the page goes on), "loads" (a certificate: a page
+    // follows) or "cancelled". embedded: a part of the page asked.
+    answered(id, how, { embedded = false } = {}) {
+      free();
+      answered = id;
+      wanted = null;
+      if (how === "sent") { answer = { id, tab: facts.tab, embedded, commits: facts.commits }; start("sent", { kind: "sign-in" }); }
+      else if (how !== "cancelled") want(facts.tab, how === "loads" ? facts.commits : null);
+      settle();
+    },
+    // The answer never got there: the prompt is still the user's to answer.
+    notAnswered(id) {
+      if (answer?.id === id) free();
+      if (answered === id) answered = wanted = null;
+      settle();
+    },
+    // A prompt is off the display. engaged: the user was in it, or typed at it.
+    promptLeft(id, { tab, kind, engaged }) {
+      if (id === answered || !engaged) return;
+      start("held", { kind, tab });
+      if (wasLeft()) free();
+      settle();
+    },
+
+    // The user loads a page. tab: its tab, null for a new one (then call the
+    // result with its id). The page gets the keyboard once it is there and in
+    // view, unless a prompt comes first or the user goes elsewhere.
+    expectPage(tab) {
+      want(tab, tab === null ? 0 : tab === facts.tab ? facts.commits : 0);
+      const mine = wanted;
+      settle();
+      return (opened) => { if (wanted === mine && mine && opened) { mine.tab = opened; settle(); } };
+    },
+
+    // A click, or what else shows that the user knows where the keyboard is.
+    release() { free(); wanted = null; settle(); },
+    // A shortcut, pressed here or in a page.
+    shortcut(action) {
+      free();
+      wanted = null;
+      if (!STAYS.has(action)) leaving = now() + LEAVING_MS;
+      settle();
+    },
+    // What to do with a key press: "pass" it on, "drop" it, or "land": put
+    // focus on the text that says who asks. Tab is the usual key after a user
+    // name, so it is dropped until the user pauses. The first one after that
+    // lands on text, and only another, after another pause, goes on to the
+    // controls. inControl: something on the page has the focus.
+    key(event, { mac = false, inControl = true } = {}) {
+      if (ALWAYS_PASS.test(event.key)) return "pass";
+      const command = (mac ? event.metaKey : event.ctrlKey && !event.metaKey) && !event.altKey;
+      const action = shortcutFor(event, { mac })?.id ?? (command ? browserShortcut(String(event.key).toLowerCase(), event.shiftKey) : null);
+      if (action) { keyboard.shortcut(action); return "pass"; }
+      if (state === "free") { if (inControl) wanted = null; return "pass"; }
+      const verdict = heldKey(event.key);
+      settle();
+      return verdict;
+    },
+  };
+  function heldKey(key) {
+    if (key !== "Tab") { hold.until = now() + TYPING_WINDOW_MS; hold.typed = true; return "drop"; }
+    if (now() < hold.until) { hold.typed = true; return "drop"; }
+    if (hold.landed) { free(); return "pass"; }
+    hold.until = now() + TYPING_WINDOW_MS;
+    hold.landed = true;
+    return "land";
+  }
+  return keyboard;
+}
+
+// The window's own.
+export const keyboard = createPromptKeyboard();

@@ -2014,6 +2014,7 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 #browser-attention svg { margin-left: auto; flex: none; }
 #browser-attention:hover { box-shadow: inset 0 -2px var(--attention); }
 .browser-tab-alert { flex: 0 0 16px; width: 16px; height: 16px; display: inline-grid; place-items: center; border-radius: 50%; background: var(--attention); color: var(--on-primary); font-size: var(--t-small); font-weight: 700; }
+.browser-held-keys { flex: none; margin: 0; padding: 8px 14px; border-bottom: 1px solid var(--attention); background: var(--attention-tint); color: var(--ink); font-size: var(--t-ui); }
 .browser-dialog form { gap: 8px; }
 .browser-dialog { flex: 0 1 auto; min-height: 0; overflow: auto; overflow-wrap: anywhere; padding: 12px 14px; background: var(--panel); border-top: 1px solid var(--line); border-bottom: 1px solid var(--attention); }
 .browser-dialog-message { max-height: 9em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
