@@ -159,12 +159,15 @@ const FEATURE_ONLY = ["benefit", "today", "needs", "how_often"];
 
 // Built-in tools a report may name. A tool that is not listed, a custom one
 // or a connected app's is OTHER_TOOL: its name can hold anything.
+// The feedback Worker checks reports against this list too, so a removed
+// tool (checklist_*, 27.3 betas) stays for the copies that still name it.
 export const OTHER_TOOL = "another tool";
 export const OTHER_PROBLEM = "another error";
 const TOOLS = [
   "admin_session", "app_read", "apps_list", "ask_user", "batch_begin", "batch_export", "batch_interpret", "batch_read",
   "batch_report", "bot_create", "bot_delete", "bot_get", "bot_list", "bot_notebook", "bot_run", "bot_update", "browser",
-  "cancel_scheduled_task", "check_script", "copy_path", "create_artifact", "delegate_task", "delete_path", "design_contrast", "design_grid",
+  "cancel_scheduled_task", "check_script", "checklist_compare", "checklist_export", "checklist_findings", "checklist_read",
+  "checklist_update", "copy_path", "create_artifact", "delegate_task", "delete_path", "design_contrast", "design_grid",
   "design_type", "edit_document", "edit_file", "event_log_list", "event_log_query", "extract_document", "file_info",
   "find_files", "gizmo_help", "gizmo_settings", "gizmo_status", "graph_request", "graph_sign_in", "graph_sign_out",
   "graph_status", "health_baseline", "health_check_define", "health_check_list", "health_check_run", "health_schedule",
