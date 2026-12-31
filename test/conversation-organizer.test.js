@@ -18,6 +18,7 @@ const { createChatManager, createChatListStore } = await import("../src/desktop/
 const { createConversationOrganizer, MAX_CHANGES, PAGE } = await import("../src/desktop/conversation-organizer.js");
 const { withBotKnowledge } = await import("../src/bot-knowledge.js");
 const { default: feature } = await import("../src/features/conversations.js");
+const { readSessionExcerpt } = await import("../src/learning/session-index.js");
 const { setGizmoHost } = await import("../src/self/host.js");
 const { availableToSubagents } = await import("../src/agent/subagents.js");
 const { approvalView } = await import("../src/desktop/renderer/chat-store.js");
@@ -55,6 +56,9 @@ test("one review renames several conversations, and the names last through a res
   const asking = await conversation(manager, "organize these");
   const organizer = createConversationOrganizer({ chats: manager });
   assert.equal(organizer.list(asking).conversations.find((item) => item.this_conversation).id, asking);
+  // An open one comes with the id session_read takes; a saved one's own id is that.
+  const { session_id: readable } = organizer.list(asking).conversations.find((item) => item.id === ids[0]);
+  assert.match(JSON.stringify(readSessionExcerpt(readable)), /alpha/);
   const review = organizer.review(asking, ids.map((id, index) => ({ id, title: `Project \u202e${index + 1}` })));
   assert.equal(review.count, 3);
   assert.equal(review.summary, "Rename 3");
@@ -159,6 +163,7 @@ test("saved conversations keep a newer release's fields, and other bots' and sch
   const organizer = createConversationOrganizer({ chats: manager });
   const listed = organizer.list(asking);
   assert.equal(listed.conversations.find((item) => item.id === id(record)).state, "saved");
+  assert.match(JSON.stringify(readSessionExcerpt(id(record))), /old notes/);
   assert.doesNotMatch(JSON.stringify(listed), /Bot secrets|Nightly|old notes/);
   for (const other of [foreign, scheduled, "chat-ffffffffffff", "../outside"]) {
     refusedBy(() => organizer.review(asking, [{ id: id(other), title: "Mine" }]), /not in this bot/);

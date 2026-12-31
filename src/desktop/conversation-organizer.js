@@ -51,7 +51,7 @@ export function createConversationOrganizer({ chats, saved = () => groupSessions
     const open = chats.historyChats(asking.botId).filter(chat => summaries.get(chat.id)?.sessionId).map(chat => {
       const summary = summaries.get(chat.id);
       const row = rows.find(item => item.ids.includes(summary.sessionId) || (summary.conversationId && item.conversationId === summary.conversationId));
-      return { id: chat.id, chatId: chat.id, ids: row?.ids ?? [], title: plainLine(summary.title, SHOWN_TITLE), at: summary.lastActivity,
+      return { id: chat.id, chatId: chat.id, sessionId: summary.sessionId, ids: row?.ids ?? [], title: plainLine(summary.title, SHOWN_TITLE), at: summary.lastActivity,
         state: openState(chat, summary), done: summary.settled === true, kept: summary.kept || row?.kept === true, background: summary.background, asking: chat.id === askingId, named: Boolean(asking.botId) };
     });
     // A saved record of an open conversation is that chat's to change.
@@ -65,7 +65,8 @@ export function createConversationOrganizer({ chats, saved = () => groupSessions
     const words = String(search ?? '').toLowerCase().split(/\s+/).filter(Boolean);
     const found = conversations(askingId).filter(item => words.every(word => item.title.toLowerCase().includes(word)));
     return { bot: botName(askingId), total: found.length, conversations: found.slice(offset, offset + PAGE).map(item => ({
-      id: item.id, title: item.title, last_activity: new Date(item.at).toISOString(), state: item.state,
+      // What session_read takes: an open conversation has an id of its own.
+      id: item.id, ...(item.sessionId && { session_id: item.sessionId }), title: item.title, last_activity: new Date(item.at).toISOString(), state: item.state,
       ...(item.kept && { kept: true }), ...(item.asking && { this_conversation: true }),
     })), ...(found.length > offset + PAGE && { next_offset: offset + PAGE }) };
   }
