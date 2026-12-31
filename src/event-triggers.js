@@ -505,5 +505,6 @@ export async function checkEventTask(job, deps = {}) {
     }));
   }
   return { context: eventContext(job.event, batch.items), report, beforeSubmit, returnBatch, ...(batch.files && { deferFiles: returnBatch }), observe, rememberOutputs,
-    notice: outcome => isSuccess(outcome) ? message + " Task complete." : message + " " + outcome + ". Check the report." };
+    // cause: why the run was incomplete, when it is known.
+    notice: (outcome, cause) => isSuccess(outcome) ? message + " Task complete." : `${message} ${cause || outcome + "."} Check the report.` };
 }

@@ -7,6 +7,7 @@ import { MAX_TEXT_FILE_BYTES, readTextBytes, decodeText, lineEndingStyle } from 
 import { nextLineBreak } from "./core/text-lines.js";
 import { isBinaryDocument } from "./document-extraction.js";
 import { fileRevision } from "./file-writes.js";
+import { failureField } from "./run-causes.js";
 
 const READ_MAX_LINES_CEILING = 20_000;
 // Below the 60,000-character tool result budget, leaving room for metadata
@@ -192,6 +193,7 @@ export function readFilePage(args) {
     return {
       path: fullPath,
       error: err.message,
+      ...failureField(err),
     };
   }
 }

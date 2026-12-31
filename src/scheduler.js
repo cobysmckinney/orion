@@ -18,7 +18,7 @@ import { readJobs, intactJobs, updateJobs, findJob, removeJob, removeJobAsync, i
 import { slotAfterStart, eligibleStart } from "./schedule-spec.js";
 import { writeRunRecord, recordedResultSince, removeRunRecords, runRecordStem } from "./run-records.js";
 import { reportExcerpt } from "./run-report-text.js";
-import { isSuccess, isCompleted } from "./outcomes.js";
+import { isSuccess, isCompleted, partialOutcome } from "./outcomes.js";
 import { executionOutcome } from "./run-outcome.js";
 import { isBriefFollowUp, isDailyBrief, requiredBriefSources } from "./daily-brief.js";
 import { isReplyWatch } from "./outlook-watch.js";
@@ -42,6 +42,8 @@ import { LOCK_PATH, INTERRUPTED_STATUS, INTERRUPTED_NOTE, interruptedRuns, recov
 export { acquireSchedulerLock, beatSchedulerLock, schedulerStatus } from "./scheduler-lock.js";
 import { HOST_RESULT_PREFIX, startsWithMarker } from "./context.js";
 import { NETWORK_WAIT_MINUTES } from "./schedule-preview.js";
+import { causesText, causeText, expiredSignIns } from "./run-causes.js";
+import { reportSignIns, signInsReported, signInsWork } from "./sign-in-notices.js";
 import { rememberToolGroups, usedToolGroups } from "./used-tool-groups.js";
 
 const MAIN_PATH = fileURLToPath(new URL("./main.js", import.meta.url));
@@ -424,6 +426,7 @@ async function reportSilentRun(job, run, notify) {
       started: run.started, finished: new Date().toISOString(), outcome: run.outcome, reply: note,
       ...(run.automatic && { automatic: run.automatic }),
       errors: run.error ? [String(run.error)] : [], sessionId: null, workspace: job.workspace,
+      ...(!isDirectJob(job) && { causes: run.outcome === "Timed out" ? [{ cause: "timed_out" }] : [] }),
     }, null, null, writeRunRecord);
     if (!saved) return null;
     path = saved.runRecord;
@@ -486,6 +489,18 @@ export async function sendRunNotification(args) {
   return (await import("./notify.js")).notifyExecute(args);
 }
 
+// Announces a run that reported. Its own notification names a sign-in that
+// expired while it ran (signIns, runJobHere). A run without one, such as a
+// bot's automatic work, gets a notice for just that. Either way the user hears
+// of it once until it changes (src/sign-in-notices.js).
+async function announceRun(job, { message, signIns = [] }, notify, result) {
+  const send = text => notify({ title: noticeTitle(job), message: String(text).slice(0, 480), ...(result && { job: noticeJob(job), result }) });
+  if (!message) return void await reportSignIns(signIns, problems => send(`${causesText(problems)} Sign in under Settings, Accounts.`));
+  let shown = false;
+  try { shown = !(await send(message))?.error; } catch { /* the report has it all the same */ }
+  if (shown) await signInsReported(signIns);
+}
+
 // The in-process loop. onEvent receives { type: "started"|"finished", job, result };
 // a "finished" event has removed: true when the job was removed while it ran.
 // onRunStateChange mirrors runInFlight for wake locks. It also sees jobs
@@ -502,8 +517,11 @@ export async function sendRunNotification(args) {
 // is checked). A due run that needs the model waits while it
 // cannot, up to networkWaitMs of waking time, without using its slot: the
 // slot is taken only when the run starts (markStarted). now: the clock.
+// signInNotice(job, send): tells the user, with send(message), about a problem
+// with the accounts a task uses as its run starts (the apps pass
+// src/sign-in-check.js's). It never holds up the run.
 export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, intervalMs = 30_000, runJob = spawnJobProcess, keepAlive = false, notify = null, ownerNotifies = false, role = null,
-  networkReady = null, networkWaitMs = NETWORK_WAIT_MS, now = Date.now, killRun = killProcessTree, policy = machinePolicy() } = {}) {
+  networkReady = null, signInNotice = null, networkWaitMs = NETWORK_WAIT_MS, now = Date.now, killRun = killProcessTree, policy = machinePolicy() } = {}) {
   // One queue for ordinary work and one for lightweight alerts. A tick
   // can fill either free queue while the same owner is busy in the other.
   const tasks = { busy: false }, alerts = { busy: false };
@@ -573,6 +591,17 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
     for (const { job, result, kept } of [...unfinished.values()]) finishJob(job, result, kept);
   }
 
+  function checkSignIns(job) {
+    // An event task starts at every check, whether or not anything matched.
+    if (!signInNotice || !notify || isEventTask(job) || jobRunMode(job) === null) return;
+    const send = message => {
+      recordDiagnostic("scheduled_job_sign_in_needed", { job: job.id, phase: "scheduler" });
+      return notify({ title: noticeTitle(job), message: message.slice(0, 480), job: noticeJob(job) });
+    };
+    Promise.resolve().then(() => signInNotice(job, send))
+      .catch(error => recordDiagnostic("scheduled_sign_in_check_failed", { job: job.id, phase: "scheduler", error }));
+  }
+
   async function runDue(candidate, automatic, run) {
     const claimed = markStarted(candidate, signals, automatic, policy);
     if (!claimed) return;
@@ -583,6 +612,7 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
     recordDiagnostic("scheduled_job_started", { job: job.id, duration_ms: timing.delayMs });
     if (!isEventTask(job)) run.name = job.name;
     announce({ type: "started", job, ...timing });
+    if (!automatic) checkSignIns(job);
     let result;
     try {
       result = await runJob(job, {
@@ -615,8 +645,9 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
       return;
     }
     finishJob(job, result, kept);
-    if (!automatic && ownerNotifies && notify && result.notice?.message) {
-      try { await notify({ title: noticeTitle(job), message: String(result.notice.message).slice(0, 480), job: noticeJob(job), result }); } catch {}
+    // Automatic work shows no notification of its own, whoever runs it.
+    if (notify && (automatic || ownerNotifies)) {
+      await announceRun(job, { message: automatic ? null : result.notice?.message, signIns: expiredSignIns(result.sign_ins) }, notify, result);
     }
     if (!result.runRecord && !result.quiet) {
       const runRecord = await reportSilentRun(job, { started: began, outcome: result.outcome, error: result.error,
@@ -970,7 +1001,7 @@ async function failMissingWorkspace(job, { notify, eventReport }) {
   const reply = eventReport ? `${error}\n\n${eventReport}` : error;
   // The record names the task's folder, not the one this process was started in.
   const saved = await saveTaskRun(job, { started, finished: started, outcome: "Failed", reply, errors: [error], sessionId: null,
-    workspace: job.workspace, evidence: "not run" }, null, null, writeRunRecord);
+    causes: [{ cause: "not_found", tool: "list_files" }], workspace: job.workspace, evidence: "not run" }, null, null, writeRunRecord);
   if (!saved) return removedRunResult(null);
   const { runRecord, summary } = saved;
   recordDiagnostic("scheduled_job_workspace_missing", { job: job.id, phase: "run-job" });
@@ -1062,9 +1093,11 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   const requiredSources = isDailyBrief(job) ? requiredBriefSources(job) : null;
   const observations = keepsTaskHistory(job) ? observeTask(startedAt, requiredSources) : null;
   const brief = requiredSources ? (await import("./briefing-run.js")).createBriefingRun(job, { onItems: observations?.briefItems }) : null;
+  const steps = (await import("./step-causes.js")).observeCauses();
   const { toolGroupOf } = await import("./toolsets.js");
   const groups = new Set();
   const ui = createHeadlessUI({ job, started, onToolFinished(tool, result) {
+    steps.observe(tool, result);
     const group = toolGroupOf(tool.name);
     if (group && result && !result.error && !result.not_executed) groups.add(group);
     const pageFailures = brief?.observe(tool, result);
@@ -1176,11 +1209,18 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
       answer = "The assignment, notebook, files or permissions changed during automatic work. Check any files already saved before using them.";
     }
   }
-  const report = [work?.report(), sources?.text, answer, event?.report].filter(Boolean).join("\n\n");
+  const causes = [...(stoppedAtLimit ? [{ cause: "timed_out" }] : []), ...steps.causes()];
+  const signIns = expiredSignIns(causes);
+  // A task with a history says what its steps missed as it is saved
+  // (src/task-continuity.js). Any other run counts as complete, unless an
+  // expired sign-in kept it from an account.
+  const missed = !observations && signIns.length ? causesText(causes) : "";
+  if (missed) reported = partialOutcome(reported);
+  const report = [missed, work?.report(), sources?.text, answer, event?.report].filter(Boolean).join("\n\n");
   const reportErrors = [...errors, ...ui.errors].map(reportText);
   // The mode the run worked in and how many steps it refused (counts only).
   const approval = submitted ? { mode: agent.approvalMode, refused: ui.refusedSteps } : null;
-  const facts = { errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, review: ui.review,
+  const facts = { causes, accounts: steps.accounts(), errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, review: ui.review,
     ...(sources && { requiredSources, sourceChecks: sources.checks }) };
   const saved = await saveTaskRun(job, { started, finished: new Date().toISOString(), outcome: executionOutcome({ ...facts, outcome: reported }),
     reply: report, sessionId, workspace: job.workspace, evidence, ...facts, ...(automatic && { automatic: automatic.key }) },
@@ -1190,11 +1230,14 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   if (sessionId && !stoppedAtLimit && !reportErrors.length) await ui.saveReview(sessionId);
   // Keep a complete brief's most important item in the notification.
   const opening = runNoticeMessage(outcome, (isSuccess(outcome) && reply === report && answer) || reply || (reportErrors[0] ?? ""), coverage);
-  const message = !work && saved.notify && (event ? event.notice(outcome) : [saved.summary, opening].filter(Boolean).join(" ").slice(0, 480));
-  if (notify && message) {
-    try { await notify({ title: noticeTitle(job), message }); } catch {}
-  }
-  return { outcome, sessionId, runRecord, reply: reply.slice(0, 2_000), error: reportErrors[0], ...(message && { notice: { message } }),
+  let message = !work && saved.notify && (event ? event.notice(outcome, signIns.length ? causesText(causes) : "") : [saved.summary, opening].filter(Boolean).join(" "));
+  // A digest or a long opening may not get to it.
+  if (message && signIns.some(problem => !message.slice(0, 480).includes(causeText(problem)))) message = `${causesText(signIns)} ${message}`;
+  message &&= message.slice(0, 480);
+  const working = steps.working();
+  if (working.length) await signInsWork(new Map(working.map(account => [account, Date.now()])));
+  if (notify) await announceRun(job, { message, signIns }, notify);
+  return { outcome, sessionId, runRecord, reply: reply.slice(0, 2_000), error: reportErrors[0], ...(message && { notice: { message } }), ...(signIns.length && { sign_ins: signIns }),
     ...(!work && { tool_groups: [...groups] }) };
 }
 

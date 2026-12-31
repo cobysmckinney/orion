@@ -800,6 +800,7 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
   const tried = new Set();
   let { target, waitMs, cause } = pickTarget(targets, tried, balancer);
   if (waitMs > 0) {
+    if (cause === "rateLimit") options.onRateLimit?.();
     onRetry({ attempt: 0, maxRetries, delay: waitMs, reason: `Every provider for this model is resting; waiting for ${target.name} (${REST_CAUSES[cause] ?? "recent error"})` });
     await abortableSleep(waitMs, signal);
   }
@@ -883,6 +884,8 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
         : next.waitMs;
       if (limited && backup) onNotice(`${processing || providerLabel(failed)} reached its usage limit. Trying ${backup.name}.`);
       else onRetry({ attempt: Math.max(attempt, 1), maxRetries, delay, reason });
+      // Requests that share this provider may want to wait as well.
+      if (delay > 0 && failureKind(error) === "rateLimit") options.onRateLimit?.();
       await abortableSleep(delay, signal);
       target = next.target;
       continue;

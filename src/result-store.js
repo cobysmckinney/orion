@@ -54,7 +54,7 @@ const RECEIPT_FIELDS = ["ok", "error", "exit_code", "not_executed", "denied", "a
   "cancelled", "interrupted", "timeout", "timed_out", "satisfied", "tab_closed", "download",
   "blocked_by_unknown", "blocked_by_running", "blocked_by_verification", "blocked_by_update", "blocked_retries",
   "action", "status", "path", "source", "destination", "saved_path", "revision", "artifact", "exists", "receipts",
-  "complete", "partial", "incomplete", "http_status", "bodyUnavailable", "sign_in_required", "sign_in_expired", "missing_permission",
+  "complete", "partial", "incomplete", "http_status", "bodyUnavailable", "sign_in_required", "sign_in_expired", "missing_permission", "failure",
   "full_output_truncated", "result_omitted", "tool_group_loaded", "gizmo_note"];
 
 function operationReceipt(result) {

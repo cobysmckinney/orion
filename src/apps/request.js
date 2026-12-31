@@ -14,6 +14,10 @@ export class AppProblem extends Error {
   // A watch can try again after a temporary failure. "unavailable" alone
   // does not say so: a redirect or an unreadable answer has it as well.
   temporary = false;
+  // The app could not be reached at all: no answer came back.
+  unreachable = false;
+  // The account is connected, but not for the bot that asked.
+  notAllowed = false;
   constructor(message, reason = "unavailable") {
     super(message);
     this.reason = reason;
@@ -112,6 +116,7 @@ export function appRequest(app, credential, { signal, fetchImpl = globalThis.fet
     } catch (error) {
       signal?.throwIfAborted();
       const problem = deadline.aborted ? new AppProblem("The app took too long. Try again later.", "timeout") : appProblem(error);
+      problem.unreachable = !deadline.aborted && !response && typeof error?.cause?.code === "string";
       problem.temporary = deadline.aborted || temporaryFailure(error, response);
       throw problem;
     }
