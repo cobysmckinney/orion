@@ -16,9 +16,10 @@ import './bot-panel.css';
 import './trackers.css';
 import './bot-groups.css';
 import { watchTyping } from './focus-policy.js';
+import { IS_MAC } from './app-shortcuts.js';
 
 // A prompt must not take focus from someone who is typing.
-watchTyping(window);
+watchTyping(window, { mac: IS_MAC });
 // Errors nothing caught reach main as names only (./error-report.js).
 window.addEventListener('error', event => reportRendererError({ kind: 'script', area: 'window', error: event.error }));
 window.addEventListener('unhandledrejection', event => reportRendererError({ kind: 'rejection', area: 'window', error: event.reason }));

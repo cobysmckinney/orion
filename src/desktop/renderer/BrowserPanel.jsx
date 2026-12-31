@@ -8,7 +8,7 @@ import { tabLabel, addressOf, securityOf, downloadLabel, hostOf, certificateDeta
   LIBRARY_SECTIONS, visitsOf, timelineOf, timelineText, byDay, dayLabel, clockTime, suggestionRows, chosenRow, SUGGESTION_GROUPS, addressAtRest, addressParts } from './browser-panel-view.js';
 import { useFields, useSubmission } from './EditorForm.jsx';
 import { SuggestionInput } from './SuggestionInput.jsx';
-import { mayTakeFocus, usePagePromptFocus } from './focus-policy.js';
+import { holdKeys, lastTypedAt, mayTakeFocus, releaseKeys, usePagePromptFocus } from './focus-policy.js';
 import { IS_MAC } from './app-shortcuts.js';
 import { browserShortcut } from '../shortcuts.js';
 import { PanelHead } from './PanelHead.jsx';
@@ -239,9 +239,27 @@ function LoadFailed({ tab, suggestions, onError }) {
   </div>;
 }
 
-function BrowserPrompt({ card, label, className = '', armed, onAccept, onKeyDown, children }) {
-  return <div ref={card} tabIndex={-1} className={`browser-dialog ${className}`} role="alertdialog" aria-label={label} onKeyDown={onKeyDown}>
-    <form className="vstack" onSubmit={event => { event.preventDefault(); if (armed) onAccept(); }}>{children}</form>
+// asks: who asks, first in the card and where Tab goes first, so that a Tab
+// meant for the prompt before this one ends on text. onAccept: false when it
+// answered nothing. A prompt that goes unanswered while the user is in it, or
+// typed at it, holds the keys (focus-policy.js).
+function BrowserPrompt({ card, label, className = '', asks, asksId, asksClass, armed, onAccept, onCancel, children }) {
+  const answered = useRef(false);
+  useLayoutEffect(() => {
+    const node = card.current, shownAt = Date.now();
+    return () => {
+      const active = document.activeElement;
+      if (!answered.current && node.contains(active) && (active !== node || lastTypedAt() > shownAt)) holdKeys();
+    };
+  }, []);
+  const done = () => { answered.current = true; releaseKeys(); };
+  return <div ref={card} tabIndex={-1} className={`browser-dialog ${className}`} role="alertdialog" aria-label={label}
+    onKeyDown={event => { if (onCancel && event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); done(); onCancel(); } }}
+    onClick={event => { if (event.target.closest('.browser-dialog-actions button:not([type=submit])')) done(); }}>
+    <form className="vstack" onSubmit={event => { event.preventDefault(); if (armed && onAccept() !== false) done(); }}>
+      <p id={asksId} className={asksClass} tabIndex={0}>{asks}</p>
+      {children}
+    </form>
   </div>;
 }
 
@@ -261,9 +279,8 @@ function PageDialog({ tab, onError }) {
   const answer = accept => {
     if (dialog.id) api.browser.answerDialog(tab.id, dialog.id, accept, dialog.type === 'prompt' && accept ? text : null).catch(onError);
   };
-  return <BrowserPrompt card={card} label="The page asks" armed={armed} onAccept={() => answer(true)}
-    onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); answer(dialog.type === 'alert'); } }}>
-    <p className="browser-dialog-origin caption">{hostOf(tab.url) || 'This page'} says</p>
+  return <BrowserPrompt card={card} label="The page asks" armed={armed} onAccept={() => answer(true)} onCancel={() => answer(dialog.type === 'alert')}
+    asks={`${hostOf(tab.url) || 'This page'} says`} asksClass="browser-dialog-origin caption">
     <p className="browser-dialog-message">{dialog.message || '(no message)'}</p>
     {dialog.type === 'prompt' && <input type="text" aria-label="Your answer" maxLength={2000} value={text} onChange={event => setText(event.target.value)} />}
     <div className="browser-dialog-actions">
@@ -285,8 +302,8 @@ function CertificatePrompt({ tab, onError }) {
   const card = useRef(null);
   const armed = usePagePromptFocus(`${tab.id}:${certificate.id}`, card);
   const answer = index => api.browser.chooseCertificate(tab.id, certificate.id, index).catch(onError);
-  return <BrowserPrompt card={card} className="browser-certificate" label="Choose a certificate" armed={armed} onAccept={() => answer(selected)}>
-    <p className="browser-dialog-origin caption">{certificate.site || 'This site'} asks for a certificate to identify you</p>
+  return <BrowserPrompt card={card} className="browser-certificate" label="Choose a certificate" armed={armed} onAccept={() => answer(selected)}
+    asks={`${certificate.site || 'This site'} asks for a certificate to identify you`} asksClass="browser-dialog-origin caption">
     <div className="browser-certificate-list vstack" role="radiogroup" aria-label="Your certificates">
       {certificate.choices.map((choice, index) => <label key={index} className={`browser-certificate-choice${choice.expired ? ' expired' : ''}`}>
         <input type="radio" name={`certificate-${certificate.id}`} checked={selected === index} onChange={() => setSelected(index)} />
@@ -319,14 +336,14 @@ function SignInPrompt({ tab, onError }) {
   const { asks, where, warning } = signInText(signIn);
   const about = [`${id}-asks`, where && `${id}-where`, signIn.refused && `${id}-refused`, warning && `${id}-warning`].filter(Boolean).join(' ');
   const answer = accept => {
-    if (accept && !name.current.value.trim()) { name.current.focus(); return; }
+    if (accept && !name.current.value.trim()) { name.current.focus(); return false; }
     const typed = accept ? [name.current.value, password.current.value] : [null, ''];
     password.current.value = '';
     api.browser.signIn(tab.id, signIn.id, ...typed).catch(onError);
+    return true;
   };
-  return <BrowserPrompt card={card} className="browser-sign-in" label={asks} armed={armed} onAccept={() => answer(true)}
-    onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); answer(false); } }}>
-    <p id={`${id}-asks`} className="browser-sign-in-asks">{asks}</p>
+  return <BrowserPrompt card={card} className="browser-sign-in" label={asks} armed={armed} onAccept={() => answer(true)} onCancel={() => answer(false)}
+    asks={asks} asksId={`${id}-asks`} asksClass="browser-sign-in-asks">
     {where && <p id={`${id}-where`} className="browser-certificate-note">{where}</p>}
     {signIn.refused && <p id={`${id}-refused`} className="browser-sign-in-refused">The last name or password was not accepted.</p>}
     {warning && <p id={`${id}-warning`} className="browser-sign-in-warning">{warning}</p>}

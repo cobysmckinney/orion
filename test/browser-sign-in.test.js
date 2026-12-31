@@ -322,6 +322,26 @@ test("a prompt goes when the frame or image that asked is gone", { skip }, () =>
   assert.deepEqual([twin.shown() !== null, waiting[1].answers], [true, []], "closing a tab leaves its twin's prompt alone");
 }));
 
+test("two frames at one address each keep their own prompt", { skip }, () => withBrowser("same-address", async (browser) => {
+  const url = "https://ads.example/new-area";
+  const tab = await openTab(browser, "https://news.example/");
+  const ask = (id, realm, details) => {
+    ended("onSendHeaders", tab.contents, url, { id });
+    return challenge(tab.contents, { url, info: { realm }, details: { ...frame, ...details } });
+  };
+  const [first, second] = [ask(11, "one"), ask(12, "two")];
+  const shown = tab.shown().id;
+  ended("onErrorOccurred", { id: undefined }, url, { id: 12 });
+  assert.deepEqual([tab.shown()?.id, first.answers, second.answers], [shown, [], [[]]], "the second frame was removed");
+  // Refused, it asks again under the same id, before or after a third asks.
+  browser.user.signIn(tab.id, shown, NAME, "wrong");
+  const third = ask(13, "three");
+  const again = ask(11, "four", { firstAuthAttempt: false });
+  ended("onErrorOccurred", { id: undefined }, url, { id: 11 });
+  assert.deepEqual([third.answers, again.answers], [[], [[]]]);
+  assert.ok(tab.shown());
+}));
+
 // Any frame can ask. With the keyboard moved, the rest of a password typed in
 // the page would go to whoever asked, or into the message box.
 test("nothing a page causes moves the keyboard to Gizmo's window", { skip }, () => withBrowser("keyboard", async (browser) => {
@@ -341,6 +361,10 @@ test("nothing a page causes moves the keyboard to Gizmo's window", { skip }, () 
   const shown = browser.view().tabs.find((tab) => tab.id === id);
   assert.deepEqual([shown.signIn.site, shown.certificate.site, shown.dialog.message], ["evil.example", "bank.example", "Sure?"]);
   assert.deepEqual(focused, []);
+  // Measured in the pinned Electron: without this, a page that loads takes it.
+  assert.equal(contents.options?.webPreferences?.focusOnNavigation ?? "not recorded", false);
+  browser.user.reload(id);
+  assert.deepEqual(focused, ["page"], "the user's own Reload gives it to the page");
 }));
 
 test("a tab that waits for a sign-in stays loaded, and its page is not waited for", { skip }, () => withBrowser("waiting", async (browser) => {

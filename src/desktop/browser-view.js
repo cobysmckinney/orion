@@ -103,8 +103,10 @@ const BOOKMARK_OPERATIONS = new Set(["bookmarks", "bookmark", "remove_bookmark"]
 // boxes; page dialogs are held by the driver (src/browser/page-dialogs.js)
 // and answered in the panel or by Gizmo. Web features Gizmo does not use
 // are off (src/desktop/page-hardening.js).
+// focusOnNavigation: by default every page that loads takes the keyboard, also
+// one that loads by itself while the user types a password in Gizmo's window.
 const TAB_PREFERENCES = Object.freeze({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false,
-  backgroundThrottling: false, disableDialogs: true, ...hardenedPagePreferences() });
+  backgroundThrottling: false, disableDialogs: true, focusOnNavigation: false, ...hardenedPagePreferences() });
 
 // Whose a tab is: a run's ("run:<id>"), a chat's ("chat:<id>"), or "" for a
 // caller that is neither (no desktop chat names it). A run never sees a
@@ -1182,6 +1184,18 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     const tab = userTab(id);
     signIns.allowAgain(tab);
     reloadTab(tab, options);
+    keyboardToPage(tab);
+    return true;
+  }
+  // Only what the user does in the panel gives a page the keyboard.
+  function keyboardToPage(tab) {
+    if (displayed(tab)) tab.view.webContents.focus();
+  }
+  function goInHistory(id, direction) {
+    const tab = userTab(id), history = tab.view.webContents.navigationHistory;
+    if (direction === "back" ? !canGoBack(history) : !history.canGoForward()) return true;
+    if (direction === "back") history.goBack(); else history.goForward();
+    keyboardToPage(tab);
     return true;
   }
 
@@ -1193,7 +1207,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       if (!url) throw new Error("Enter a web address.");
       // A tab the user opens belongs to the chat in view (owner decision 8 b).
       const tab = createTab({ scope: viewScope(chatId), opening: url !== BLANK });
-      if (url !== BLANK) void loadWhenReady(tab, url);
+      if (url !== BLANK) { void loadWhenReady(tab, url); keyboardToPage(tab); }
       return tab.id;
     },
     navigate(id, address) {
@@ -1202,11 +1216,11 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       const tab = userTab(id);
       signIns.allowAgain(tab);
       void loadWhenReady(tab, url);
-      if (displayed(tab)) tab.view.webContents.focus();
+      keyboardToPage(tab);
       return url;
     },
-    back: (id) => { const history = userTab(id).view.webContents.navigationHistory; if (canGoBack(history)) history.goBack(); return true; },
-    forward: (id) => { const history = userTab(id).view.webContents.navigationHistory; if (history.canGoForward()) history.goForward(); return true; },
+    back: (id) => goInHistory(id, "back"),
+    forward: (id) => goInHistory(id, "forward"),
     // Reloads the page, or tries again the address that failed to load.
     reload: (id) => reloadForUser(id),
     // Reloads it without the browser's cache (Shift with Reload).
@@ -1261,7 +1275,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       const tab = userTab(id, { wake: false });
       if (tab.unloaded) return false;
       const answered = await tab.driver.answerDialog(dialogId, accept === true, typeof text === "string" ? text : undefined);
-      if (answered && displayed(tab)) tab.view.webContents.focus();
+      if (answered) keyboardToPage(tab);
       return answered;
     },
     // The user's certificate for a site that asked: its place among the
@@ -1271,7 +1285,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       const tab = userTab(id);
       checkCertificateAnswer(requestId, index);
       const answered = answerCertificateRequest(tab, requestId, index);
-      if (answered && displayed(tab)) tab.view.webContents.focus();
+      if (answered) keyboardToPage(tab);
       return answered;
     },
     // The user's name and password for a site or proxy that asked; a null
@@ -1280,7 +1294,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     signIn(id, requestId, name, password) {
       const tab = userTab(id);
       const answered = signIns.answer(tab, requestId, name, password);
-      if (answered && !tab.signInRequests.length && displayed(tab)) tab.view.webContents.focus();
+      if (answered && !tab.signInRequests.length) keyboardToPage(tab);
       return answered;
     },
     // The sites that may use the Windows account: { available, managed, hosts }.

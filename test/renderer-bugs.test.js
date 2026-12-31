@@ -506,6 +506,68 @@ test("Gizmo does not take keyboard focus from someone who is typing", async () =
   assert.equal(policy.lastTypedAt(), NOW);
 });
 
+// A page takes a sign-in prompt away while a password is typed into it (#1606).
+test("the rest of what was typed into a prompt that is gone reaches nothing", async (t) => {
+  const policy = await import("../src/desktop/renderer/focus-policy.js");
+  const PAUSE = policy.TYPING_WINDOW_MS;
+  t.after(policy.releaseKeys);
+  const press = (key, at, extra = {}) => policy.heldKey({ key, code: "", ...extra }, at, extra.mac);
+  assert.equal(press("R", 0), "pass", "nothing is held by itself");
+
+  const field = (tagName) => ({ tagName, type: "" });
+  policy.holdKeys(0);
+  assert.equal(policy.mayTakeFocus(null), false, "the address bar and the message box leave the keyboard alone");
+  assert.equal(policy.promptFocus({ active: field("BODY"), lastKeyAt: 0, now: PAUSE * 9 }), "card", "a request of the bot's gets no button focused");
+  for (const key of ["R", "Enter", " ", "Backspace", "ArrowDown", "Process"]) assert.equal(press(key, 100), "drop", key);
+  // Tab after a user name, also twice, quickly or backwards.
+  assert.equal(press("Tab", 100 + PAUSE - 1), "drop", "typing goes on");
+  assert.equal(press("Tab", 100 + PAUSE), "land", "the first unhurried Tab goes to who asks");
+  assert.equal(press("Tab", 100 + PAUSE + 50), "drop", "not on to a field at once");
+  assert.equal(press("S", 200 + PAUSE), "drop", "what follows it is typed nowhere");
+  assert.equal(press("Tab", 200 + PAUSE * 2, { shiftKey: true }), "pass", "the next one moves on");
+  assert.equal(press("a", 201 + PAUSE * 2), "pass", "and typing works again");
+
+  // Editing keys are still typing. The app's and the browser's shortcuts are not.
+  for (const [key, extra] of [["v", { ctrlKey: true }], ["a", { ctrlKey: true }], ["Backspace", { ctrlKey: true }], ["l", { ctrlKey: true, altKey: true }], ["l", { ctrlKey: true, mac: true }]]) {
+    policy.holdKeys(0);
+    assert.equal(press(key, PAUSE * 2, extra), "drop", JSON.stringify([key, extra]));
+  }
+  for (const [key, extra] of [["l", { ctrlKey: true }], ["T", { ctrlKey: true }], ["j", { ctrlKey: true }], ["Tab", { ctrlKey: true }], ["l", { metaKey: true, mac: true }], ["Tab", { ctrlKey: true, mac: true }]]) {
+    policy.holdKeys(0);
+    assert.equal(press(key, 1, extra), "pass", JSON.stringify([key, extra]));
+    assert.equal(policy.mayTakeFocus(null), true);
+  }
+  policy.holdKeys(0);
+  assert.equal(press("Escape", 1), "pass");
+  assert.equal(press("Shift", 1), "pass");
+  assert.equal(press("x", 2), "drop", "neither ends it");
+
+  // In a window: a key is stopped before anything sees it, a click ends it.
+  const listeners = {}, active = globalThis.document;
+  const target = { addEventListener: (name, listener, capture) => { assert.equal(capture, true); listeners[name] = listener; }, removeEventListener: (name) => { delete listeners[name]; } };
+  let blurred = 0;
+  globalThis.document = { activeElement: { ...field("INPUT"), blur() { blurred++; } } };
+  t.after(() => { if (active) globalThis.document = active; else delete globalThis.document; });
+  const stop = policy.watchTyping(target);
+  const event = (key) => { const stopped = []; return { key, code: "", target: field("INPUT"), stopped, preventDefault: () => stopped.push("default"), stopImmediatePropagation: () => stopped.push("listeners") }; };
+  const typed = event("R"), pasted = event();
+  listeners.keydown(typed);
+  listeners.beforeinput(pasted);
+  assert.deepEqual([typed.stopped, pasted.stopped, blurred], [["default", "listeners"], ["default"], 1]);
+  listeners.click({ isTrusted: false });
+  assert.equal(policy.mayTakeFocus(null), false, "a click made by code is not the user's");
+  for (const release of [() => listeners.pointerdown({}), () => listeners.click({ isTrusted: true })]) {
+    policy.holdKeys();
+    release();
+    const free = event("R");
+    listeners.keydown(free);
+    listeners.beforeinput(free);
+    assert.deepEqual(free.stopped, []);
+  }
+  stop();
+  assert.deepEqual(Object.keys(listeners), []);
+});
+
 // --- Focus, side panels, stale loads, the command menu (renderer audit) ----------
 
 const rendererSource = async (name) => (await import("node:fs")).readFileSync(new URL(`../src/desktop/renderer/${name}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -609,7 +671,12 @@ test("the browser panel does not take the keyboard from someone typing, nor answ
   assert.match(address, /!tab\.loading && mayTakeFocus\(document\.activeElement, \{ ownField: field\.current \}\)\) field\.current\?\.focus\(\);/);
   const prompt = componentBody(panel, "BrowserPrompt");
   assert.match(prompt, /<div ref=\{card\} tabIndex=\{-1\}[^>]*role="alertdialog"/, "the prompt can hold focus");
-  assert.match(prompt, /<form [^}]*event\.preventDefault\(\); if \(armed\) onAccept\(\);/, "Enter answers nothing until armed");
+  assert.match(prompt, /<form [^}]*event\.preventDefault\(\); if \(armed && onAccept\(\) !== false\) done\(\);/, "Enter answers nothing until armed");
+  // Taken away while in use, it holds the keys, before anything else can take focus.
+  assert.match(prompt, /useLayoutEffect\(\(\) => \{[\s\S]*return \(\) => \{[\s\S]*if \(!answered\.current && node\.contains\(active\)[^\n]*\) holdKeys\(\);/);
+  assert.match(prompt, /<form [^\n]*\n\s*<p id=\{asksId\} className=\{asksClass\} tabIndex=\{0\}>\{asks\}<\/p>/, "Tab reaches who asks before any field");
+  assert.match(await rendererSource("App.jsx"), /event\?\.type === 'browser-shortcut'[^\n]*\{\s+releaseKeys\(\);/, "a shortcut pressed in a page ends it too");
+  assert.match(await rendererSource("app-shortcuts.js"), /'app-shortcut'[^\n]*return;\s+releaseKeys\(\);/);
   for (const [name, key] of [["PageDialog", "dialog.id"], ["CertificatePrompt", "certificate.id"]]) {
     const body = componentBody(panel, name);
     assert.doesNotMatch(body, /primary\.current\?\.focus\(\)|field\)\.current\?\.focus\(\)/, `${name} does not focus its button by itself`);

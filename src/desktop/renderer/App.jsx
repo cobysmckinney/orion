@@ -11,6 +11,7 @@ import { Sidebar, SidebarOpenerContext } from './Sidebar.jsx';
 import { ChatView } from './ChatView.jsx';
 import { SectionPage, dialogPage } from './SectionPage.jsx';
 import { useAppShortcuts } from './app-shortcuts.js';
+import { releaseKeys } from './focus-policy.js';
 import { ActivityDrawer } from './ActivityDrawer.jsx';
 import { BrowserPanel } from './BrowserPanel.jsx';
 import { ManagedNotice } from './ManagedNotice.jsx';
@@ -77,7 +78,10 @@ function useBrowserPanel(onShow) {
       if (event?.type === 'browser-state') { const next = browserViewOf(event.view); if (next) setView(next); }
       else if (event?.type === 'browser-bookmarks') setBookmarks(bookmarksOf(event.bookmarks));
       else if (event?.type === 'browser-show') onShow(event.requested === true);
-      else if (event?.type === 'browser-shortcut' && typeof event.action === 'string') setShortcut(value => ({ action: event.action, count: (value?.count ?? 0) + 1 }));
+      else if (event?.type === 'browser-shortcut' && typeof event.action === 'string') {
+        releaseKeys();
+        setShortcut(value => ({ action: event.action, count: (value?.count ?? 0) + 1 }));
+      }
       else if (event?.type === 'browser-find' && typeof event.tab === 'string') {
         setFindResult({ tab: event.tab, active: Number(event.active) || 0, matches: Number(event.matches) || 0 });
       }

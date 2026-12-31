@@ -27,6 +27,22 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
     }
   }
 
+  // Loads in flight by the request's id: the page each is in, its address, and
+  // whether it has asked. Electron says neither which request asks nor, once a
+  // frame or tab is gone, which page a request was in.
+  const inFlight = new Map();
+  // The request behind a sign-in event: the first at that address that has not
+  // asked yet, or, when it asks again, one that has and no longer waits.
+  function requestAsking(tab, pageId, url, again) {
+    const waiting = new Set(tab.signInRequests.flatMap(({ loads }) => loads.map((load) => load.id)));
+    for (const [id, load] of inFlight) {
+      if (load.pageId !== pageId || load.url !== url || load.asked !== again || waiting.has(id)) continue;
+      load.asked = true;
+      return id;
+    }
+    return undefined;
+  }
+
   const triesOf = (tab, key) => tab.signInTries.get(key)?.count ?? 0;
 
   function onLogin(event, contents, details, info, callback) {
@@ -43,7 +59,7 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
     // The same load asks again after a password was sent: it was not taken.
     const shown = { ...asker, refused: details?.firstAuthAttempt === false && tab.signInTries.get(triesKey)?.sent === true };
     const key = signInKey(shown, info);
-    const load = { url: details?.url, callback };
+    const load = { id: requestAsking(tab, contents.id, details?.url, details?.firstAuthAttempt === false), url: details?.url, callback };
     const waiting = tab.signInRequests.find((request) => request.key === key);
     if (waiting && waiting.loads.length < MAX_JOINED) { waiting.loads.push(load); return; }
     if (waiting || tab.signInRequests.length >= MAX_SIGN_IN_REQUESTS) { callback(); return; }
@@ -56,12 +72,12 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
 
   // A load ended without an answer (its frame or image was removed, or it was
   // aborted): the prompt goes with the last load it was for.
-  function loadGone(pageId, url) {
-    const request = tabOf(pageId)?.signInRequests.find(({ loads }) => loads.some((load) => load.url === url));
+  function loadGone(tab, id, url) {
+    const gone = (load) => (load.id === undefined ? load.url === url : load.id === id);
+    const request = tab?.signInRequests.find(({ loads }) => loads.some(gone));
     if (!request) return;
-    settle(request.loads.splice(request.loads.findIndex((load) => load.url === url), 1));
+    settle(request.loads.splice(request.loads.findIndex(gone), 1));
     if (request.loads.length) return;
-    const tab = tabOf(pageId);
     tab.signInRequests.splice(tab.signInRequests.indexOf(request), 1);
     changed();
   }
@@ -77,16 +93,18 @@ export function createSignInRequests({ app, liveTabs, asked, changed, record }) 
   }
 
   return {
-    // Follows the loads of a profile's session. Electron does not say which
-    // page a load was in once its frame or tab is gone, so that is kept from
-    // the load's start to its end.
+    // Follows the loads of a profile's session. Ids are unique across sessions.
     watch(browserSession) {
-      const pages = new Map();
-      browserSession.webRequest.onSendHeaders(({ id, webContentsId }) => { if (webContentsId !== undefined) pages.set(id, webContentsId); });
-      browserSession.webRequest.onCompleted(({ id }) => { pages.delete(id); });
+      browserSession.webRequest.onSendHeaders(({ id, webContentsId, url }) => {
+        const load = inFlight.get(id);
+        // The same request goes on after a password or a redirect.
+        if (load) load.url = url;
+        else if (webContentsId !== undefined) inFlight.set(id, { pageId: webContentsId, url, asked: false });
+      });
+      browserSession.webRequest.onCompleted(({ id }) => { inFlight.delete(id); });
       browserSession.webRequest.onErrorOccurred(({ id, webContentsId, url }) => {
-        loadGone(webContentsId ?? pages.get(id), url);
-        pages.delete(id);
+        loadGone(tabOf(webContentsId ?? inFlight.get(id)?.pageId), id, url);
+        inFlight.delete(id);
       });
       browserSession.webRequest.onBeforeRedirect(loadAnswered);
       browserSession.webRequest.onResponseStarted(loadAnswered);

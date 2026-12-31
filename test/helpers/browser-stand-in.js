@@ -120,8 +120,8 @@ export async function standInBrowser() {
   globalThis.__orionBrowserStandIn = {
     app, BrowserWindow: StandInWindow, dialog, shell: {}, Menu, clipboard: {},
     WebContentsView: class {
-      constructor() {
-        this.webContents = new StandInContents();
+      constructor(options) {
+        this.webContents = Object.assign(new StandInContents(), { options });
         created.push(this.webContents);
         // Electron releases the view's reference when its page goes away.
         this.webContents.once("destroyed", () => { this.webContents = undefined; });

@@ -2,6 +2,7 @@
 // one keydown listener on the window, and the same keys passed on by the
 // browser panel while a web page has the keyboard ('app-shortcut' events).
 import { useEffect, useRef } from 'react';
+import { releaseKeys } from './focus-policy.js';
 import { SHORTCUTS, allowedWhileDictating, shortcutFor } from '../shortcuts.js';
 
 export const IS_MAC = /Mac/i.test(globalThis.navigator?.userAgentData?.platform ?? globalThis.navigator?.platform ?? '');
@@ -38,6 +39,7 @@ export function useAppShortcuts(run) {
     window.addEventListener('keydown', onKeyDown);
     const unsubscribe = window.orion.chats.onEvent(event => {
       if (event?.type !== 'app-shortcut' || typeof event.action !== 'string') return;
+      releaseKeys();
       perform(event.action, Number.isSafeInteger(event.index) && event.index >= 0 && event.index < 9 ? event.index : undefined);
     });
     return () => { window.removeEventListener('keydown', onKeyDown); unsubscribe(); };

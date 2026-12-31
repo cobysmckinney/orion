@@ -66,6 +66,7 @@ async function signInServer() {
     const kind = header.split(' ')[0];
     if (header) seen.push({ host, kind });
     if (host === 'news.sign-in.test') return answer(200, `<title>News</title><iframe src="http://frame.sign-in.test:${server.address().port}/"></iframe>`);
+    if (url.pathname === '/no-content') return answer(204);
     if (host.startsWith('asks-')) return answer(200, `<title>Asks</title><script>setTimeout(() => ${host.startsWith('asks-prompt') ? "prompt('More?')" : "confirm('Sure?')"}, 50)</script>`);
     if (['bank.sign-in.test', 'plain-a.sign-in.test', 'plain-b.sign-in.test'].includes(host)) return answer(200, '<title>Bank</title><input id="secret" type="password">');
     if (host === 'random.sign-in.test' || host.startsWith('evil!')) return answer(401, '<title>Random out</title>', { 'WWW-Authenticate': `Basic realm="${Math.random()}"` });
@@ -121,7 +122,7 @@ async function twoProtocolServer() {
   return { seen, at, close: () => { for (const socket of sockets) socket.destroy(); server.close(); } };
 }
 
-export async function checkSignIn({ app, window, webContents, osFocus, session, profile, js, until, click, shot, browserState, browserHost, selectedChat }) {
+export async function checkSignIn({ app, window, webContents, osFocus, session, profile, js, until, click, shot, browserState, browserHost, selectedChat, heldReply }) {
   const { diagnosticEvents } = await import('../../src/diagnostics.js');
   const server = await signInServer();
   const { seen, state, at } = server;
@@ -362,9 +363,13 @@ export async function checkSignIn({ app, window, webContents, osFocus, session, 
         } },
       };
       const waiting = async () => { const { signIn, dialog, certificate: held } = (await browserState()).tabs.find(each => each.id === tab); return JSON.stringify([signIn?.id, dialog?.id, held?.id]); };
-      const press = async keyCode => {
-        for (const type of ['keyDown', ...(keyCode === 'Tab' ? [] : ['char']), 'keyUp']) window.webContents.sendInputEvent({ type, keyCode: type === 'char' ? { Enter: '\r', Space: ' ' }[keyCode] ?? keyCode : keyCode });
+      const press = async (keyCode, modifiers = []) => {
+        for (const type of ['keyDown', ...(keyCode === 'Tab' ? [] : ['char']), 'keyUp']) window.webContents.sendInputEvent({ type, modifiers, keyCode: type === 'char' ? { Enter: '\r', Space: ' ' }[keyCode] ?? keyCode : keyCode });
       };
+      // How long Tab still counts as typing (focus-policy.js), and a little more.
+      const PAUSE_MS = 1_600;
+      const typedInto = card => js(`document.querySelector('${card} input:not([type=radio])')?.value ?? ''`);
+      const onWhoAsks = card => js(`document.activeElement === document.querySelector('${card} form > p') || [document.activeElement.tagName, document.activeElement.className, document.activeElement.id].join()`);
       for (const from of Object.keys(kinds)) for (const to of Object.keys(kinds)) {
         await call('navigate', tab, at('bank.sign-in.test'));
         await until("!document.querySelector('.browser-dialog')");
@@ -393,11 +398,128 @@ export async function checkSignIn({ app, window, webContents, osFocus, session, 
         for (const key of ['x', 'Enter', 'Space']) await press(key);
         await pause(100);
         assert.equal(await waiting(), before, `${from} to ${to}: no key answers it`);
-        assert.equal(await js(`document.querySelector('${kinds[to].card} input:not([type=radio])')?.value ?? ''`), '', `${from} to ${to}: nor types into it`);
+        assert.equal(await typedInto(kinds[to].card), '', `${from} to ${to}: nor types into it`);
+        // Tab is the usual key after a user name: once, twice, backwards.
+        for (const tabs of [[[]], [[], []], [['shift']]]) {
+          for (const modifiers of tabs) await press('Tab', modifiers);
+          for (const key of ['S', 'Enter', 'Space']) await press(key);
+          await pause(60);
+          assert.deepEqual([await waiting(), await typedInto(kinds[to].card)], [before, ''], `${from} to ${to}: Tab does not lead into it`);
+        }
+        // After a pause it goes to who asks, where keys do nothing either.
+        await pause(PAUSE_MS);
+        for (const key of ['Tab', 'Tab', 'S', 'Enter', 'Space']) await press(key);
+        await pause(60);
+        assert.equal(await onWhoAsks(kinds[to].card), true, `${from} to ${to}: the first Tab lands on who asks`);
+        assert.deepEqual([await waiting(), await typedInto(kinds[to].card)], [before, ''], `${from} to ${to}: and answers nothing`);
       }
+      // The same prompt is reached by the keyboard alone, with a pause between.
+      await pause(PAUSE_MS);
+      await press('Tab');
+      await press('Tab');
+      await pause(60);
+      assert.equal(await js("!!document.activeElement.closest('.browser-dialog-actions, .browser-certificate-list')"), true, 'two more go on to its controls');
       assert.equal(answeredCertificates, 0);
-      await call('navigate', tab, at('bank.sign-in.test'));
-      await until("!document.querySelector('.browser-dialog')");
+
+      // The prompt goes with its tab or frame, and something of Gizmo's would
+      // take the keyboard: a blank tab's address bar, or the message box when
+      // a reply ends. The rest of the password is typed nowhere.
+      const bank = at('bank.sign-in.test');
+      const field = id => js(`document.getElementById('${id}')?.value ?? ''`);
+      const startTyping = async () => {
+        await until(`!!${prompt}`);
+        // A click, as a user starts: it also ends what an earlier prompt held.
+        const { x, y } = await js(`(({ x, y, width, height }) => ({ x: Math.round(x + width / 2), y: Math.round(y + height / 2) }))(${prompt}.querySelector('input').getBoundingClientRect())`);
+        for (const type of ['mouseDown', 'mouseUp']) window.webContents.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 });
+        await until(`document.activeElement === ${prompt}.querySelector('input')`);
+        for (const key of ['H', 'A']) await press(key);
+        await until(`${prompt}.querySelector('input').value.toLowerCase() === 'ha'`);
+        if (osFocus) { window.focus(); window.webContents.focus(); }
+      };
+      const keepTyping = async name => {
+        await pause(150);
+        if (osFocus) assert.equal(webContents.getAllWebContents().some(each => each !== window.webContents && each.isFocused()), false, `${name}: no page got the keyboard`);
+        const chat = await js("document.querySelectorAll('.turn').length"), tabs = (await browserState()).tabs.map(each => each.url);
+        for (const key of ['R', 'E', 'Tab', 'S', 'T']) await press(key);
+        await pause(100);
+        // Before Enter, so a failure here sends nothing anywhere.
+        assert.deepEqual([await field('browser-address').then(value => /res?t?$/i.test(value)), await field('input'), await typedInto('.browser-dialog')], [false, '', ''], `${name}: typed nowhere`);
+        await press('Enter');
+        await pause(150);
+        assert.deepEqual([await js("document.querySelectorAll('.turn').length"), (await browserState()).tabs.map(each => each.url)], [chat, tabs], `${name}: Enter sends nothing`);
+        // A shortcut is meant for Gizmo: the keyboard works again.
+        await press('J', [process.platform === 'darwin' ? 'meta' : 'control']);
+        await until("document.activeElement?.id === 'input'");
+        await press('Z');
+        await until("/^z$/i.test(document.getElementById('input').value)");
+        await press('Backspace');
+        await until("document.getElementById('input').value === ''");
+      };
+      const freshPage = async () => {
+        for (const each of (await browserState()).tabs) if (each.id !== tab) await call('close', each.id);
+        await js(`window.orion.browser.activate(${JSON.stringify(tab)})`);
+        await call('navigate', tab, bank);
+        await until("!document.querySelector('.browser-dialog')");
+        return loaded(bank);
+      };
+      const inPage = (page, code) => page.executeJavaScript(`{ ${code}; 1 }`, true);
+      const asking = JSON.stringify(at('random.sign-in.test', '/popup'));
+      const cases = {
+        'a popup closes itself beside a blank tab': async page => {
+          await inPage(page, `window.popup = window.open(${asking})`);
+          await until(`!!${prompt}`);
+          const asker = (await browserState()).activeTabId;
+          await call('open', '');
+          await js(`window.orion.browser.activate(${JSON.stringify(asker)})`);
+          await startTyping();
+          await inPage(page, 'popup.close()');
+        },
+        'a popup without content, then one that asks and closes': async page => {
+          await inPage(page, `window.open(${JSON.stringify(at('bank.sign-in.test', '/no-content'))})`);
+          await pause(300);
+          await inPage(page, `window.popup = window.open(${asking})`);
+          await startTyping();
+          await inPage(page, 'popup.close()');
+        },
+        'the page opens a blank tab': async page => {
+          await inPage(page, `{ const f = document.createElement('iframe'); f.src = ${asking}; document.body.append(f); }`);
+          await startTyping();
+          await inPage(page, "window.open('about:blank')");
+        },
+        'the page goes on to another one': async page => {
+          await inPage(page, `{ const f = document.createElement('iframe'); f.src = ${asking}; document.body.append(f); }`);
+          await startTyping();
+          await inPage(page, `location.href = ${JSON.stringify(at('plain-a.sign-in.test', '/next'))}`);
+          await loaded(at('plain-a.sign-in.test', '/next'));
+        },
+        'the frame goes as a reply ends': async page => {
+          const endReply = await heldReply();
+          await inPage(page, `{ const f = document.createElement('iframe'); f.id = 'asks'; f.src = ${asking}; document.body.append(f); }`);
+          await startTyping();
+          await inPage(page, "document.getElementById('asks').remove()");
+          await until(`!${prompt}`);
+          await endReply();
+        },
+      };
+      for (const [name, act] of Object.entries(cases)) {
+        await act(await freshPage());
+        await until(`!${prompt}`);
+        await keepTyping(name);
+      }
+      await freshPage();
+
+      // Two frames ask at one address, for a new area each time: only the
+      // prompt of the one that goes is closed.
+      const page = await loaded(bank);
+      await inPage(page, `window.frames2 = [1, 2].map(() => { const f = document.createElement('iframe'); f.src = ${asking}; document.body.append(f); return f; })`);
+      await until(`!!${prompt}`);
+      await pause(500);
+      const first = await js(`${prompt}.querySelector('input').id`);
+      await inPage(page, 'frames2[1].remove()');
+      await pause(300);
+      assert.equal(await js(`${prompt}?.querySelector('input').id`), first, "the first frame's prompt stays");
+      await inPage(page, 'frames2[0].remove()');
+      await until(`!${prompt}`);
     } finally { await js('delete document.hasFocus; 1'); }
 
     await site.setProxy({ mode: 'fixed_servers', proxyRules: `http://127.0.0.1:${server.port}` });
