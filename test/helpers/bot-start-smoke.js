@@ -16,8 +16,9 @@ export async function checkBotStart({ js, until, click, open, back, shot, bot, d
   const text = selector => js(`document.querySelector(${JSON.stringify(selector)})?.textContent ?? ''`);
 
   await open('Bot settings');
-  const tab = label => js(`[...document.querySelectorAll('.bot-sections button')].find(button => button.textContent === '${label}').click()`);
-  await tab('Starting tools');
+  const tab = "[...document.querySelectorAll('.bot-sections button')].find(button => button.textContent === 'Starting tools')";
+  await until(`!!${tab}`);
+  await js(`${tab}.click()`);
   const documents = '#starting-tool-documents';
   await until(`!!document.querySelector('${documents}')?.offsetWidth`);
   assert.equal(await js("[...document.querySelectorAll('#bot-starting-tools input')].some(input => input.checked)"), false, 'off by default');

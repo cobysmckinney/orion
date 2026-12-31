@@ -8,9 +8,11 @@ import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isBotJob } from "./bot-tasks.js";
 import { computerSettings } from "./bot-computer.js";
+import { processAlive } from "./process-owner.js";
 import { isEventTask } from "./event-task.js";
 import { updateJobsAsync } from "./schedule.js";
 import { systemFolderLabel } from "./start-folder.js";
+import { withMovedHistory } from "./task-continuity.js";
 import { checkDirectory } from "./workspace.js";
 
 // ---- What the settings show ----
@@ -70,27 +72,38 @@ function findOwner(jobs, id, shown) {
   return job;
 }
 
-// A trigger is bound to the folder it was set up for. Move both, but never
-// under a check that is comparing them.
+// A trigger is bound to the folder it was set up for. Move both.
 function moved(job, folder) {
-  const { system_folder_ok, ...rest } = job;
-  if (!isEventTask(job)) return { ...rest, workspace: folder };
-  if (job.last_status === "running") throw new Error("Wait for the current check to finish, then try again.");
-  return { ...rest, workspace: folder, event: { ...job.event, ...(job.event?.workspace === job.workspace && { workspace: folder }) } };
+  const { system_folder_ok, ...rest } = withMovedHistory(job, folder);
+  return !isEventTask(job) || job.event?.workspace !== job.workspace ? rest : { ...rest, event: { ...job.event, workspace: folder } };
 }
 
-// Changes the folder and nothing else. A run in progress ends where it began;
-// the next one starts at home. checkIdle: refuses while the bot's own chat
-// works in the folder. Returns the bot or task as saved.
+// A run compares and saves its history in the folder it started in.
+function checkNotRunning(jobs) {
+  const running = jobs.find((job) => job.last_status === "running" || processAlive(job.child_pid, job.child_started));
+  if (running) throw new Error(`${running.name} is running. Try again when the run ends.`);
+}
+
+// Moves a bot with its tasks, or a task, to the home folder. Everything else
+// stays, except what a task's checks were last compared with
+// (withMovedHistory). Refused during a run: the scheduler claims one under the
+// same lock, so none can start in between. checkIdle: refuses while the bot's
+// own chat works in the folder. Returns the bot or task as saved.
 export async function useHomeFolder(id, shown, { checkIdle, home = homedir() } = {}) {
   const folder = checkDirectory(home);
+  // Looked at before the lock: a folder on a drive that is away answers late.
+  await lookAtFolders([{ workspace: shown }]);
+  const system = typeof shown === "string" && labelOf(shown);
   let saved;
   await updateJobsAsync((jobs) => {
     const job = findOwner(jobs, id, shown);
+    if (!system) throw new Error("This is not a system folder. Review the folder again.");
+    const tasks = jobs.filter((item) => item.ownerBotId === id);
+    checkNotRunning([job, ...tasks]);
     const separate = isBotJob(job) && computerSettings(job).ownFolder;
     if (job.computer && !separate) checkIdle?.();
     saved = { ...moved(job, separate ? job.workspace : folder), ...(job.computer && { computer: { ...job.computer, original: folder } }) };
-    return jobs.map((item) => item === job ? saved : item.ownerBotId === id && !separate ? moved(item, folder) : item);
+    return jobs.map((item) => item === job ? saved : !separate && tasks.includes(item) ? moved(item, folder) : item);
   });
   return saved;
 }

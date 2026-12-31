@@ -21,9 +21,10 @@ const withoutPrefix = (path) => path.replace(/^\\\\[?.]\\UNC\\/i, "\\\\").replac
 // C:\, and the same through a drive's administrative share (\\server\C$).
 const DRIVE_ROOT = /^(?:[a-z]:|\\\\[^\\]+\\[a-z]\$)\\?$/i;
 
+// Windows ignores dots and spaces at the end of a name: C:\Windows.\System32.
 function textForm(path, platform) {
   if (platform !== "win32") return posix.resolve(path);
-  return win32.resolve(withoutPrefix(path)).toLowerCase();
+  return win32.resolve(withoutPrefix(path)).replace(/[. ]+(?=\\|$)/g, "").toLowerCase();
 }
 
 // Volume and file id. As BigInt: a Number loses the end of an NTFS file id.

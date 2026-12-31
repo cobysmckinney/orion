@@ -346,7 +346,9 @@ Saved system folders: a bot's or task's view carries `systemFolder` (what
 the folder is, in words) while its `workspace` is a system folder the user has
 not chosen to keep. A bot's task leaves it to its bot. Both actions take that
 `workspace` as payload and refuse if it changed: `home-folder` moves the bot
-(with its tasks) or the task to the home folder and changes nothing else;
+(with its tasks) or the task to the home folder. It keeps valid task history
+without its last verified checks, and refuses while one of them runs or when
+the folder is not a system folder;
 `keep-folder` stops asking about this folder. `locations.originalSystem` says
 the same of the folder a bot would leave its separate one for: the `computer`
 action then needs `systemFolder: <that folder>`.
