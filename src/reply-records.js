@@ -21,7 +21,7 @@ const states = new Set(["submitted", "verified", "unchanged", "failed", "skipped
 const key = value => typeof value === "string" && /^[A-Za-z0-9_.:-]{1,100}$/.test(value);
 
 export function documentFormat(tool, format) {
-  const supported = tool === "write_document" ? ["docx", "xlsx"] : tool === "create_artifact" ? ["pptx", "pdf", "html"] : [];
+  const supported = tool === "write_document" ? ["docx", "xlsx"] : tool === "edit_document" ? ["docx", "docm", "xlsx", "xlsm"] : tool === "create_artifact" ? ["pptx", "pdf", "html"] : [];
   return supported.includes(format) ? format : undefined;
 }
 

@@ -503,6 +503,37 @@ test("the filtered list is exported to CSV and Excel, with no formula", async ()
   assert.match(approval_text, /Save as .*new\.csv\nstatus: open$/);
 });
 
+test("a destination that changes while the approved update is prepared is left alone", async () => {
+  const path = file("update-race.ckl", twoStigs());
+  for (const before of [null, twoStigs()]) {
+    const output_path = here(`update-race-${before ? "old" : "new"}.ckl`);
+    if (before) writeFileSync(output_path, before);
+    const args = { path, output_path, overwrite: true, changes: [{ rule: "V-100", status: "open", comments: "Seen" }] };
+    assert.equal((await feature.assess.checklist_update(args, { headless: false }))?.blocked, undefined);
+    feature.definitions.find((tool) => tool.function.name === "checklist_update").approvalDetail(args, {});
+    const running = checklist_update(args, { headless: () => false });
+    writeFileSync(output_path, "second");
+    const result = await running;
+    assert.match(result.error, /destination changed/);
+    assert.equal(result.not_executed, true);
+    assert.equal(readFileSync(output_path, "utf8"), "second");
+  }
+});
+
+test("a destination that changes while the export is prepared is left alone, also without an approval", async () => {
+  const path = file("export-race.ckl", twoStigs());
+  for (const before of [null, "first"]) {
+    const output_path = here(`race-${before}.csv`);
+    if (before) writeFileSync(output_path, before);
+    const running = checklist_export({ path, output_path, overwrite: true }, { featureStates: {} });
+    writeFileSync(output_path, "second");
+    const result = await running;
+    assert.match(result.error, /destination changed/);
+    assert.equal(result.not_executed, true);
+    assert.equal(readFileSync(output_path, "utf8"), "second");
+  }
+});
+
 // --- In the agent ------------------------------------------------------------
 
 async function ask(name, args, { answer = () => true, message = "Look at the checklist.", ...dependencies } = {}) {

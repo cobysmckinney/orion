@@ -32,6 +32,22 @@ export function destinationRefusal(args, target) {
   return "The destination changed or could not be checked during approval. Review the file again. Nothing was saved.";
 }
 
+// The destination of a file that takes a while to build, held from the start
+// of the work. find() resolves it as it is now, or throws. Call recheck()
+// just before saving: what is there must still be what was there at the
+// start, and what was reviewed, even when it may be replaced.
+export function holdDestination(args, find) {
+  const reviewedTarget = () => {
+    const target = find(), refusal = destinationRefusal(args, target);
+    if (refusal) throw new Error(refusal);
+    return target;
+  };
+  const target = reviewedTarget(), held = snapshot(target);
+  return { target, recheck() {
+    if (!isDeepStrictEqual(snapshot(reviewedTarget()), held)) throw new Error("The destination changed while the file was being prepared. Nothing was saved.");
+  } };
+}
+
 // { writePath, previous } for an existing `path`, or throws through `refuse`.
 // protectionOf(writePath): why it is protected, or "". isKind(writePath):
 // whether the file is of the kind being written, named by `extension`.
@@ -87,8 +103,9 @@ export function writeFileBytesSync(target, bytes, previous) {
   return previous ? retryBusyFileSync(write) : write();
 }
 
-export function writeDocumentBytes(target, bytes, previous, signal) {
-  return retryBusyFile(() => atomicWriteFile(target, bytes, previous), signal, previous ? RETRY_MS : []);
+// sharedAs: see atomicWriteFile.
+export function writeDocumentBytes(target, bytes, previous, signal, sharedAs) {
+  return retryBusyFile(() => atomicWriteFile(target, bytes, previous, sharedAs), signal, previous ? RETRY_MS : []);
 }
 
 // What to tell the model when writing a built file failed. `busy` is the
