@@ -1,5 +1,5 @@
 // Moving Gizmo's data to another computer: node src/main.js export <folder>
-// and import <folder> (also Settings, Data and transfer).
+// and import <folder> (also Settings, Data).
 //
 // The export is a plain folder (no archive format): edith-export.json, which
 // says what it holds, and edith-data/ with a fixed allowlist of ~/.edith
@@ -530,7 +530,7 @@ function redoList(imported, keysIncluded, home, unusable = []) {
     const folder = transferFolder(home);
     const active = savedActiveTasks(folder);
     if (active && schedulingOn(folder)) redo.push(`${tasksOn(active)} Both computers will run ${active === 1 ? "it" : "them"}. Turn off scheduling on the old computer once you've moved.`);
-    else if (active) redo.push(`${tasksOn(active)} Scheduling is off on this computer, so nothing starts here. When you've turned it off on the old one, turn on Run scheduled tasks in Settings, Behavior.`);
+    else if (active) redo.push(`${tasksOn(active)} Scheduling is off on this computer, so nothing starts here. When you've turned it off on the old one, turn on Run scheduled tasks in Settings, Bots and automation.`);
     for (const job of missingJobFolders(home)) redo.push(`Scheduled task ${job}: that folder does not exist here; edit or recreate the task.`);
   }
   redo.push("Download the dictation model again in Settings if you used dictation.");
@@ -809,7 +809,7 @@ export const TRANSFER_USAGE = [
   "  --with-keys  also copy your API keys. They are saved there in plain text: keep the folder private.",
   `import copies an export into ${DATA_DIR_LABEL} on this computer. Close Gizmo first.`,
   `  --replace    replace data Gizmo already has here (it is moved aside into ${DATA_DIR_LABEL}/import-backup-*)`,
-  "  --scheduling-off  start no scheduled task here until you turn on Run scheduled tasks in Settings, Behavior",
+  "  --scheduling-off  start no scheduled task here until you turn on Run scheduled tasks in Settings, Bots and automation",
 ].join("\n");
 
 const formatSize = (bytes) => (bytes >= 1_048_576 ? `${(bytes / 1_048_576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
@@ -832,7 +832,7 @@ export function runTransfer(mode, args = [], options = {}) {
       write([`Exported to ${written}:`, ...manifest.categories.map((entry) => `  ${CATEGORIES.find((category) => category.id === entry.id).label}  (${entry.files} ${entry.files === 1 ? "file" : "files"}, ${formatSize(entry.bytes)})`),
         "", withKeys ? "Any API keys in this export are in plain text. Keep this folder private and delete it once imported."
           : `API keys were left out${removedKeys.length ? ` (${removedKeys.join(", ")})` : ""}. Add --with-keys to include them.`,
-        ...(activeTasks ? ["", `${tasksOn(activeTasks)} ${BOTH_RUN}`, "To turn it off: Settings, Behavior, Run scheduled tasks, or /config SCHEDULER_ENABLED 0."] : []),
+        ...(activeTasks ? ["", `${tasksOn(activeTasks)} ${BOTH_RUN}`, "To turn it off: Settings, Bots and automation, Run scheduled tasks, or /config SCHEDULER_ENABLED 0."] : []),
         "", "Not in the export:", ...manifest.not_moved.map((line) => `  ${line}`)].join("\n"));
       return 0;
     }
@@ -852,7 +852,7 @@ export function runTransfer(mode, args = [], options = {}) {
   }
 }
 
-// Settings, Data and transfer. The folders come from dialogs in the main
+// Settings, Data. The folders come from dialogs in the main
 // process; these return plain views.
 
 // Exports into a new folder inside parent ("Gizmo export 2026-11-27").

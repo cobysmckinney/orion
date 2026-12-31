@@ -257,7 +257,7 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   overwritten: it is set aside as <file>.unreadable-<time> (a conversation
   moves to sessions/unreadable), config-class stores are restored from
   <file>.bak, and it is reported as `store_unreadable` with the store's name
-  only. Settings, Data and transfer counts unreadable conversations.
+  only. Settings, Data counts unreadable conversations.
   Each bot’s settings report when schedule.json was set aside.
   Channel switches: a beta user who switches back to stable runs older code
   on newer data. Writers keep top-level fields they do not know, format

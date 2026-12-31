@@ -23,16 +23,18 @@ Start by messaging **Gizmo**. You can use this one bot for everything. If you wa
 - Choose **Skills** in the sidebar to search a bot’s [installed and available skills](skills-and-subagents.md#optional-skills). Choose **Add skill** to teach or import one. Manage [shared accounts](connected-apps.md) and scheduled access in **Settings → Accounts**.
 - **Help** and **Settings** sit above the update notice. Use the back arrow, Escape or Ctrl+W to return.
 
-Use **Find a setting** in **Settings**. Try “notifications”, “schedule”, “backup” or a key such as `MAX_WORKING_CHATS`. Press Enter for the first match, use the arrow keys to pick another or press Escape to clear your search. Search jumps directly to common controls and includes Advanced settings. The search uses a built-in list of names and terms. Saved values stay out of the search.
+Use **Find a setting** in **Settings**. Try “notifications”, “schedule”, “backup” or a key such as `MAX_WORKING_CHATS`. Press Enter for the first match, use the arrow keys to pick another or press Escape to clear your search. Search jumps directly to common controls, including folded ones, and still finds a page by the name it had before Settings was regrouped. The search uses a built-in list of names and terms. Saved values stay out of the search.
 
-- **General** changes the theme, avatar motion, text size, notifications, dictation and what happens when you close the window.
-- **Data and transfer** shows storage totals and includes **Move to another computer**. Use **Export…** to save your setup, then **Import…** on the destination computer to review what will change. Both computers run the scheduled tasks that are on, so turn off scheduling on the old one after the move or import with scheduling off.
-- **Rules** controls which actions require your approval and which to block.
-- **AI model** manages providers, the default model, Claude Code and context windows Gizmo cannot detect.
+- **General** changes the theme, avatar motion, text size, notifications, dictation, what happens when you close the window, when idle conversations finish and whether replies show their usage.
+- **AI model** manages providers, the default model, Claude Code and context windows Gizmo cannot detect. Expand **Advanced** at the end for message history, token counts and prices.
+- **Bots and automation** lets you pause all scheduled tasks, change the default limit of eight concurrent tasks, choose what bots do while Gizmo is idle and set how Gizmo learns. Pausing schedules leaves your bots available for messages.
 - **Accounts** lets you [connect apps](connected-apps.md), see what Gizmo can read, choose which accounts scheduled work may use and disconnect them. [GitHub CLI accounts](guide/getting-started.md#connect-github) are shared with your terminal.
+- **Permissions** controls which actions require your approval and which to block.
+- **Extensions** holds subagents, custom tools and the web search service.
+- **Data** shows storage totals and includes **Move to another computer**. Use **Export…** to save your setup, then **Import…** on the destination computer to review what will change. Both computers run the scheduled tasks that are on, so turn off scheduling on the old one after the move or import with scheduling off.
 - **Updates** shows the running release, notes, channel and automatic updates.
 
-Expand **Advanced** for **Behavior**, **Model details**, **Web search** and **Extensions**. **Behavior** lets you pause all scheduled tasks, change the default limit of eight concurrent tasks, set how Gizmo learns and show usage under replies. Pausing schedules leaves your bots available for messages.
+**Bot notifications** in **General** alerts you when a bot finishes, follows up or needs you while Gizmo is in the background. You also get an alert if a task fails while a page or panel covers the chat.
 
 Use the arrow keys, Home or End to move between tabs. If Gizmo detects a problem in `~/.orion/config`, a dot appears on **Settings** and a warning explains what needs attention. The window never receives saved API keys.
 
@@ -96,7 +98,7 @@ Gizmo saves progress automatically. For conversations with Gizmo, choose **⋯ �
 
 **Rename conversation** changes the title. **Finish** saves the conversation in History and closes its browser tabs. Undo brings the conversation back without its tabs. A **Finish this conversation** suggestion under a reply does the same thing if you confirm. Opening another chat, History, Settings or Usage leaves the conversation open. **Delete conversation** removes the saved conversation after confirmation. Files you saved in your folders stay there. See [Automatic recovery](context-and-recovery.md#automatic-recovery).
 
-In **Settings → Behavior**, you can turn off Finish suggestions and choose when idle conversations move to Done. The default is seven days. Choose **Never** to disable idle cleanup. Gizmo skips the current chat, specialists, kept conversations, drafts, unread replies, active requests and chats waiting on you.
+In **Settings → General**, you can turn off Finish suggestions and choose when idle conversations move to Done. The default is seven days. Choose **Never** to disable idle cleanup. Gizmo skips the current chat, specialists, kept conversations, drafts, unread replies, active requests and chats waiting on you.
 
 Help (at the foot of the sidebar, or `/help` and `/docs`) opens on a home page: a search box, six "How do I…" cards (ask for research, use a website, check my inbox each morning, teach it a procedure, undo something, what it can and cannot see), the other short guides, then Reference (commands, keyboard shortcuts and this manual by topic) and, folded at the end, the pages for administrators and developers. Type to narrow the topics and headings; **Help home** brings the home page back. The guides are the files in [docs/guide](guide/README.md).
 
@@ -110,13 +112,13 @@ To switch models, select the bot’s name above the conversation, then select th
 
 Use **+ → Attach files…** in the message box, drop files on it, or paste an image. Text files up to 20,000 characters are included in the message; images are shown to the model with it; every file is copied to `~/.orion/attachments` (day folders older than 90 days are removed).
 
-The microphone in the message box turns your speech into a draft on this computer once you download the dictation model. Review or edit the draft before sending it. Your model provider receives the message you send.
+The microphone in the message box turns your speech into a draft on this computer once you download the dictation model. Review or edit the draft before sending it. Your model provider receives the message you send. In **Settings → General → Dictation**, choose the microphone, stop automatically after a pause or leave out filler words. Gizmo removes um, uh, er and hmm and keeps words such as like and so.
 
 If a send fails, the unsent message stays separate from the new draft in that chat. So does a message Gizmo hands back while you are writing another one. **Retry** sends the original text with its files and invited bots. **Restore** puts it back into an empty message box for editing. **Discard** removes only that unsent message and its staged files. Resolve any unsent messages before closing the chat or restarting Gizmo.
 
 **Restart** and **Try again** for an update bring back the open chat's draft, including a queue or side question choice. If the draft had files, attach them again or choose **Continue without files** before sending. Finish or clear drafts in other chats first. In the tray, an automatic restart waits for all drafts to clear.
 
-For steps that need your approval, a card appears above the message box. Select the **Review rules** shield in the message box to open **Settings → Rules** and set limits. See [how approvals work](approvals.md).
+For steps that need your approval, a card appears above the message box. Select the **Review rules** shield in the message box to open **Settings → Permissions** and set limits. See [how approvals work](approvals.md).
 
 ## Working in a folder
 
@@ -166,9 +168,9 @@ Copy under a reply, a run report or your own message copies its Markdown. **⋯ 
 
 Open **⋯ → Run details** in the chat header for the live log, context window, token usage and debug packs. "Show reasoning in replies" there (or `/thinking`) opens reasoning by default. Debug packs save themselves when something fails. Save snapshot adds one now and Open shows `~/.orion/debug` (see [Troubleshooting](troubleshooting.md)).
 
-Choose **Usage** in the sidebar for totals across your work. Turn on **Show usage and cost** in **Settings → Advanced → Behavior → Replies** to see token counts under replies and a session total below **Run details** in the chat menu. This setting starts off.
+Choose **Usage** in the sidebar for totals across your work. Turn on **Show usage and cost** in **Settings → General → Conversations** to see token counts under replies and a session total below **Run details** in the chat menu. This setting starts off.
 
-Add token prices in **Settings → Advanced → Model details** for estimates. A dash means some requests in the total had no prices. A complete estimate of zero shows $0.00. The `/usage` command shows tokens for the last request, the conversation, today and the last 7 and 30 days, including the cached share. Daily totals are kept in `~/.orion/usage.json`.
+Add token prices in **Settings → AI model → Advanced** for estimates. A dash means some requests in the total had no prices. A complete estimate of zero shows $0.00. The `/usage` command shows tokens for the last request, the conversation, today and the last 7 and 30 days, including the cached share. Daily totals are kept in `~/.orion/usage.json`.
 
 ## Gizmo's browser
 

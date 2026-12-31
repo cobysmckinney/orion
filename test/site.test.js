@@ -1269,6 +1269,12 @@ test("demo shortcuts open the selected bot’s Tasks and Help without replaying 
   await assert.rejects(api.chats.submit(chatId, "/schedule remove 1"), /unavailable in the demo/);
 });
 
+test("a Help link to a page the demo leaves out says so instead of failing", async () => {
+  const { api } = createDemoBackend(recording);
+  assert.match((await api.help.topic("bots-and-schedules")).markdown, /The desktop app opens this part of its manual/);
+  assert.equal((await api.help.topic("commands")).title, "Commands");
+});
+
 test("every demo scenario replays into the renderer's store and finishes", async () => {
   for (const scenario of SCENARIOS) {
     const { chat, store: current, api } = await play(scenario.request, "approve");

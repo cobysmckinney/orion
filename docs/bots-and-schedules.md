@@ -12,7 +12,7 @@ Choose **Mark done** or **Remove** to stop just that item’s automatic follow-u
 
 ## Choose what happens while Gizmo is idle
 
-Open **Settings → Behavior → When Gizmo is idle**. On a new installation, or after an update if you have never chosen, Gizmo stays **Quiet**. The chat offers **Review options** and **Keep quiet**. Opening the preview gives no permission. Your saved choices and individual mutes still apply.
+Open **Settings → Bots and automation → When Gizmo is idle**. On a new installation, or after an update if you have never chosen, Gizmo stays **Quiet**. The chat offers **Review options** and **Keep quiet**. Opening the preview gives no permission. Your saved choices and individual mutes still apply.
 
 - **Quiet** leaves your timers, file triggers, reply watches and other requested work in place. It stops unsolicited checks and private work.
 - **Suggestions** lets a bot ask the model whether to message you. The bot can use recent conversation, assignments, notes and tasks awaiting review.
@@ -31,7 +31,7 @@ While the desktop app is running, including in the tray, an idle bot can use a s
 - A bot can consider its latest exchange, assignment and notebook, names of new files directly in a folder you chose to watch, and the name and status of a task that still needs review an hour later. The decision uses no tools. It skips shared folders, file contents, saved reports and mailboxes.
 - These checks use your configured model and can incur usage charges. All bots together get up to 16 checks and four follow-ups in 24 hours. Each bot can send at most two, at least four hours apart. Automatic work counts toward these limits. A bot can choose to revisit something for up to 14 days.
 - A due check can wait for a busy provider. Gizmo tries again when there’s room and checks for changes in the conversation and your settings before posting. Waiting uses none of the 16 checks. An interrupted request still counts.
-- Choose a bot’s name above the chat and turn off **Activity → Automatic follow-ups** to mute it. Choose **Quiet** in **Settings → Behavior** to mute all bots. These choices leave your explicit schedules and triggers alone. Pausing scheduled tasks also pauses automatic follow-ups.
+- Choose a bot’s name above the chat and turn off **Activity → Automatic follow-ups** to mute it. Choose **Quiet** in **Settings → Bots and automation** to mute all bots. These choices leave your explicit schedules and triggers alone. Pausing scheduled tasks also pauses automatic follow-ups.
 - **Settings → General → Bot notifications** controls desktop alerts. Follow-up alerts appear only while Gizmo is in the background, between 8 a.m. and 9 p.m. local time. The message itself stays in the chat.
 
 ## When a bot takes action on its own
@@ -59,7 +59,7 @@ The bot can create and check up to five new files in **Work**. It can save text,
 
 All bots together can start up to two automatic actions in 24 hours, at most one per bot. A specialist run can use additional model requests and send the relevant document text to your configured model. If you start chatting just as a draft is saved, Gizmo can show you the file when the chat is idle again. If Gizmo can’t confirm how an action ended, it won’t repeat that action automatically.
 
-For messages only, turn off **Activity → Automatic actions** for one bot or choose **Suggestions** in **Settings → Behavior** for all bots. Turning follow-ups off also pauses automatic actions.
+For messages only, turn off **Activity → Automatic actions** for one bot or choose **Suggestions** in **Settings → Bots and automation** for all bots. Turning follow-ups off also pauses automatic actions.
 
 If you edit a bot’s instructions, pause it or turn off its automatic actions before you open a finished report, Gizmo keeps that report out of the chat, and the bot can’t quote it there. To read it, choose the bot’s name above the chat, then **Activity → Run reports**. Renaming the bot doesn’t hold anything back.
 
@@ -90,7 +90,7 @@ In **Bot settings**, you can switch between **Profile**, **Skills**, **Memory** 
 
 Specialists also have **Use as a template** and **Delete**. A template lets you edit the original’s instructions, specialty and appearance before saving. Check the instructions for private details. The new bot gets a separate folder and browser profile. Messages, files, notebook entries, trackers, personal skills, memory, permissions and schedules stay with the original.
 
-**Create quiet bot** starts the copy on demand in Ask mode. Choose its name above the chat and open **Activity** to allow **Automatic follow-ups**. That gives the bot permission to message you first about new work. To let it do private work too, turn on **Automatic actions** separately. The switch changes the on-demand bot from Ask to Auto. Both switches need the matching choice in **Settings → Behavior → When Gizmo is idle**, where you can also choose to watch the new folder. Earlier files and the copied assignment stay out of automatic work.
+**Create quiet bot** starts the copy on demand in Ask mode. Choose its name above the chat and open **Activity** to allow **Automatic follow-ups**. That gives the bot permission to message you first about new work. To let it do private work too, turn on **Automatic actions** separately. The switch changes the on-demand bot from Ask to Auto. Both switches need the matching choice in **Settings → Bots and automation → When Gizmo is idle**, where you can also choose to watch the new folder. Earlier files and the copied assignment stay out of automatic work.
 
 ## Keep a tracker across chats
 
@@ -148,7 +148,7 @@ If you type the start of a name like **All Sales & Ops**, Gizmo pauses sending a
 
 The lead bot and guests in their first post can ask a specialist to help with a part of the task. For example, Inbox might ask “@Calendar, is Tuesday at noon free?” Only the first handle at the start of a bot’s post can invite someone. You choose groups yourself.
 
-By default, Gizmo shows you who would join and the question. Choose **Allow once** for this request or **Don’t allow** to continue without that guest. To skip future prompts, choose **Always allow… → Always allow for all bots**. After the guest replies successfully, lead bots and guests can invite other bots automatically in any desktop chat, including bots you create later. To ask again, open **Settings → Rules** and remove **Bot invitations**. Blocks and required reviews still apply.
+By default, Gizmo shows you who would join and the question. Choose **Allow once** for this request or **Don’t allow** to continue without that guest. To skip future prompts, choose **Always allow… → Always allow for all bots**. After the guest replies successfully, lead bots and guests can invite other bots automatically in any desktop chat, including bots you create later. To ask again, open **Settings → Permissions** and remove **Bot invitations**. Blocks and required reviews still apply.
 
 Guests see your message and the board posts. Each guest uses its own instructions and notebook. It can use read-only web search, public pages and Microsoft 365 where connected. It cannot use your browser, change a file or send mail. The board runs inside Gizmo and uses your configured model service. Except when you choose **Invite everyone**, the four-guest limit includes bots added along the way. Each bot can contribute once and reply once. For example, Writing can ask Calendar for a date and use the answer to finish the email. Asking several bots can take more time and use more model requests.
 
@@ -195,7 +195,7 @@ Open **Skills** for that lead and expand a name under **Group workflows** to rea
 
 ### Earlier agreements
 
-Gizmo no longer starts idle conversations, reserves learning requests for them or gives bots roles from an earlier agreement. Open **Settings → Data and transfer → Earlier bot agreements** to inspect saved or suggested roles from an older version. A substitute name protects sensitive or missing profiles. Choose **Forget pair** and confirm to remove only that pair’s roles and history. This also works with learning off.
+Gizmo no longer starts idle conversations, reserves learning requests for them or gives bots roles from an earlier agreement. Open **Settings → Data → Earlier bot agreements** to inspect saved or suggested roles from an older version. A substitute name protects sensitive or missing profiles. Choose **Forget pair** and confirm to remove only that pair’s roles and history. This also works with learning off.
 
 ## Customize a face
 
@@ -337,7 +337,7 @@ If Gizmo quits while checking a source, it can keep watching when it restarts. I
 
 In **Tasks**, expand the trigger to see **Last checked**, **Last match** and any files waiting at the last check. **Pause** stops future checks. A run already under way can finish. If you pause all scheduling before a file or Linear task reaches the model, its match goes back to waiting and you can include it when you resume. To change the source or instructions, create a new trigger. Deleting the old trigger removes its saved reports. There’s no **Run once in background** for a trigger.
 
-Pausing a trigger in **Tasks** and pausing all scheduling in **Settings → Behavior** or the tray give you the same choice when you resume. If both are paused, the last switch you turn back on decides what happens. Closing Gizmo without pausing still lets it pick up new matches when it restarts.
+Pausing a trigger in **Tasks** and pausing all scheduling in **Settings → Bots and automation** or the tray give you the same choice when you resume. If both are paused, the last switch you turn back on decides what happens. Closing Gizmo without pausing still lets it pick up new matches when it restarts.
 
 - **Resume from now** is the default. It skips matches already waiting, including files still copying. New arrivals after you confirm count even before the next check. The terminal commands `/schedule resume` and `/config SCHEDULER_ENABLED 1` also skip waiting matches.
 - **Review missed items** lists matching filenames, mail headers, Linear issue keys and statuses, or task outcomes before you include them. For example, if one invoice arrived, check its name and folder, then choose **Include listed files** to let the saved task process it once it finishes copying. A listed file may still be copying while you decide. A file overwritten in place counts as the same file, so its contents can differ from when you reviewed it. If a file got smaller, was replaced by another one or is gone, review the list again. The task may create or change files. **Ping me** gives an alert instead. **Cancel** leaves work paused.
@@ -363,7 +363,7 @@ Version 6.4 can’t run tasks with a last day, event triggers, reply watches or 
 
 ### When tasks run
 
-The terminal and desktop app both run the scheduler. Turn off **Run scheduled tasks** in **Settings → Behavior** or set `SCHEDULER_ENABLED=0` to pause all schedules. **Run once in background** is unavailable while scheduling is off. You can still message your bots. After travel, calendar schedules follow your current time zone and skip any slot that has already run.
+The terminal and desktop app both run the scheduler. Turn off **Run scheduled tasks** in **Settings → Bots and automation** or set `SCHEDULER_ENABLED=0` to pause all schedules, triggers and idle work. Tasks already running can finish. **Run once in background** is unavailable while scheduling is off. You can still message your bots. After travel, calendar schedules follow your current time zone and skip any slot that has already run.
 
 When you turn scheduling back on, **Resume from now** skips overdue runs and queued **Run once in background** requests. A missed one-time task stays paused. To catch up, choose **Review missed items** in the desktop app. Check the names and due times, then choose **Run listed tasks once**. A task that missed several intervals runs just once. A missed automatic run still expires after **Last day**. An individually paused task stays paused until you resume it in **Tasks**. Choose a new time or **Run once in background** for a one-time task whose time has passed.
 

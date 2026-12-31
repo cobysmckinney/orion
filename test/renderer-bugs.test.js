@@ -846,7 +846,7 @@ test("the scheduler reports its status without offering to switch sign-in (#672c
     assert.doesNotMatch(markup(SchedulerLine, { ...options, scheduler }), /background-offer/);
   }
   const paused = markup(SchedulerLine, { ...options, scheduler: { enabled: false } });
-  assert.match(paused, /Settings, Behavior/);
+  assert.match(paused, /Settings, Bots and automation/);
   assert.match(paused, /can still message/);
 });
 

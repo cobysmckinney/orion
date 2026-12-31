@@ -426,7 +426,7 @@ async function onBotDeleted(id) {
   sendEvent({ type: 'schedule-changed' });
 }
 
-// How often idle chats are checked for automatic Done (Settings, Behavior).
+// How often idle chats are checked for automatic Done (Settings, General).
 const AUTO_DONE_CHECK_MS = 60 * 60 * 1000;
 let autoDoneTimer = null;
 

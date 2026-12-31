@@ -34,7 +34,7 @@ export const TOUR_STEPS = [
   { id: 'panel', since: '27.1.0', newsOnly: true, area: 'chat', target: '#browser-toggle', title: 'Browse alongside your bot',
     body: 'Open Browser to watch or take over a page. The bot’s name shows whose tabs you’re looking at. Right-click the bot and choose Folder and browser profile to manage its local folder and website sign-ins.' },
   { id: 'settings-regrouped', since: '27.1.0', newsOnly: true, area: 'sidebar', target: '#settings', title: 'Find a setting',
-    body: 'Search for a setting by name. Use Behavior to set limits for all bots. Open Updates for release notes and restart when you’re ready.' },
+    body: 'Search for a setting by name. Use Bots and automation to set limits for all bots. Open Updates for release notes and restart when you’re ready.' },
   { id: 'composer', since: BASELINE, area: 'chat', target: '#composer', title: 'Tell your bot what you need',
     body: 'Try “What needs my attention today?” Use + to attach a file, type @ to invite another bot or type / for commands.' },
   { id: 'conversation', since: BASELINE, area: 'chat', target: '#conversation', title: 'Follow the work',

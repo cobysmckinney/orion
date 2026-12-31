@@ -38,7 +38,7 @@ function FollowUpSetting({ bot, scheduler, onPreferences, onClose, allow, saving
   const { automaticFollowUps, mutedFollowUps = [], automaticActions, mutedActions = [] } = usePreferences();
   const paused = bot.runsDisabled || scheduler?.runsDisabled ? 'Paused by your administrator.'
     : bot.enabled === false && (!bot.quiet || bot.schedule) ? bot.starter ? 'Follow-ups are off. The briefing has its own schedule.' : 'This bot is paused.'
-    : automaticFollowUps !== true ? 'Quiet for all bots in Settings → Behavior.'
+    : automaticFollowUps !== true ? 'Quiet for all bots in Settings → Bots and automation.'
     : scheduler?.enabled === false ? 'Paused while scheduled tasks are off.' : '';
   const follows = !paused && !bot.quiet && !mutedFollowUps.includes(bot.id);
   const reviewActions = bot.quiet === false && !bot.schedule && !bot.scope && bot.approvalMode === 'ask';
@@ -50,7 +50,7 @@ function FollowUpSetting({ bot, scheduler, onPreferences, onClose, allow, saving
       onChange={enabled => bot.quiet ? allow('allow-follow-ups') :
         onPreferences({ mutedFollowUps: enabled ? mutedFollowUps.filter(id => id !== bot.id) : [...mutedFollowUps, bot.id] })} />
     <Toggle id="bot-automatic-actions" label="Automatic actions"
-      description={!follows ? 'Requires automatic follow-ups.' : automaticActions !== true ? 'Off for all bots in Settings → Behavior.'
+      description={!follows ? 'Requires automatic follow-ups.' : automaticActions !== true ? 'Off for all bots in Settings → Bots and automation.'
         : reviewActions ? 'Switch this bot from Ask to Auto to let it save drafts' + (bot.computer?.ownFolder ? ' and do private work within its folder choices.' : '.')
         : bot.approvalMode === 'ask' ? 'This bot’s permissions only allow messages.'
         : bot.computer?.ownFolder && !bot.schedule ? 'Let this bot decide whether to work on new documents within its folder choices. File triggers take priority. For repeatable work, choose New event trigger.'

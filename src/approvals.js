@@ -113,11 +113,11 @@ function readStoredApprovals(path) {
     const kept = incident.kept ? ` The file is kept as ${incident.kept}.` : "";
     warnings.unshift(`approvals.json could not be read (${problem ?? "damaged"}). ${using}${kept}`);
   }
-  if (recovering) warnings.push("Tools are blocked. Review the recovery rule in Settings, Rules.");
+  if (recovering) warnings.push("Tools are blocked. Review the recovery rule in Settings, Permissions.");
   if (invalid) {
     // Keep every original entry editable, including the broken one. A valid
     // allow must never win simply because a block could not be compiled.
-    warnings.push("Tools are blocked until you fix or remove the invalid rules in Settings, Rules.");
+    warnings.push("Tools are blocked until you fix or remove the invalid rules in Settings, Permissions.");
     return { data, intact, warnings, rules: [blockAll()] };
   }
   return { data, intact, warnings, rules };
@@ -234,7 +234,7 @@ export function parseRules(value) {
   if (problems.length > MAX_RULE_WARNINGS) warnings.push(`approvals.json: ${problems.length - MAX_RULE_WARNINGS} more rules ignored for problems like these.`);
   if (allowRules > MAX_ALLOW_RULES) {
     warnings.push(`approvals.json has ${allowRules} allow rules; only the first ${MAX_ALLOW_RULES} are read, so the last ${allowRules - MAX_ALLOW_RULES} are ignored `
-      + "and what they allowed asks again. Block and ask rules are all read. Remove allow rules you no longer need in Settings, Rules.");
+      + "and what they allowed asks again. Block and ask rules are all read. Remove allow rules you no longer need in Settings, Permissions.");
   }
   return { rules, warnings, invalid: problems.length > 0 };
 }
@@ -552,7 +552,7 @@ function pathAlwaysAllowRule(tool, workspace) {
     return { tool: tool.name, path: `${literalGlob(folder)}/**`, decision: "allow" };
   }
   if (paths.length === 1) return { tool: tool.name, path: literalGlob(paths[0]), decision: "allow" };
-  throw new Error("it reaches outside the working folder, and one rule cannot name both paths. A rule for more can be added in Settings, Rules.");
+  throw new Error("it reaches outside the working folder, and one rule cannot name both paths. A rule for more can be added in Settings, Permissions.");
 }
 
 // The narrowest useful rule for "always allow": one exact shell command in
@@ -650,7 +650,7 @@ function addingRule(rule) {
     // The new rule goes first; one allow rule more than are read would push the
     // last one out of effect.
     if (rule.decision === "allow" && kept.filter((existing) => existing?.decision === "allow").length >= MAX_ALLOW_RULES) {
-      throw new Error(`approvals.json already has ${MAX_ALLOW_RULES} allow rules, the most that are read. Remove ones you no longer need in Settings, Rules.`);
+      throw new Error(`approvals.json already has ${MAX_ALLOW_RULES} allow rules, the most that are read. Remove ones you no longer need in Settings, Permissions.`);
     }
     return [rule, ...kept];
   };

@@ -5403,7 +5403,7 @@ try {
     await js(control + '.focus()');
     await key({ key: name }, control);
   };
-  assert.equal(await js("[...document.querySelectorAll('.settings-tabs [role=tablist]')].map(list => list.querySelectorAll('[role=tab]').length).join()"), '6,4');
+  assert.equal(await js("[...document.querySelectorAll('.settings-tabs [role=tablist]')].map(list => list.querySelectorAll('[role=tab]').length).join()"), '8');
   await tabKey('general', 'ArrowDown');
   await until("document.activeElement?.id === 'settings-tab-models' && !!document.querySelector('#settings-providers')");
   assert.equal(await js("!!document.querySelector('#settings-tab-bots, #settings-tab-usage, #settings-tab-safety')"), false);
@@ -5416,15 +5416,21 @@ try {
   await until(settingsField + ".value === '' && !!document.getElementById('settings-panel-models')");
   await fill(searchSettings, 'token price');
   await key({ key: 'Enter' }, settingsField);
-  await until("document.activeElement?.id === 'settings-prices-title' && document.querySelector('.settings-tabs details').open");
+  await until("document.activeElement?.id === 'settings-prices-title' && document.querySelector('#settings-panel-models .settings-more').open");
   // An earlier installation can still inspect and forget a pair.
   const { CONFIG_DIR } = await import('../src/constants.js');
   oldRoles(CONFIG_DIR, [['main', 'b1b1b1b1']]);
-  await tabKey('model-details', 'ArrowUp');
+  await tabKey('models', 'ArrowDown');
   await until("document.activeElement?.id === 'settings-tab-behavior' && !!document.querySelector('#settings-panel-behavior [data-setting=MAX_WORKING_CHATS]')");
   assert.equal(await js("!!document.querySelector('[data-setting=RECOVERY_ENABLED], [data-setting=CONFIRM_TOOLS], [data-setting=AGENTS_ENABLED]')"), false);
   assert.equal(await js("window.orion.getSettings().then(value => value.recoveryEnabled === false)"), false);
   await shot('settings-behavior');
+  // A setting's Help link opens the manual with the heading it names in view.
+  await clickBot('#settings-automatic-work .settings-link');
+  const helpHeading = "[...document.querySelectorAll('.help-article :is(h2, h3, h4)')].find(node => node.textContent.trim() === 'Choose what happens while Gizmo is idle')";
+  await until(`${helpHeading}?.getBoundingClientRect().top >= 0 && ${helpHeading}.getBoundingClientRect().top < innerHeight / 2 && document.activeElement === ${helpHeading}`);
+  await js("document.getElementById('settings').click()");
+  await until("!!document.querySelector('#settings-panel-behavior #idle-suggestions')");
   assert.equal(await js("window.orion.preferences().then(view => view.automaticChoiceMade)"), false);
   await clickBot('#idle-suggestions');
   await until("window.orion.preferences().then(view => !view.automaticActions && view.automaticFollowUps)");
@@ -5446,12 +5452,13 @@ try {
   assert.deepEqual(await js("window.orion.learning.legacyRoles()"), []);
   await js("document.getElementById('settings-tab-permissions').click()");
   await until("document.getElementById('settings-tab-permissions')?.getAttribute('aria-selected') === 'true'");
-  await js("document.querySelector('.settings-tabs details').open = false");
   await tabKey('permissions', 'ArrowDown');
-  await until("document.activeElement?.id === 'settings-tab-behavior'");
-  await tabKey('behavior', 'ArrowDown');
-  await until("document.getElementById('settings-tab-model-details')?.getAttribute('aria-selected') === 'true'");
-  await until("!!document.querySelector('#settings-panel-model-details [data-setting=COMPACTION]') && !!document.querySelector('#settings-panel-model-details [data-setting~=PRICE_INPUT_PER_MTOK]')");
+  await until("document.activeElement?.id === 'settings-tab-subagents' && !!document.querySelector('#settings-web-search [data-setting=SEARCH_PROVIDER]')");
+  // Message history and prices are folded at the end of AI model.
+  await clickBot('#settings-tab-models');
+  await until("!!document.querySelector('#settings-panel-models .settings-more:not([open]) [data-setting=COMPACTION]') && !!document.querySelector('#settings-panel-models [data-setting~=PRICE_INPUT_PER_MTOK]')");
+  await clickBot('#settings-panel-models .settings-more > summary');
+  await until("document.querySelector('[data-setting=COMPACTION] select').checkVisibility()");
   await clickBot('.place-nav .show-sidebar');
   await until("!!document.getElementById('sidebar')?.offsetWidth");
   await clickBot('#settings-tab-behavior');
@@ -6047,7 +6054,7 @@ try {
   assert.equal(await js("!!document.querySelector('main[aria-label=Skills] .row[data-skill-name=smoke-steps] .skill-id')"), false);
   // One Learning control, in Settings: the page names the mode and links there.
   assert.equal(await js("!!document.querySelector('main[aria-label=Skills] select')"), false);
-  assert.equal(await js("document.querySelector('main[aria-label=Skills] .learning-mode .settings-link')?.textContent"), 'Settings, Behavior');
+  assert.equal(await js("document.querySelector('main[aria-label=Skills] .learning-mode .settings-link')?.textContent"), 'Settings, Bots and automation');
   await shot('skills');
   await fill('main[aria-label=Skills] .search-field input', 'smoke-steps');
   await until("[...document.querySelectorAll('main[aria-label=Skills] .row')].map(row => row.dataset.skillName).join() === 'smoke-steps'");
@@ -6199,8 +6206,8 @@ try {
   await fill('#input', 'An unsent question');
   await until("!document.getElementById('suggest-finish')");
   await js("document.getElementById('settings').click()");
-  await until("!!document.getElementById('settings-tab-behavior')");
-  await js("document.getElementById('settings-tab-behavior').click()");
+  await until("!!document.getElementById('settings-tab-general')");
+  await js("document.getElementById('settings-tab-general').click()");
   await until("document.getElementById('idle-cleanup')?.value === '7'");
   for (const enabled of [false, true]) {
     await js("document.getElementById('suggest-finish-setting').click()");

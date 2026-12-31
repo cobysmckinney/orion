@@ -700,7 +700,7 @@ test("the offline preview and paused save never inspect accounts, then activatio
   }
   microsoft = { ...connected(), persistent: true };
   writeFileSync(CONFIG_PATH, "SCHEDULER_ENABLED=0\n");
-  await assert.rejects(start(), /Enable “Run scheduled tasks” in Settings → Behavior, then choose Turn on briefing\.$/);
+  await assert.rejects(start(), /Enable “Run scheduled tasks” in Settings → Bots and automation, then choose Turn on briefing\.$/);
   assert.equal(findJob(task.id).enabled, false);
   removeTree(CONFIG_PATH);
   await start();

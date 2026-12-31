@@ -96,7 +96,7 @@ test("the terminal import prints the note, or what turning scheduling back on ta
   const off = terminal("import", [folder, "--scheduling-off"], { home: target });
   assert.equal(off.code, 0);
   assert.doesNotMatch(off.text, /Both computers/);
-  assert.match(off.text, /Scheduling is off on this computer.*Settings, Behavior/);
+  assert.match(off.text, /Scheduling is off on this computer.*Settings, Bots and automation/);
   assert.equal(switchIn(target), "0");
   assert.doesNotMatch(terminal("import", [exported([paused]).folder], { home: place("new") }).text, /Both computers|Scheduling is off/);
   assert.equal(terminal("export", [place("x"), "--scheduling-off"], { home: target }).code, 2);

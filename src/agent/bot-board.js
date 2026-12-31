@@ -502,7 +502,7 @@ async function rememberInvitations(ctx, turn, snapshot, ready, post) {
   if (post.message && current() && ready()) {
     const rule = { tool: ASK, ...INVITE.args, decision: "allow", note: ruleNote("From an approval") };
     try { await addApprovalRuleAsync(rule, undefined, () => current() && ready() && approvalRulesUnchanged(snapshot)); }
-    catch { reason = "Gizmo couldn’t update your rules. Check Settings → Rules."; }
+    catch { reason = "Gizmo couldn’t update your rules. Check Settings → Permissions."; }
   }
   if (!current()) return;
   // Apply the rule immediately, then show the notice after this answer.
@@ -511,7 +511,7 @@ async function rememberInvitations(ctx, turn, snapshot, ready, post) {
   const notify = message => (turn.afterReplyNotices ??= []).push(message);
   // Another chat may already have saved this same permission.
   if (invitationPermission(ctx).decision === "allow") {
-    notify("Automatic bot invitations are on. To be asked again, remove Bot invitations in Settings → Rules.");
+    notify("Automatic bot invitations are on. To be asked again, remove Bot invitations in Settings → Permissions.");
     return;
   }
   if (turn.current.deadline?.expired) reason = "The request ran out of time.";

@@ -7,7 +7,7 @@ import { markup } from "./fixtures/renderer-components.js";
 const { LabsPage, GraduatedPage, GraduatedSettings } = await import("../src/desktop/renderer/LabsSettings.jsx");
 const { SettingsPanel } = await import("../src/desktop/renderer/SettingsPanel.jsx");
 const { ManagedNotice } = await import("../src/desktop/renderer/ManagedNotice.jsx");
-const { shownTabs, linkedTab, labDestinations, settingsPointer } = await import("../src/desktop/renderer/settings-tabs.js");
+const { shownTabs, settingsPlace, labDestinations, settingsPointer } = await import("../src/desktop/renderer/settings-tabs.js");
 
 const trial = { id: "trial", name: "Trial feature", description: "Lets Gizmo try the fixture.", issue: 1537, since: "27.3", review: "2099-01-01", on: true };
 const moved = { id: "moved", name: "Moved feature", description: "Used to be a Lab.", issue: 1, since: "27.3", graduated: { since: "27.4", tab: "general" }, on: false };
@@ -53,9 +53,10 @@ test("a feature that left Labs has its switch on its new tab, where search and o
   assert.doesNotMatch(html, /disabled=""|checked=""|Trial feature/);
   assert.equal(markup(GraduatedPage, { tab: "models", view: { labs: [moved] }, onSet: noop }), "");
   assert.equal(markup(GraduatedSettings, { tab: "models", labs: [moved], onError: noop }), "", "nothing is loaded for a tab without one");
-  assert.equal(linkedTab("labs", "lab-moved", [trial, moved]), "general");
-  assert.equal(linkedTab("labs", "lab-trial", [trial, moved]), "labs");
-  assert.equal(linkedTab("models", "lab-moved", [trial, moved]), "models");
+  const tab = (...link) => settingsPlace(...link, [trial, moved]).tab;
+  assert.equal(tab("labs", "lab-moved"), "general");
+  assert.equal(tab("labs", "lab-trial"), "labs");
+  assert.equal(tab("models", "lab-moved"), "models");
   assert.deepEqual(labDestinations([trial, moved]).map(([tab, anchor]) => [tab, anchor]), [["labs", ""], ["labs", "lab-trial"], ["general", "lab-moved"]]);
   assert.deepEqual(labDestinations([]), []);
 });

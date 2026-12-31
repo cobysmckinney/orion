@@ -4,7 +4,7 @@
 
 Use the desktop app’s **Settings** to change how Gizmo works. Your choices are saved in `~/.orion/config` on every platform. The file has one `KEY=value` per line. Lines starting with `#` are comments. You can also edit it directly. Gizmo checks request limits and other tuning settings before each request.
 
-Gizmo works on its own, saves progress automatically and prevents idle sleep while the desktop app is working. Your display can still turn off or lock. Installed copies start at sign-in. Use **Settings → Behavior** to change the default limit of eight concurrent tasks or pause scheduled tasks. Expand **Advanced** if Behavior is hidden. For actions that require your review, see [Approvals](approvals.md).
+Gizmo works on its own, saves progress automatically and prevents idle sleep while the desktop app is working. Your display can still turn off or lock. Installed copies start at sign-in. Use **Settings → Bots and automation** to change the default limit of eight concurrent tasks or pause scheduled tasks. For actions that require your review, see [Approvals](approvals.md).
 
 Every key is defined once in `src/settings-registry.js` (its type, default and range). `/config` lists the settings that are set and where each comes from (the file or the environment), `/config all` lists every one, `/config <KEY>` explains one and `/config <KEY> <value>` checks and saves it (`/config <KEY> default` removes it). Secrets are never shown there and are set in Settings; the model connection is set with `/model` and Settings, AI model. A key Gizmo does not know (a typo such as `MAX_TOOL_ROUND`) and a value it cannot use are listed in Settings in the desktop app (above every tab, with a dot on the Settings button) and reported once in a terminal chat, naming the likely intended key; the default is used instead.
 
@@ -172,7 +172,7 @@ Sent only when set, and forwarded to Codex and Claude Code where they support it
 
 1 asks the endpoint for token counts at the end of streamed replies (stream_options.include_usage), 0 never does. Unset, each request decides by the endpoint it goes to, because some gateways reject the field.
 
-*Default: 1 for api.openai.com, else 0 · Values: 1 or 0 · Changed in: Settings, Model details*
+*Default: 1 for api.openai.com, else 0 · Values: 1 or 0 · Changed in: Settings, AI model (Advanced)*
 
 ## Tools and approvals
 
@@ -214,7 +214,7 @@ The request budget in characters; when set it is used as it is. Unset, an API en
 
 The model's context window in tokens, for every model. Overrides MAX_CONTEXT_CHARS and the detected window. It becomes characters with the measured characters-per-token ratio (3.5 until measured, never more than 4), keeping 15% (at most 16000 tokens, or MAX_TOKENS) for the reply. /context window `<tokens>` sets one model's window instead.
 
-*Default: none · Values: a whole number from 4000 to 2000000 · Changed in: Settings, Model details*
+*Default: none · Values: a whole number from 4000 to 2000000 · Changed in: Settings, AI model (Advanced)*
 
 ### KEEP_RECENT_MESSAGES
 
@@ -234,19 +234,19 @@ The saved history is never shortened: the model repeats a call when it needs an 
 
 In interactive chats, prepare a shorter view of earlier turns in advance. Model summaries can use an extra paid request. Plain records use no extra requests. Turning this off keeps ordinary compaction at the request and storage limits.
 
-*Default: 1 · Values: 1 or 0 · Changed in: Settings, Model details*
+*Default: 1 · Values: 1 or 0 · Changed in: Settings, AI model (Advanced)*
 
 ### AUTO_COMPACT_TOKENS
 
 Use a prepared summary around this many estimated input tokens, or earlier for a smaller window. At the default on a large window, preparation starts near 250,000 and a ready summary is used near 275,000. This setting does not change the model's actual context limit.
 
-*Default: 275000 · Values: a whole number from 4000 to 2000000 · Changed in: Settings, Model details*
+*Default: 275000 · Values: a whole number from 4000 to 2000000 · Changed in: Settings, AI model (Advanced)*
 
 ### COMPACTION
 
 When older turns must be removed, model asks the model to summarize them (goals, findings, what was done, problems, next steps) and keeps a factual record of requests and tool outcomes beside it; deterministic keeps only that record. If summarizing fails, the record is used.
 
-*Default: model · Values: one of model, deterministic · Changed in: Settings, Model details*
+*Default: model · Values: one of model, deterministic · Changed in: Settings, AI model (Advanced)*
 
 ### REQUEST_TIMEOUT_MS
 
@@ -266,7 +266,7 @@ Retries of a model call after a transient failure. A request for a [corrected Ge
 
 How many requests your bots can work on at once in the desktop app. Changes apply to the next message.
 
-*Default: 8 · Values: a whole number of at least 1 (above 16 counts as 16) · Changed in: Settings, Behavior (Concurrent tasks)*
+*Default: 8 · Values: a whole number of at least 1 (above 16 counts as 16) · Changed in: Settings, Bots and automation (Concurrent tasks)*
 
 ### NOTIFY_CHATS
 
@@ -284,9 +284,9 @@ What closing the window does while tasks are running. Choose ask (the question h
 
 ### SCHEDULER_ENABLED
 
-0 pauses schedules, triggers and idle work in every Gizmo process. You can still message your bots. Turning schedules on keeps your separate idle work choices in Settings, Behavior.
+0 pauses schedules, triggers and idle work in every Gizmo process. You can still message your bots. Turning schedules on keeps your separate idle work choices in Settings, Bots and automation.
 
-*Default: 1 · Values: 1 or 0 · Changed in: Settings, Behavior (Run scheduled tasks)*
+*Default: 1 · Values: 1 or 0 · Changed in: Settings, Bots and automation (Run scheduled tasks)*
 
 ## Learning
 
@@ -294,7 +294,7 @@ What closing the window does while tasks are running. Choose ask (the question h
 
 Auto saves eligible lessons with Undo. Standing instructions proposed from a specialist’s chat still await review unless you explicitly select auto. Suggest puts proposed memories, skills and notebook changes together in each bot’s Skills page. You can also review memories and instructions in Memory. Off stops automatic learning, including notebook reviews after messages. You can still save a workflow yourself when your administrator allows it. Job progress stays with the job. See [Skills and subagents](skills-and-subagents.md).
 
-*Default: auto · Values: one of auto, suggest, off · Changed in: Settings, Behavior (Learn from my work)*
+*Default: auto · Values: one of auto, suggest, off · Changed in: Settings, Bots and automation (Learn from my work)*
 
 ### LEARNING_DAILY_LIMIT
 
@@ -332,25 +332,25 @@ In Auto, Gizmo gets one reminder after this many turns without a memory_save. Se
 
 Where web_search gets results: duckduckgo needs no key, brave and tavily need SEARCH_API_KEY, searxng needs SEARCH_URL.
 
-*Default: duckduckgo · Values: one of duckduckgo, brave, tavily, searxng · Changed in: Settings, Web search*
+*Default: duckduckgo · Values: one of duckduckgo, brave, tavily, searxng · Changed in: Settings, Extensions (Web search)*
 
 ### SEARCH_API_KEY
 
 The key for brave or tavily. It is kept like API_KEY (see Saved API keys above), is read only by Gizmo's own processes, and goes only to the provider it was entered for (SEARCH_KEY_PROVIDER).
 
-*Default: none · Values: text · Changed in: Settings, Web search*
+*Default: none · Values: text · Changed in: Settings, Extensions (Web search)*
 
 ### SEARCH_KEY_PROVIDER
 
 The provider SEARCH_API_KEY was entered for. Settings saves it with the key, and web_search refuses instead of sending the key to another provider. Unset, the key counts as the key of the provider in SEARCH_PROVIDER.
 
-*Default: none · Values: one of duckduckgo, brave, tavily, searxng · Changed in: Settings, Web search (saved with the key)*
+*Default: none · Values: one of duckduckgo, brave, tavily, searxng · Changed in: Settings, Extensions (Web search, saved with the key)*
 
 ### SEARCH_URL
 
 The address of your SearXNG instance, for SEARCH_PROVIDER=searxng.
 
-*Default: none · Values: an http:// or https:// address · Changed in: Settings, Web search*
+*Default: none · Values: an http:// or https:// address · Changed in: Settings, Extensions (Web search)*
 
 ## Microsoft 365
 
@@ -378,18 +378,18 @@ The tenant to sign in to, for guest accounts.
 
 Price per million input tokens, for the cost estimates in /usage and the desktop. Estimates only.
 
-*Default: none · Values: a number from 0 to 10000 · Changed in: Settings, Model details*
+*Default: none · Values: a number from 0 to 10000 · Changed in: Settings, AI model (Advanced)*
 
 ### PRICE_CACHED_INPUT_PER_MTOK
 
 Price per million cached input tokens.
 
-*Default: none · Values: a number from 0 to 10000 · Changed in: Settings, Model details*
+*Default: none · Values: a number from 0 to 10000 · Changed in: Settings, AI model (Advanced)*
 
 ### PRICE_OUTPUT_PER_MTOK
 
 Price per million output tokens.
 
-*Default: none · Values: a number from 0 to 10000 · Changed in: Settings, Model details*
+*Default: none · Values: a number from 0 to 10000 · Changed in: Settings, AI model (Advanced)*
 
 <!-- END GENERATED -->
