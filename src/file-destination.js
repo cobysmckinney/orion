@@ -4,7 +4,8 @@
 // file, one of another kind, something that is not a regular file and a
 // file with several hard links are never replaced. The write itself is
 // atomicWriteFile's (src/file-writes.js), given `previous` from here.
-import { realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
+import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { atomicWriteFile, fileRevisionOnDisk } from "./file-writes.js";
@@ -31,6 +32,22 @@ export function destinationRefusal(args, target) {
   return "The destination changed or could not be checked during approval. Review the file again. Nothing was saved.";
 }
 
+// The destination of a file that takes a while to build, held from the start
+// of the work. find() resolves it as it is now, or throws. Call recheck()
+// just before saving: what is there must still be what was there at the
+// start, and what was reviewed, even when it may be replaced.
+export function holdDestination(args, find) {
+  const reviewedTarget = () => {
+    const target = find(), refusal = destinationRefusal(args, target);
+    if (refusal) throw new Error(refusal);
+    return target;
+  };
+  const target = reviewedTarget(), held = snapshot(target);
+  return { target, recheck() {
+    if (!isDeepStrictEqual(snapshot(reviewedTarget()), held)) throw new Error("The destination changed while the file was being prepared. Nothing was saved.");
+  } };
+}
+
 // { writePath, previous } for an existing `path`, or throws through `refuse`.
 // protectionOf(writePath): why it is protected, or "". isKind(writePath):
 // whether the file is of the kind being written, named by `extension`.
@@ -44,6 +61,19 @@ export function replaceableFile(path, { protectionOf, isKind, extension, refuse 
   if (stats.nlink > 1) refuse("Refusing to replace a file with several hard links. Manage its links outside Gizmo first.");
   return { writePath, previous: { mode: stats.mode, uid: stats.uid, gid: stats.gid, ino: stats.ino, dev: stats.dev,
     size: stats.size, revision: fileRevisionOnDisk(writePath, stats) } };
+}
+
+// What is at the destination of a file about to be saved: null, or where and
+// how to replace it (replaceableFile), which needs overwrite.
+export function existingFile(path, { overwrite, protectionOf, isKind, extension }) {
+  let entry;
+  try { entry = lstatSync(path); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  if (!entry) {
+    if (!existsSync(dirname(path))) throw new Error(`The folder ${dirname(path)} does not exist. Create it with make_directory first.`);
+    return null;
+  }
+  if (!overwrite) throw new Error(`${path} already exists. Pass overwrite: true only if the user asked to replace it; otherwise choose another name.`);
+  return replaceableFile(path, { protectionOf, isKind, extension, refuse: (message) => { throw new Error(message); } });
 }
 
 const BUSY_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);

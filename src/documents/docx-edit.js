@@ -342,9 +342,12 @@ function cannotFill(control, where) {
 const paragraphsOf = (control) => (control.level === "cell" ? control.cells[0]?.paragraphs : control.paragraphs);
 
 // What to do instead of changing text inside this control another way.
-function instead(control) {
-  if (nameOf(control) && !cannotFill(control, "")) return `Pass control instead${control.type === "dropDownList" ? ", with one of its choices" : ""}.`;
-  return VIEWS[control.type] || !TEXT_CONTROLS.has(control.type) ? `Gizmo cannot change it. ${ASK}` : "Use find to change its text.";
+// empty: there is no text for find. A control inside one that holds the
+// value cannot be filled either (insideRefusal).
+function instead(control, { empty = false } = {}) {
+  const inView = control.around.some((outer) => VIEWS[outer.type]);
+  if (!inView && nameOf(control) && !cannotFill(control, "")) return `Pass control instead${control.type === "dropDownList" ? ", with one of its choices" : ""}.`;
+  return inView || empty || VIEWS[control.type] || !TEXT_CONTROLS.has(control.type) ? `Gizmo cannot change it. ${ASK}` : "Use find to change its text.";
 }
 
 // Why text inside these controls cannot be this one, or "".
@@ -437,13 +440,16 @@ function fillCell(part, { at: [table, row, cell], text }) {
   const found = cells[cell - 1] ?? refuse(`Row ${row} of table ${table} has ${cells.length} cells; there is no cell ${cell}.`);
   if (found.covered) refuse(`${where} is covered by the merged cell above it.`);
   if (found.nested) refuse(`${where} holds another table. Use find to change its text.`);
-  if (found.controls.length) refuse(`${where} holds a content control (${listed(found.controls.map((control) => control.title || control.tag || "unnamed"))}). Pass control instead.`);
+  const old = found.paragraphs.map((paragraph) => textOf(paragraph.atoms)).join("\n"), empty = !old.replaceAll(OBJECT, "").trim();
+  if (found.controls.length) {
+    const hints = found.controls.map((control) => instead(control, { empty }));
+    refuse(`${where} holds a content control (${listed(found.controls.map((control) => nameOf(control) || "unnamed"))}). ${hints.find((hint) => hint.startsWith("Pass control")) ?? hints[0]}`);
+  }
   if (!found.paragraphs.length) refuse(`${where} has no text Gizmo can change.`);
   const refusal = controlRefusal(found.around, where);
   if (refusal) refuse(refusal);
   const holder = found.around.findLast((control) => VALUE_CONTROLS.has(control.type) || (control.cells.length === 1 && TEXT_CONTROLS.has(control.type)));
-  if (holder) refuse(`${where} is inside the content control ${quoted(nameOf(holder) || "unnamed")}. ${instead(holder)}`);
-  const old = found.paragraphs.map((paragraph) => textOf(paragraph.atoms)).join("\n");
+  if (holder) refuse(`${where} is inside the content control ${quoted(nameOf(holder) || "unnamed")}. ${instead(holder, { empty })}`);
   part.replaceParagraphs(found.paragraphs, text, where);
   part.settlePrompts(found.around, found.paragraphs.slice(0, 1).flatMap((paragraph) => paragraph.atoms.map((atom) => atom.run)));
   return { where, old: shown(old), new: shown(text) };

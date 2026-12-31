@@ -719,3 +719,20 @@ test("a scripted values-only export keeps numeric zero and text IDs and flags a 
   assert.deepEqual(readFileSync(source), bytes);
   assert.deepEqual(readFileSync(attachment.path), bytes);
 });
+
+test("a destination that changes while a document is prepared is left alone, also without an approval", async () => {
+  const { preflight } = documents;
+  for (const [extension, content] of [[".docx", { markdown: "# New" }], [".xlsx", { sheets: [{ rows: [[1]] }] }]]) {
+    for (const before of [null, "first"]) {
+      const path = target(extension), args = { path, ...content, overwrite: true };
+      if (before) writeFileSync(path, before);
+      const checked = preflight.write_document(args, {});
+      writeFileSync(path, "second");
+      assert.equal(await checked, null);
+      const result = await write(args);
+      assert.equal(result.not_executed, true, `${extension} ${before}`);
+      assert.match(result.error, /destination changed/);
+      assert.equal(readFileSync(path, "utf8"), "second");
+    }
+  }
+});

@@ -249,6 +249,8 @@ test("a name written without $ signs is refused, because it moves with the cell 
 test("a name that belongs to another sheet is not used for the sheet that was given", () => {
   const parts = altered(workbookParts(), BOOK, "<definedNames>", '<definedNames><definedName name="Loc" localSheetId="0">Order!$B$3</definedName>');
   refuses(parts, setCell("Loc", 1, "Work log"), /"Loc" belongs to the sheet "Order", not "Work log"/);
+  const both = altered(parts, BOOK, "<definedNames>", '<definedNames><definedName name="Loc" localSheetId="2">Pivot!$B$3</definedName>');
+  refuses(both, setCell("Loc", 1, "Work log"), /belongs to the sheets "Pivot", "Order", not "Work log"/);
   for (const sheet of ["Order", undefined]) assert.equal(edit(parts, { cells: [{ sheet, cell: "Loc", value: 1 }] }).changes[0].where, "Order!B3 (Loc)");
 });
 
@@ -517,6 +519,15 @@ test("a cell inside a control that holds a value is changed through the control"
     }
   }
   refuses(around.cell(LIST), cell("No"), /"unnamed"\. Gizmo cannot change it/, "docx");
+  // An empty cell has no text to find, and an outer control can hold the value.
+  const unnamed = (text) => wordParts(table(tr(tc("label") + control("", text ? tc(text) : "<w:tc><w:p/></w:tc>"))));
+  refuses(unnamed("old"), cell("x"), /"unnamed"\. Use find/, "docx");
+  refuses(unnamed(""), cell("x"), /"unnamed"\..*Ask the user to change it in Word/, "docx");
+  const outerDate = (inside) => wordParts(table(control(DATE, tr(tc("label") + inside))));
+  refuses(outerDate(control(named(""), tc())), cell("x"), /"c"\. Gizmo cannot change it\. Ask the user/, "docx");
+  const inner = `<w:tc>${wordParagraph(control(named(""), wordRun("old")))}</w:tc>`;
+  refuses(outerDate(inner), cell("x"), /holds a content control \("c"\)\. Gizmo cannot change it\. Ask the user/, "docx");
+  refuses(wordParts(table(tr(tc("label") + inner))), cell("x"), /holds a content control \("c"\)\. Pass control instead/, "docx");
   refuses(around.cell(named(`<w:lock w:val="contentLocked"/>${LIST}`)), cell("No"), /is locked/, "docx");
   const two = wordParts(table(tr(control(named(""), tc("label") + tc()))));
   assert.ok(word(two, cell("x").replace), "a plain control around several cells only groups them");
@@ -881,7 +892,17 @@ test("a destination that changes while the change is prepared is left alone", as
   writeFileSync(destination, "second");
   const result = await running;
   assert.equal(result.not_executed, true);
-  assert.match(result.error, /destination changed while the change was being prepared/);
+  assert.match(result.error, /destination changed while the file was being prepared/);
+  assert.equal(readFileSync(destination, "utf8"), "second");
+});
+
+test("a destination that changes during the first check is left alone, also without an approval", async () => {
+  const path = saved(wordParts(), ".docx"), destination = target(".docx");
+  const args = { path, destination, overwrite: true, replace: [{ find: "{{Amount}}", text: "5" }] };
+  const checked = documents.preflight.edit_document(args, {});
+  writeFileSync(destination, "second");
+  assert.equal(await checked, null);
+  assert.match((await change(args)).error, /destination changed/);
   assert.equal(readFileSync(destination, "utf8"), "second");
 });
 

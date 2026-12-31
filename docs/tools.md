@@ -202,6 +202,22 @@ These belong to [Let Gizmo change itself](desktop.md#let-gizmo-change-itself), a
 - `conversations_change(changes)` renames, keeps, finishes or reopens up to 50 conversations. One approval lists them all. It is refused as a whole while another Gizmo process has one of them open. It cannot delete.
 - `conversation_open(id)` shows a conversation unless you have an unsent message, are using the browser beside the chat or are looking at something else. If that happens, or you stop it, while a conversation loads from History, it closes there again.
 
+## STIG checklists
+
+These belong to [STIG checklists](desktop.md#stig-checklists), a Lab that ships switched off. They read `.ckl` files (XML, STIG Viewer 2) and `.cklb` files (JSON, STIG Viewer 3) up to 25 MB and 20,000 rules.
+
+- `checklist_read(path)` gives the system, each STIG with its version, and counts by status and severity. A severity override counts as the rule’s severity.
+- `checklist_findings(path, stig?, status?, severity?, rules?, guidance?)` lists rules in pages with status, severity, finding details and comments. `guidance` adds the discussion, check and fix text.
+- `checklist_compare(before, after, status_only?)` lists added, removed and changed rules. It matches rules by STIG and group ID, so it works between the two formats and between releases of a STIG.
+- `checklist_update(path, output_path, changes)` changes the status, finding details or comments of the rules you name and saves a new file in the same format. Every other byte stays as it was, including fields Gizmo does not know. If several STIGs hold a rule, the change must name the STIG.
+- `checklist_export(path, output_path)` saves the filtered list as a `.csv` or `.xlsx` file. An Excel export holds up to 10,000 filled cells of 8,000 characters each.
+
+Setting a rule to Not a Finding needs evidence in the request, which is saved as its finding details. Not Applicable needs a reason in the finding details or comments. `checklist_update` [always asks](approvals.md#when-gizmo-asks) before any change to a rule that ends in one of these, and shows the old and new status with the evidence or reason. A checklist is replaced only with `overwrite`, and that always asks too. A read-only checklist is never replaced. Scheduled runs and subagents cannot do either.
+
+These checks belong to the checklist tools. `edit_file`, `run_shell` and other file tools can change a checklist as text, a status included, under the normal [approval rules](approvals.md#approval-rules).
+
+A checklist with a document type declaration, custom entities or an encoding other than UTF-8 or UTF-16 is refused. Reading one never opens another file or a web address.
+
 ## Optional skill tools
 
 These helpers do calculations or interpret supplied evidence on this computer. They appear for the selected bot when you turn on the corresponding [optional skill](skills-and-subagents.md#optional-skills). The conversation, including inputs and results, can still go to the model provider.

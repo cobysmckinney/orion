@@ -14,13 +14,13 @@
 // (src/documents/edit.js), under the same rules. It saves to a path of its
 // own; the original is replaced only with overwrite: true. The approval
 // lists each change with the old and the new text.
-import { lstatSync, readFileSync, existsSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { canonicalPath, resolveAbsPath, describeProtection, isPrivateConfigFile } from "../paths.js";
 import { fileRevision } from "../file-writes.js";
 import { createWorkerQueue } from "../worker-queue.js";
-import { destinationRefusal, rememberDestination, replaceableFile, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
+import { existingFile, holdDestination, rememberDestination, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
 import { parseDocx } from "../docx-extraction.js";
 import { MAX_ITEMS, MAX_ITEM_CHARS } from "../ooxml-package.js";
 import { parseXlsx } from "../xlsx-extraction.js";
@@ -135,17 +135,8 @@ function readBackXlsx(bytes, cells, check) {
 }
 
 // What is at the destination now: null, or where and how to replace it.
-function existingTarget(path, format, overwrite) {
-  let entry;
-  try { entry = lstatSync(path); } catch (error) { if (error.code !== "ENOENT") throw error; }
-  if (!entry) {
-    if (!existsSync(dirname(path))) throw new Error(`The folder ${dirname(path)} does not exist. Create it with make_directory first.`);
-    return null;
-  }
-  if (!overwrite) throw new Error(`${path} already exists. Pass overwrite: true only if the user asked to replace it; otherwise choose another name.`);
-  return replaceableFile(path, { protectionOf: describeProtection, isKind: (writePath) => extname(writePath).toLowerCase() === `.${format}`,
-    extension: `.${format}`, refuse: (message) => { throw new Error(message); } });
-}
+const existingDocument = (path, format, overwrite) => existingFile(path, { overwrite: overwrite === true, protectionOf: describeProtection,
+  isKind: (writePath) => extname(writePath).toLowerCase() === `.${format}`, extension: `.${format}` });
 
 // Recheck the destination without rebuilding the document.
 function plan(args = {}) {
@@ -158,8 +149,7 @@ function plan(args = {}) {
   if (args.overwrite !== undefined && typeof args.overwrite !== "boolean") throw new Error("overwrite must be true or false.");
   const protection = describeProtection(path);
   if (protection) throw new Error(protection);
-  const existing = existingTarget(path, format, args.overwrite === true);
-  return { path, format, existing };
+  return { path, format, existing: existingDocument(path, format, args.overwrite) };
 }
 
 // ownToolArgs gives all three stages the same object. Concurrent approvals
@@ -178,7 +168,8 @@ function buildContent(format, args, signal) {
 async function preflight(args = {}, { signal } = {}) {
   prepared.delete(args);
   try {
-    const { format } = plan(args);
+    const planned = plan(args), { format } = planned;
+    rememberDestination(args, destination(planned));
     const { markdown, sheets } = args;
     const content = await buildContent(format, args, signal);
     prepared.set(args, { markdown, sheets, content });
@@ -214,17 +205,6 @@ function writeFailure(error, path, replacing) {
     busy: `Could not replace ${path}: it may be open in Word or Excel. Ask the user to close it, then try again.` });
 }
 
-function recheckDestination(args, originalPath, previous) {
-  // The approval is keyed by the original args, never a worker's copy.
-  // Even a save that needed no prompt must keep its original destination.
-  const current = destination(plan(args));
-  const refusal = destinationRefusal(args, current);
-  if (refusal) throw new Error(refusal);
-  if (canonicalPath(current.writePath) !== originalPath || !isDeepStrictEqual(current.previous, previous)) {
-    throw new Error("The destination changed while the workbook was being checked. Nothing was saved.");
-  }
-}
-
 // Writes the file and looks at what is on the disk: { sha256 }, or an error
 // result.
 async function saveChecked({ target, path, bytes, previous, replacing, signal, sharedAs }) {
@@ -250,29 +230,28 @@ async function showSaved(context, { target, bytes, sha256 }) {
 async function writeDocument(args = {}, context = {}) {
   const content = preparedContent(args);
   prepared.delete(args);
-  let planned;
-  try { planned = plan(args); } catch (error) { return { path: args.path, error: error.message }; }
+  let planned, held;
+  try {
+    planned = plan(args);
+    held = holdDestination(args, () => destination(plan(args)));
+  } catch (error) { return { path: planned?.path ?? args.path, error: error.message, not_executed: true }; }
   const { path, format, existing } = planned;
-  const refusal = destinationRefusal(args, destination(planned));
-  if (refusal) return { path, error: refusal, not_executed: true };
   const deadline = Date.now() + READ_BACK_MS;
   const check = () => {
     if (context.signal?.aborted) throw new Error("Cancelled before the document was saved.");
     if (Date.now() > deadline) throw new Error("Reading the document back took too long; nothing was saved.");
   };
-  const { writePath: target, previous } = destination(planned);
+  const { writePath: target, previous } = held.target;
   let bytes, readBack;
   try {
     check();
-    const original = format === "xlsx" && canonicalPath(target);
     const built = content ?? await buildContent(format, args, context.signal);
     bytes = built.bytes;
     if (format === "xlsx") {
       readBack = await workbook({ sheets: args.sheets, bytes }, context.signal);
-      check();
-      recheckDestination(args, original, previous);
     } else readBack = built.readBack(check);
     check();
+    held.recheck();
   } catch (error) { return { path, error: error.message, not_executed: true }; }
   const saved = await saveChecked({ target, path, bytes, previous, replacing: Boolean(existing), signal: context.signal });
   if (saved.error) return saved;
@@ -313,7 +292,7 @@ function planEdit(args = {}) {
   if (original && !args.overwrite) {
     throw new Error("destination is the original file. Choose a new name, or pass overwrite: true only if the user asked to change the original itself.");
   }
-  return { source, path, format, original, existing: existingTarget(path, format, args.overwrite === true) };
+  return { source, path, format, original, existing: existingDocument(path, format, args.overwrite) };
 }
 
 function readOriginal(source) {
@@ -343,6 +322,7 @@ function preparedEdit(args) {
 async function preflightEdit(args = {}, { signal } = {}) {
   preparedEdits.delete(args);
   try {
+    rememberDestination(args, destination(planEdit(args)));
     preparedEdits.set(args, await buildEdit(args, signal));
     return null;
   } catch (error) { return { blocked: true, message: `Not executed: ${error.message}`, errors: [], diagnostic: "edit_document_refused" }; }
@@ -401,23 +381,20 @@ function editSummary({ changes, rows }) {
 async function editDocumentTool(args = {}, context = {}) {
   let content = preparedEdit(args);
   preparedEdits.delete(args);
-  let planned, sharedAs;
+  let planned, held, sharedAs;
   const refused = (error) => ({ path: args.destination, error, not_executed: true });
   try {
     planned = planEdit(args);
+    held = holdDestination(args, () => destination(planEdit(args)));
     content ??= await buildEdit(args, context.signal);
     const original = readOriginal(planned.source);
     sharedAs = original.mode;
     if (fileRevision(original.bytes) !== content.revision) throw new Error("The original changed since the change was prepared. Read it again. Nothing was saved.");
     if (context.signal?.aborted) throw new Error("Cancelled before the document was saved.");
-    // Building it can take a while. Look at the destination again.
-    const now = planEdit(args);
-    if (!isDeepStrictEqual(destination(now), destination(planned))) throw new Error("The destination changed while the change was being prepared. Nothing was saved.");
+    held.recheck();
   } catch (error) { return refused(error.message); }
   const { source, path, format, existing } = planned;
-  const refusal = destinationRefusal(args, destination(planned));
-  if (refusal) return refused(refusal);
-  const bytes = asBuffer(content.bytes), { writePath: target, previous } = destination(planned);
+  const bytes = asBuffer(content.bytes), { writePath: target, previous } = held.target;
   const saved = await saveChecked({ target, path, bytes, previous, replacing: Boolean(existing), signal: context.signal, sharedAs });
   if (saved.error) return saved;
   const preview = await showSaved(context, { target, bytes, sha256: saved.sha256 });
