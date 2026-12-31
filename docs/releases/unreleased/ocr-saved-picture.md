@@ -1,0 +1,1 @@
+Reading text from a saved picture with Windows OCR is no longer flagged as capturing your screen, so it no longer asks for that reason or gets refused in unattended runs. Commands that do capture the screen are still flagged.

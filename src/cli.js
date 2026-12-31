@@ -152,6 +152,8 @@ async function runSchedulerDaemon(options = []) {
   const { machinePolicy, SCHEDULE_BLOCKED } = await import("./machine-policy.js");
   if (machinePolicy().disableScheduledRuns) { console.log(SCHEDULE_BLOCKED); return; }
   if (options.includes("--detach")) return detachScheduler(options);
+  // A service or a sign-in entry can start it in a system folder (#1600).
+  (await import("./start-folder.js")).leaveSystemFolder();
   installCrashReporting();
   const log = (text) => console.log(`${new Date().toISOString()}  ${text}`);
   const signIn = options.includes("--sign-in");

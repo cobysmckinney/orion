@@ -20,6 +20,7 @@ import { isBotId } from '../bot-tasks.js';
 import { taskSource } from '../task-sources.js';
 import { messageChars } from './chats/replay-buffer.js';
 import { attachmentName } from '../agent/history-view.js';
+import { isHomeFolder, systemFolderLabel } from '../start-folder.js';
 
 // Never pass the stored attachment records (including private paths) to
 // the renderer. An explicit empty list means all of the text was typed.
@@ -388,11 +389,15 @@ export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {
     },
     pickModel(models) { return request('choice', { title: 'Choose a model', items: models.map(value => ({ key: value, label: value })) }); },
     pickSetting(items) { return request('choice', { title: 'Settings', items }); },
-    async confirmWorkspace() {
+    // saved: the folder the chat worked in, or '' when it is not known. A
+    // system folder is named, and the home folder offered instead (#1600).
+    async confirmWorkspace(saved = '') {
+      const here = process.cwd(), system = systemFolderLabel(saved);
+      const home = system !== null && isHomeFolder(here);
       const answer = await request('choice', {
         title: 'Continue in this folder?',
-        label: `Gizmo will use ${process.cwd()}. Earlier file paths may point to different files here.`,
-        items: [{ key: 'cancel', label: 'Cancel' }, { key: 'here', label: 'Continue here' }],
+        label: `${system ? `This chat worked in ${saved}, ${system}. ` : ''}Gizmo will use ${home ? 'your home folder, ' : ''}${here}. Earlier file paths may point to different files here.`,
+        items: [{ key: 'cancel', label: 'Cancel' }, { key: 'here', label: home ? 'Use home folder' : 'Continue here' }],
       });
       return answer === 'here';
     },

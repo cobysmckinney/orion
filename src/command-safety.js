@@ -1180,6 +1180,13 @@ function downloadsThenRuns(flat) {
 
 const ruleMatches = (rule, text) => (rule.test ? rule.test(text) : rule.pattern.test(text));
 
+// Reading text out of a picture (Windows.Media.Ocr) captures nothing, so OCR
+// alone is no finding (#1601). Beside OCR, a member whose name the command
+// does not write out ($g.$name(...), $g.('Copy{0}Screen' -f 'From').Invoke(...),
+// InvokeMember) may be the capture call, and keeps the screen label.
+const HIDDEN_MEMBER_CALL = /(?:\.|::)\s*(?:\$[\w:{}]+|\([^()]*(?:\([^()]*\)[^()]*)*\))\s*(?:\(|\.\s*invoke\s*\()|\.\s*invokemember\s*\(/;
+const ocrWithHiddenCall = (flat) => flat.includes("windows.media.ocr") && HIDDEN_MEMBER_CALL.test(flat);
+
 // Patterns over the flattened, lowercased whole command (quotes removed and
 // string concatenation joined), for things that span commands or live in
 // .NET/COM calls.
@@ -1226,8 +1233,10 @@ const TEXT_RULES = [
     pattern: /diagnostics\.process\]::start\s*\(|shell\.application[\s\S]*\.(open|shellexecute|explore|minimizeall|undominimizeall|tilehorizontally|windowswitcher|toggledesktop)\b|wscript\.shell[\s\S]*\.(run|exec)\s*\(|\bshellexecute(ex)?\b/,
     reason: "opens an app, document or URL in your session, which can take focus" },
   { category: "desktop_takeover", label: SCREEN_LABEL,
-    pattern: /copyfromscreen|graphics\]::fromhwnd|\bprintwindow\b|\bbitblt\b|\bgetdc\s*\(|windows\.graphics\.capture|windows\.media\.ocr|savescreenshot|\bscreen\]::primaryscreen[\s\S]*(bitmap|graphics)/,
+    pattern: /copyfromscreen|graphics\]::fromhwnd|\bprintwindow\b|\bbitblt\b|\bget(?:window)?dc\s*\(|windows\.graphics\.capture|\bgraphicscapture(?:item|session|picker)\b|\bdirect3d11captureframepool\b|\bduplicateoutput1?\s*\(|savescreenshot|\bscreen\]::(?:primaryscreen|allscreens)[\s\S]*(bitmap|graphics)|\bsysteminformation\]::virtualscreen[\s\S]*(bitmap|graphics)/,
     reason: "takes a screenshot or reads the screen, which Gizmo does not do" },
+  { category: "desktop_takeover", label: SCREEN_LABEL,
+    test: ocrWithHiddenCall, reason: "runs OCR beside a call whose name is not written in the command, which could capture the screen" },
   { category: "destructive", label: "Deletes files recursively",
     pattern: /io\.directory\]::delete\s*\([^)]*,\s*\$?true|filesystem\]::deletedirectory\s*\(|deletedirectory\s*\(/, reason: "deletes a folder tree through .NET" },
   { category: "destructive", label: "Clears event logs",

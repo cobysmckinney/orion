@@ -18,6 +18,7 @@ import { asNodeEnvironment, isElectronExecutable } from '../launcher-executable.
 import { deleteEnv, envSource, readEnv, setEnv } from '../env-names.js';
 import { updateDownloads } from './updates.js';
 import { HIDDEN_FLAG, HIDDEN_RESTART_FLAG, TRAY_UNTIL_IDLE_FLAG } from './tray-host.js';
+import { systemFolderKind } from '../start-folder.js';
 
 const require = createRequire(import.meta.url);
 const projectDirectory = fileURLToPath(new URL('../../', import.meta.url));
@@ -697,15 +698,20 @@ async function launchAttached(electronArgs, { launchedAt } = {}) {
   }
 }
 
-function existingDirectory(read) {
-  try { const path = read(); return statSync(path).isDirectory() ? path : null; }
-  catch { return null; }
+// The folder read() names, when it exists and is one to work in: never the
+// Windows folder, the install folder or a drive root (#1600).
+function workFolder(read, root) {
+  try {
+    const path = read();
+    return statSync(path).isDirectory() && !systemFolderKind(path, { installs: [root] }) ? path : null;
+  } catch { return null; }
 }
 
 // What "Restart to update" spawns: the install folder's launcher, in the
 // folder this Gizmo was started in. That folder is the workspace, and saved
 // chats only restore into the workspace they were saved in. The home folder
-// stands in when it is gone. Detached: the launcher exits once the window
+// stands in when it is gone or is a system folder (an older release may have
+// worked in System32). Detached: the launcher exits once the window
 // starts. The desktop runtime (Windows) runs the launcher as Node, which
 // starts the active release's runtime, whichever release that is.
 // hidden: the new one starts in the tray with no window (the hidden host's
@@ -717,7 +723,7 @@ export function relaunchCommand({ node, root, hidden = false, residentByChoice =
     args.push(HIDDEN_FLAG, HIDDEN_RESTART_FLAG);
     if (!residentByChoice) args.push(TRAY_UNTIL_IDLE_FLAG);
   }
-  const options = { detached: true, stdio: 'ignore', windowsHide: true, cwd: existingDirectory(cwd) ?? homedir() };
+  const options = { detached: true, stdio: 'ignore', windowsHide: true, cwd: workFolder(cwd, root) ?? homedir() };
   return [node, args, isElectronExecutable(node) ? { ...options, env: asNodeEnvironment(node, env) } : options];
 }
 
