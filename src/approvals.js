@@ -433,7 +433,7 @@ export function shellCommandRisk(tool, { shell = defaultShell(), workspace = wor
   const args = tool?.args ?? {};
   if (!SHELL_COMMAND_TOOLS.has(tool?.name) || typeof args.command !== "string") return null;
   const cwd = shellCommandCwd(args, workspace, location);
-  const { findings } = classifyCommand(args.command, { shell, cwd, workspace });
+  const { findings } = classifyCommand(args.command, { shell, cwd, workspace, local: true });
   mergeFindings(findings, parsedFindings);
   const risks = findings.filter((finding) => !(attended && finding.label === OPENS_DOCUMENT_LABEL) && !(looked && finding.category !== "credentials"));
   return risks.length ? { findings: risks } : null;

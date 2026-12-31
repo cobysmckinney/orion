@@ -556,7 +556,7 @@ export async function preflightShellCommand(command, { cwd = workspaceDirectory(
     };
   }
   const context = { cwd, workspace };
-  const findings = classifyParsedCommands(parsed, context).findings;
+  const findings = classifyParsedCommands(parsed, { ...context, text: command }).findings;
   const scripts = [];
   for (const script of parsed.scripts.slice(0, MAX_INVOKED_SCRIPTS)) {
     const file = readInvokedScript(script.path, cwd);

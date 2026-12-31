@@ -10,13 +10,13 @@ For shell commands, Gizmo asks when a mistake is hard to take back:
 
 | Asks first | Runs without asking |
 | --- | --- |
-| Deleting folders, or files outside the workspace | Clearing build output in the workspace, such as `node_modules`, or `dist` beside a `package.json` |
-| Changing or deleting live resources: a GitHub repository, a Kubernetes or cloud resource, a Docker volume, a database table | Looking at them, and rehearsals such as `terraform plan` or `--dry-run` |
+| Deleting folders, or files outside the workspace | Clearing build output in the workspace, such as `node_modules`, or a `dist` folder that `.gitignore` names |
+| Deleting live resources, such as a GitHub repository, a Kubernetes or cloud resource, a Docker volume or a database table, and applying Terraform or Pulumi changes | Looking at them, updating them with other tools such as `kubectl apply`, and rehearsals such as `terraform plan` or `--dry-run` |
 | Publishing a package or release, or sending mail from the command line | Building, testing, committing and ordinary pushes |
 | Sending a file of secrets, such as `.env`, to another computer | Using that file on this computer |
-| Taking control of the screen or opening a program or web address | Opening a document, image or PDF while you’re in the chat |
+| Taking control of the screen or opening a program or web address | Opening a document, image or PDF from a chat |
 
-Searching for a risky command’s name isn’t running it, so `grep SendKeys src` doesn’t ask. Reading a private key or saved password still does. Scheduled runs skip every step that asks, and don’t open documents. Gizmo judges a command by what is written in it. These checks catch mistakes in ordinary work. They can’t stop a program that hides what it does.
+Searching for a risky command’s name isn’t running it, so `grep SendKeys src` doesn’t ask. Reading a private key or saved password still does. Scheduled runs skip every step that asks, unless you chose **Always allow** for that exact command, and they don’t open documents. Gizmo judges a command by what is written in it. These checks catch mistakes in ordinary work. They can’t stop a program that hides what it does.
 
 Posting a [Gizmo issue](guide/when-something-goes-wrong.md#report-a-bug-or-suggest-a-feature) always requires **Allow once**. The prompt shows the public destination, title and full body. You can block `submit_gizmo_issue` in Rules. Scheduled runs and subagents cannot post.
 
