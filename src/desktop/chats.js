@@ -789,14 +789,18 @@ export function createChatManager(options) {
     return summary(chat);
   }
 
-  // Keep: History's budget never removes the chat's conversation. The chat
-  // must have started and hold a conversation. Returns the summary.
+  // Keep: History's budget never removes the chat's conversation. A chat not
+  // opened since launch keeps the saved session it will reopen. Returns the summary.
   function keep(chatId, kept) {
     const chat = get(chatId);
     if (typeof kept !== "boolean") throw new Error("Invalid keep request.");
     if (chat.background) throw new Error(BACKGROUND_BUSY);
-    if (!chat.agent.ready || !chat.agent.conversation.length) throw new Error("There’s no conversation to keep yet.");
-    chat.agent.updateConversation({ kept });
+    if (isUnopened(chat)) {
+      if (updateSavedConversation([chat.restoreSessionId], { kept }).held) throw new Error("Another Gizmo window has this conversation open.");
+    } else {
+      if (!chat.agent.ready || !chat.agent.conversation.length) throw new Error("There’s no conversation to keep yet.");
+      chat.agent.updateConversation({ kept });
+    }
     persistList();
     emitStatus(true);
     return summary(chat);
@@ -1068,6 +1072,33 @@ export function createChatManager(options) {
     } catch { showChat(chats.get(nextActiveChat(leaving) ?? leaving.id)); }
   }
 
+  // A chat not opened since launch has its conversation saved already.
+  const isUnopened = chat => (!chat.agent.ready || chat.workspaceMismatch) && Boolean(chat.restoreSessionId);
+  const isKept = chat => Boolean(chat.agent.kept || (isUnopened(chat) && savedSessionInfo(chat.restoreSessionId)?.kept));
+
+  // Why this chat cannot be Done now, or "".
+  function settleProblem(chat, { automatic = false, keptAfter = isKept(chat) } = {}) {
+    if (chat.botId) return BOT_CHAT_SETTLE;
+    if (hasQueue(chat)) return "Finish or remove queued tasks before marking this conversation Done.";
+    if (chat.background) return BACKGROUND_BUSY;
+    if (isWorking(chat) || chat.ui.prompting || chat.starting || chat.opening || chat.sideRequest) return "Finish or stop the task before marking it Done.";
+    if (hasDraft(chat)) return "Send or clear the draft and browser notes before finishing.";
+    if (!automatic && browserWaiting().includes(chat.id)) return "Finish the pending browser decision first.";
+    if (keptAfter) return "Stop keeping this conversation in History before finishing.";
+    if (!chat.agent?.conversation.length && !isUnopened(chat)) return "There’s no conversation to mark Done yet.";
+    return "";
+  }
+
+  // The same for a model that proposes it (#1542): nobody has seen an unseen
+  // result, and the chat in view is the user's place. keptAfter: whether the
+  // conversation is still kept once the rest of the proposal is applied.
+  function finishProblem(chatId, options) {
+    const chat = get(chatId);
+    if (chat.unseen) return "It has a result the user has not seen.";
+    if (chat.id === activeChatId) return "The user has it open.";
+    return settleProblem(chat, options);
+  }
+
   // Done (settle) marks a chat's work complete: its conversation is saved
   // to History, the chat leaves Chats for History, and when it was the
   // shown chat Gizmo shows a new chat. Undoing it (settled false) or
@@ -1083,19 +1114,9 @@ export function createChatManager(options) {
     }
     if (chat.settled === settled) return { settled, activeChatId };
     if (settled) {
-      if (chat.botId) throw new Error(BOT_CHAT_SETTLE);
-      if (hasQueue(chat)) throw new Error("Finish or remove queued tasks before marking this conversation Done.");
-      if (chat.background) throw new Error(BACKGROUND_BUSY);
-      if (isWorking(chat) || chat.ui.prompting || chat.starting || chat.opening || chat.sideRequest) throw new Error("Finish or stop the task before marking it Done.");
-      if (hasDraft(chat)) throw new Error("Send or clear the draft and browser notes before finishing.");
-      if (!automatic && browserWaiting().includes(chat.id)) throw new Error("Finish the pending browser decision first.");
-      // A chat not opened since launch has its conversation saved already.
-      const unopened = (!chat.agent.ready || chat.workspaceMismatch) && Boolean(chat.restoreSessionId);
-      if (chat.agent.kept || (unopened && savedSessionInfo(chat.restoreSessionId)?.kept)) {
-        throw new Error("Stop keeping this conversation in History before finishing.");
-      }
-      if (!chat.agent?.conversation.length && !unopened) throw new Error("There’s no conversation to mark Done yet.");
-      if (!unopened && !chat.agent.persistConversation({ unsavedOnly: true })) {
+      const problem = settleProblem(chat, { automatic });
+      if (problem) throw new Error(problem);
+      if (!isUnopened(chat) && !chat.agent.persistConversation({ unsavedOnly: true })) {
         throw new Error("Gizmo couldn’t save this conversation. It’s still open.");
       }
     }
@@ -1505,8 +1526,9 @@ export function createChatManager(options) {
   }
 
   // Opens a saved conversation in a new chat, or focuses the chat that
-  // already has it open.
-  async function openSession(sessionId, { here = false, expectedBot, typedIn } = {}) {
+  // already has it open. show false leaves a new chat in the background: the
+  // caller shows it, once it knows the user is still there (#1542).
+  async function openSession(sessionId, { here = false, expectedBot, typedIn, show = true } = {}) {
     checkSessionRequest(sessionId, here);
     if (quitting) throw new Error("Gizmo is closing.");
     if (!configured) throw new Error("Finish setup first.");
@@ -1528,15 +1550,15 @@ export function createChatManager(options) {
       openingToShow = specialist.id;
       return pending;
     }
-    return startResume(createChat(), sessionId, saved, { here, created: true });
+    return startResume(createChat(), sessionId, saved, { here, created: true, show });
   }
 
-  function startResume(chat, sessionId, saved, { here, created = false }) {
+  function startResume(chat, sessionId, saved, { here, created = false, show = true }) {
     if (chat.opening) throw new Error("The chat is still opening another conversation.");
     // Recorded before anything is awaited: until /resume has filled the
     // chat's conversation nothing else says which session it is for, and a
     // second request would open the conversation in a second chat.
-    openingToShow = created ? chat.id : null;
+    if (show) openingToShow = created ? chat.id : null;
     chat.opening = { sessionId, conversationId: saved.conversationId ?? null, done: resumeInChat(chat, sessionId, here, created, saved) };
     return chat.opening.done;
   }
@@ -1962,7 +1984,7 @@ export function createChatManager(options) {
     keepSide: (chatId, id) => sideChat(chatId).agent.keepSide(id),
     continueSide: (chatId, id, text) => sideChat(chatId).agent.continueSide(id, text),
     forgetSide: (chatId, id) => sideChat(chatId).agent.forgetSide(id),
-    list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, autoDone, windowShown, windowLeft, setInView, interruption, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setDirectory,
+    list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, finishProblem, autoDone, windowShown, windowLeft, setInView, interruption, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setDirectory,
     openSession, resumeInto, deleteConversation, chatWithSession, openBot, closeBot, computerChange, forgetMissingBots,
     botRunFinished: reports.botRunFinished, deliverBotReports: reports.deliverBotReports, anyWorking, anyTaskRunning, assertNoneWorking, providersInUse, settingsChat, afterSettingsChange, quitAll, debugState,
     prepareQuit, drain: handoffs.drain, runningTasks,

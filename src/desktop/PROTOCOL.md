@@ -1000,6 +1000,9 @@ batched per chat). Events without `chatId` are global.
   setting (`open_gizmo_settings`, a Lab). The renderer opens Settings there if
   that chat is still selected. Main sends it only while the chat is in view
   with no unsent message and no open question.
+- `settings-changed`: a setting changed outside Settings, after the user
+  approved it in a chat (`change_gizmo_setting`, a Lab). The renderer reads
+  the settings, the preferences and the text size again.
 
 ### Per chat (`chatId`, `seq`)
 

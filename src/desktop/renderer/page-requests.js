@@ -150,6 +150,8 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
   // conversation. /schedule opens Tasks for the selected bot.
   useEffect(() => api.chats.onEvent(event => {
     if (event?.type === 'config-warnings') { setConfigWarnings(warningList(event.warnings)); return; }
+    // A setting the user approved in a chat (#1541). Settings may be open.
+    if (event?.type === 'settings-changed') { config.reload(); appearance.reload(); zoom.reload(); return; }
     // Gizmo shows a setting it was asked about, for the chat in view only (#1540).
     if (event?.type === 'open-settings') {
       if (event.id === storeRef.current.selectedChatId) navigate('settings', event.tab, event.anchor);
