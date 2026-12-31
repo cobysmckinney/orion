@@ -2985,6 +2985,35 @@ async function checkAppearanceSave() {
   await until("document.querySelector('.avatar-editor [role=status]')?.textContent === 'Appearance saved.'", 'retry the appearance save');
 }
 
+// Possible conflicts and Facts to check on the Memory tab, with two facts the
+// demo's own memories do not hold. The tab reads them once, as it opens.
+async function addMemoriesToReview() {
+  await js(`(() => {
+    const { memories, memoryConflicts, memorySourceStates } = orion;
+    window.a11yDemo.memories = { memories, memoryConflicts, memorySourceStates };
+    const fact = (name, server) => ({ name, description: 'The compliance scanner runs on ' + server, content: 'Read from the server list.', type: 'fact',
+      status: 'active', provenance: 'user-explicit', updated: '2026-01-05T10:00:00.000Z', revision: '0'.repeat(64), project: null, application: null,
+      replaces: null, replacedBy: null, learnedFrom: null, recheck: true, source: { file: '/work/servers.csv', at: null } });
+    orion.memories = async bot => [...await memories(bot), fact('scan-server', 'SCAN01'), fact('scanner-host', 'SCAN02')];
+    orion.memoryConflicts = async () => ({ more: false, pairs: [['scan-server', 'scanner-host'].map(name => ({ name, revision: '0'.repeat(64) }))] });
+    orion.memorySourceStates = async () => ({ 'scan-server': 'changed', 'scanner-host': 'missing' });
+  })()`);
+}
+
+async function checkMemoryReviews() {
+  try {
+    const actions = '.bots-page .memory-status-actions';
+    const choose = label => js(`[...document.querySelectorAll('${actions} button')].find(button => button.textContent.startsWith('${label}')).click()`);
+    await until(`document.querySelector('${actions}')?.textContent.includes('Possible conflicts (1)')`, 'the conflict is counted');
+    await choose('Possible conflicts');
+    await until("!!document.querySelector('.bots-page [aria-label=\"Possible conflicts\"] article')", 'the pair is listed');
+    await check('Memory · Possible conflicts', { from: 'place-back' });
+    await choose('Facts to check');
+    await until("document.querySelector('.bots-page [data-memory-name=\"scan-server\"]')?.textContent.includes('Source changed')", 'the changed source is marked');
+    await check('Memory · Facts to check', { from: 'place-back' });
+  } finally { await js('Object.assign(orion, window.a11yDemo.memories); true'); }
+}
+
 async function checkLibraryTabs(id) {
   const main = id === 'main';
   const owner = JSON.stringify(main ? null : id);
@@ -2996,6 +3025,7 @@ async function checkLibraryTabs(id) {
     await js(`${profileName}.focus(); ${profileName}.select()`);
     await window.webContents.insertText('Unsaved bot name');
   }
+  if (main) await addMemoriesToReview();
   for (const [label, method] of [['Skills', 'skills'], ['Memory', 'memories']]) {
     await js(`delete ${owners}.learning; delete ${owners}.${method}`);
     await selectBotTab(label);
@@ -3007,7 +3037,7 @@ async function checkLibraryTabs(id) {
       [panel + ' .bot-notebook .page-header .primary-button', panel + ' [aria-label="Relevant facts"] .page-header .primary-button'];
     await check(`${main ? 'Gizmo' : 'specialist'} settings · ${label}`, { from: 'place-back', required });
   }
-  if (main) return;
+  if (main) return checkMemoryReviews();
   await click('.bots-page section[aria-label="Relevant facts"] .page-header .primary-button');
   const summary = 'document.querySelector(\'form[aria-label="Add a memory"] input\')';
   await until(`${summary} === document.activeElement`, 'the memory summary receives focus');

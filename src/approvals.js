@@ -286,6 +286,16 @@ export function approvalRulesUnchanged(snapshot, path = APPROVALS_PATH) {
 // guards its folder against these too.
 const GUARDED_FILE_FIELDS = [...PATH_FIELDS, "body_file", "attachment_file", "files"];
 
+// memory_save's source is a path the model only mentions, or a tool's name.
+// It may be on a network share, which resolving it here would contact before
+// anyone decides (src/local-file.js), so it is compared as it is written.
+// The file it leads to is held against the same rules once it is known to be
+// on this computer (guardedFolders).
+function writtenPath(path, workspace) {
+  const written = toSlashes(resolve(resolveInFolder(path, workspace)));
+  return process.platform === "win32" ? written.toLowerCase() : written;
+}
+
 // Resolve the paths once per decision. Blocks and asks also guard files a
 // call only reads; an allow rule must not start covering those calls.
 function toolPaths(tool, workspace) {
@@ -295,6 +305,10 @@ function toolPaths(tool, workspace) {
     const value = args[field];
     for (const path of Array.isArray(value) ? value : [value]) {
       if (typeof path !== "string" || !path) continue;
+      if (name === "memory_save" && field === "source") {
+        if (/[\\/.]/.test(path)) guarded.push(writtenPath(path, workspace));
+        continue;
+      }
       const canonical = toSlashes(canonicalPath(resolveInFolder(path, workspace)));
       if ((PATH_FIELDS.includes(field) || declared.includes(field)) && !Array.isArray(value)) named.push(canonical);
       guarded.push(canonical);
@@ -358,6 +372,15 @@ export function ruleMatches(rule, tool, scope = callScope(tool)) {
   if (rule.operation && args.operation !== rule.operation) return false;
   if (rule.path && !pathRuleMatches(rule, scope)) return false;
   return scopeMatches(rule, tool, scope);
+}
+
+// The folders a tool may not look into without the user: the path of every
+// Block or Ask rule for it, and everything when all its paths are blocked.
+// For a check by text where the file a path leads to is known only later.
+export function guardedFolders(name) {
+  return loadApprovalRules().rules.filter(({ decision, tool, command, operation, cwd, scripts, path }) =>
+    decision !== "allow" && (tool === "*" || tool === name) && !command && !operation && cwd === undefined && scripts === undefined &&
+    (path || decision === "deny")).map(rule => rule.path ?? /^/);
 }
 
 // A narrower grant can answer the prompt that created it. A different
