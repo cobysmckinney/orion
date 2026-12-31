@@ -15,6 +15,7 @@ const { runJobHere } = await import('../src/scheduler.js');
 const { lastRun, runStem } = await import('../src/run-records.js');
 const { reviewList, reviewDetail, continueReview, setReviewed } = await import('../src/desktop/run-review.js');
 const { callsWith, final, scripted } = await import('./helpers/model-replies.js');
+const { captureStep, standsAlone } = await import('../src/skipped-steps.js');
 const { createBot } = await import('../src/bots.js');
 
 const windows = process.platform === 'win32';
@@ -75,7 +76,7 @@ test('a risky command a scheduled run skipped is kept, and runs once when the us
   assert.equal(host.prompts[0].options.allowAlways, true, 'a repeating task can be allowed for good');
   assert.ok(host.prompts[0].options.risk.findings.length);
   assert.equal(existsSync(folder), false);
-  assert.deepEqual((await reviewDetail(id)).steps, [{ state: 'completed' }]);
+  assert.deepEqual((await reviewDetail(id)).steps, [{ state: 'completed', kind: 'run_shell', text: clear('old-notes'), folder: workspace }]);
   await assert.rejects(continueReview(id, step.ticket, host));
   assert.equal(host.prompts.length, 1);
 });
@@ -125,7 +126,7 @@ test('only the latest run’s step can be approved, and not once the task change
   await new Promise(resolve => setTimeout(resolve, 5));
   const latest = await runTask(job, call);
   const host = await chat(true);
-  assert.deepEqual((await reviewDetail(old.id)).steps, [{ state: 'stale' }]);
+  assert.deepEqual((await reviewDetail(old.id)).steps.map(item => [item.state, item.ticket]), [['stale', undefined]]);
   await assert.rejects(continueReview(old.id, old.detail.steps[0].ticket, host));
   const [step] = latest.detail.steps;
   await assert.rejects(continueReview(latest.id, step.ticket, host, { name: 'x' }), /can’t be edited/);
@@ -133,15 +134,23 @@ test('only the latest run’s step can be approved, and not once the task change
   await setReviewed(latest.id, true);
   await assert.rejects(continueReview(latest.id, step.ticket, host));
   await setReviewed(latest.id, false);
+  await assert.rejects(continueReview(latest.id, step.ticket, host), undefined, 'a button from before the dismissal');
+  const [fresh] = (await reviewDetail(latest.id)).steps;
+  assert.equal(fresh.state, 'ready');
   updateJobs(jobs => jobs.map(item => item.id === job.id ? { ...item, prompt: 'Changed' } : item));
-  await assert.rejects(continueReview(latest.id, step.ticket, host));
+  assert.equal((await reviewList()).items.find(item => item.id === latest.id).steps, undefined);
+  await assert.rejects(continueReview(latest.id, fresh.ticket, host));
   assert.equal(host.prompts.length, 0);
   assert.ok(existsSync(folder));
 });
 
 test('a task changed or a report dismissed while the approval is open runs nothing', async () => {
   for (const change of [job => updateJobs(jobs => jobs.map(item => item.id === job.id ? { ...item, prompt: 'Changed' } : item)),
-    (job, id) => setReviewed(id, true)]) {
+    job => runTask(job, final('Nothing to do.')),
+    job => updateJobs(jobs => jobs.map(item => item.id === job.id ? { ...item, last_status: 'running', child_pid: process.pid } : item)),
+    job => updateJobs(jobs => jobs.map(item => item.id === job.id ? { ...item, run_now_at: new Date().toISOString() } : item)),
+    (job, id) => setReviewed(id, true),
+    async (job, id) => { await setReviewed(id, true); await setReviewed(id, false); }]) {
     const job = task();
     const { id, detail } = await runTask(job, callsWith('run_shell', { command: clear('old-notes') }));
     const host = await chat(async () => { await change(job, id); return true; });
@@ -149,6 +158,53 @@ test('a task changed or a report dismissed while the approval is open runs nothi
     assert.equal(host.prompts.length, 1);
     assert.ok(existsSync(folder));
   }
+});
+
+test('a step left open for longer than a week runs nothing', async t => {
+  const job = task();
+  const { id, detail } = await runTask(job, callsWith('run_shell', { command: clear('old-notes') }));
+  const now = Date.now();
+  const host = await chat(() => { t.mock.method(Date, 'now', () => now + 8 * 24 * 60 * 60 * 1000); return true; });
+  assert.equal(await continueReview(id, detail.steps[0].ticket, host), 'blocked');
+  assert.ok(existsSync(folder));
+});
+
+test('a kept step asks even when the bot or everyone was allowed the command since', async () => {
+  for (const choice of ['bot', 'always']) {
+    const bot = createBot({ name: `Allowed by ${choice}`, mission: 'Review.', workspace });
+    const job = { ...task({ botId: bot.id }), botId: bot.id };
+    const { id, detail } = await runTask(job, callsWith('run_shell', { command: clear('old-notes') }));
+    const allow = quitAfter(createAgent(Object.assign(recordingUi({ also: ['toolFinished', 'endRun'] }), { confirmTool: async () => choice }),
+      { ...deps, scheduledBot: bot.id, executeLlmCall: scripted(callsWith('run_shell', { command: clear('old-notes'), cwd: workspace }), final()) }));
+    await allow.start();
+    await allow.submit('Clear the old notes');
+    assert.equal(existsSync(folder), false);
+    mkdirSync(folder);
+    const host = await chat(false, { scheduledBot: bot.id });
+    assert.equal(await continueReview(id, detail.steps[0].ticket, host), 'denied');
+    assert.equal(host.prompts.length, 1);
+    assert.ok(existsSync(folder));
+  }
+});
+
+test('a command that may use an earlier command’s variables does not stand alone', () => {
+  for (const command of ['Remove-Item -Recurse -Force dist', "$d = 'C:\\work'; Remove-Item \"$d\\*\"", 'gci | % { $_.Name }', 'Copy-Item a $env:TEMP', 'npm publish', "mail 'a@b.test'"]) {
+    assert.equal(standsAlone(command), true, command);
+  }
+  for (const command of ['Remove-Item "$d\\*"', "$d = \"$d\\x\"; Remove-Item $d", 'Remove-Item ${d}', 'Remove-Item @options', 'Remove-Item $env:TARGET', "if ($x) { $d = 'a' }; Remove-Item $d",
+    'Remove-Item $script:d', 'if ($?) { npm publish }']) {
+    assert.equal(standsAlone(command), false, command);
+  }
+});
+
+test('a command after another in the same shell session is kept only when it stands alone', () => {
+  const job = task();
+  const keep = (command, location) => captureStep(job, { name: 'run_shell', args: { command } }, { workspace, location });
+  assert.ok(keep('Remove-Item "$d\\*"', undefined), 'no session yet');
+  assert.ok(keep('Remove-Item -Recurse dist', workspace));
+  assert.equal(keep('Remove-Item "$d\\*"', workspace), null);
+  assert.equal(keep('Remove-Item -Recurse dist', join(workspace, 'old-notes')), null);
+  assert.equal(keep('Remove-Item -Recurse dist', null), null);
 });
 
 test('a bot’s step runs only in that bot’s chat', async () => {
@@ -168,7 +224,7 @@ test('a Microsoft 365 message a run could not send is kept and asks before it is
     toRecipients: [{ emailAddress: { address: 'a@example.test' } }] } } };
   const { id, detail } = await runTask(job, callsWith('graph_request', send));
   assert.equal(detail.steps?.[0]?.state, 'ready', JSON.stringify(detail));
-  assert.equal(detail.steps[0].text, 'POST /me/sendMail');
+  assert.equal(detail.steps[0].text, 'POST /me/sendMail\nTo: a@example.test\nSubject: Weekly');
   const host = await chat(false);
   assert.equal(await continueReview(id, detail.steps[0].ticket, host), 'denied', JSON.stringify(host.ui.events));
   assert.equal(host.prompts.length, 1);

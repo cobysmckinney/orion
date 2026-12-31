@@ -96,8 +96,8 @@ export const yieldToEventLoop = () => new Promise((resolve) => setImmediate(reso
 
 const riskCategories = (risk) => [...new Set(risk.findings.map((finding) => finding.category))].join("/").slice(0, 80);
 
-// The user can still approve the step (src/skipped-steps.js).
-const KEPT_STEP = " Gizmo keeps this step in Needs review, where the user can approve it.";
+// src/skipped-steps.js decides at the end of the run whether it can.
+const KEPT_STEP = " The user may be able to approve this step in Needs review after the run.";
 
 // Scheduled runs have nobody to approve a risky command: refuse it with the
 // reason and the ways forward, instead of a generic "user denied".
@@ -478,6 +478,8 @@ export function installToolDispatch(ctx) {
       if (allowAlways && !turn.agent?.name?.startsWith("@") && (!risk || tool.name === "run_shell") &&
           !approvalRules.warnings.length) {
         scoped = scopedApproval(tool, { task: ctx.activeTaskEvidence, rules: approvalRules.rules, location, folder });
+        // A step kept from a scheduled run always asks, whatever was allowed since.
+        if (current.review?.step && scoped?.match) scoped = null;
         if (scoped?.warning) warnOnce(sink, scoped.warning);
         if (scoped?.match) {
           reviewedRule = scoped.offer.rule;

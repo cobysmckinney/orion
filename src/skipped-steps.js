@@ -30,7 +30,7 @@ import { accountStamp, currentSlot, hidden, instructions, isDenied, issueRequest
 const LIFE = 7 * 24 * 60 * 60 * 1000;
 const STEPS_PER_RUN = 10;
 const MAX_STEPS = RUNS_KEPT_PER_JOB * STEPS_PER_RUN;
-// What the approval can show whole.
+// A longer request is for a chat, not a list.
 const MAX_REQUEST_CHARS = 8000;
 const SAVED_TOOLS = ['run_shell', 'graph_request'];
 const terminal = ['completed', 'denied', 'blocked', 'failed', 'uncertain'];
@@ -42,7 +42,7 @@ const parseObject = jsonObjectParser('Invalid skipped steps.');
 const live = new Set();
 
 function validItem(item) {
-  return Boolean(runStartedOf(item?.stem)) && /^[a-f0-9]{16}$/.test(item.ticket) && isDigest(item.key) && isDigest(item.binding)
+  return Boolean(runStartedOf(item?.stem)) && /^[a-f0-9]{16}$/.test(item.ticket) && isDigest(item.key) && isDigest(item.binding) && isDigest(item.scope)
     && ['ready', 'checking', ...terminal].includes(item.state);
 }
 
@@ -72,15 +72,34 @@ function allowed(name) {
   return ![machinePolicy(), readMachinePolicy()].some(policy => policy.disableScheduledRuns || toolDisabled(name, policy));
 }
 
+// On Windows a run's commands share one PowerShell session, so a variable may
+// come from an earlier one. The step runs again on its own: a command is kept
+// only if every variable in it is PowerShell's own or set before it on the
+// command ("$d = 'x'; ...").
+const OWN_VARIABLES = /^(?:_|psitem|true|false|null|home|env:(?:userprofile|temp|tmp|appdata|localappdata|programdata|programfiles|systemroot|windir|systemdrive|computername|username))$/i;
+export function standsAlone(command) {
+  if (/\$[?^$]/.test(command)) return false;
+  const known = new Set();
+  for (const statement of command.split(/[;\r\n]+/)) {
+    const [assignment, target] = /^\s*\$([a-z_]\w*)\s*=(?!=)/i.exec(statement) ?? ['', ''];
+    const names = [...statement.slice(assignment.length).matchAll(/\$\{?([\w:]+)|(?<![\w"'])@([a-z_]\w*)/gi)].map(match => (match[1] ?? match[2]).toLowerCase());
+    if (names.some(name => !OWN_VARIABLES.test(name) && !known.has(name))) return false;
+    if (target) known.add(target.toLowerCase());
+  }
+  return true;
+}
+
 // Called by the host where it refuses a call for want of an approval. Returns
 // the call's digest, or null for one that could not be repeated as it was: in
-// a shell whose folder changed since the run began, or too long to show.
+// a shell session whose folder changed since the run began or that may hold
+// a variable it uses, or too long. location is undefined without a session.
 export function captureStep(job, tool, { workspace, location } = {}) {
   try {
     if (!eligibleJob(job) || !SAVED_TOOLS.includes(tool.name) || botKnowledge().id !== ownerOf(job) || !workspace || !job.workspace ||
         folderKey(workspace) !== folderKey(job.workspace) || canonicalJson(tool.args ?? {}).length > MAX_REQUEST_CHARS) return null;
     if (tool.name === 'run_shell' && !tool.args.cwd?.trim() && location !== undefined &&
         (!location || folderKey(location) !== folderKey(workspace))) return null;
+    if (tool.name === 'run_shell' && location !== undefined && !standsAlone(tool.args.command)) return null;
     return callKey(tool);
   } catch { return null; }
 }
@@ -104,9 +123,11 @@ function savedCalls(session) {
   return calls;
 }
 
-// The call as it is sent again: a shell command says the folder it ran in.
+// The call as it is sent again: a shell command says the folder it ran in,
+// and on Windows runs outside the chat's own PowerShell session.
 function sentCall({ name, args }, workspace) {
-  return name === 'run_shell' ? { name, args: { ...args, cwd: shellFolder(args.cwd?.trim() || workspace, workspace) } } : { name, args };
+  if (name !== 'run_shell') return { name, args };
+  return { name, args: { ...args, cwd: shellFolder(args.cwd?.trim() || workspace, workspace), ...(process.platform === 'win32' && { fresh: true }) } };
 }
 
 const bindingOf = (job, stem, sessionId, key) => digest([accountStamp(), instructions(job), stem, sessionId, key]);
@@ -121,7 +142,7 @@ export async function saveSteps(job, started, sessionId, keys) {
     await steps(job.id).updateAsync(value => {
       const retained = new Set(listRunStems(job.id).slice(0, RUNS_KEPT_PER_JOB));
       if (!retained.has(stem) || value.items.some(item => item.stem === stem)) return;
-      const added = kept.map(key => ({ stem, ticket: newTicket(), key, binding: bindingOf(job, stem, sessionId, key), state: 'ready' }));
+      const added = kept.map(key => ({ stem, ticket: newTicket(), key, binding: bindingOf(job, stem, sessionId, key), scope: instructions(job), state: 'ready' }));
       return { ...value, items: [...added, ...value.items.filter(item => retained.has(item.stem))].slice(0, MAX_STEPS) };
     });
   } catch { /* The report still says that a step was skipped. */ }
@@ -129,25 +150,22 @@ export async function saveSteps(job, started, sessionId, keys) {
 
 // Only the latest run's steps can be approved: the next run of a task that
 // still needs one skips it again, and an older one would do it twice.
-function displayState(job, { stem, ticket, state }, latest) {
+function displayState(job, { stem, ticket, state, scope }, latest) {
   if (state === 'checking') return live.has(ticket) ? 'checking' : 'uncertain';
   if (state !== 'ready') return state;
   const started = Date.parse(runStartedOf(stem)), now = Date.now();
   if (now >= started + LIFE) return 'expired';
-  return now >= started && currentSlot(job, stem, latest) ? 'ready' : 'stale';
+  return now >= started && scope === instructions(job) && currentSlot(job, stem, latest) ? 'ready' : 'stale';
 }
 
 function check(job, item, history) {
   const { stem, key } = item;
   if (!eligibleJob(job) || displayState(job, { ...item, state: 'ready' }, listRunStems(job.id)[0]) !== 'ready' || hidden(history, job, stem)) throw stale();
-  return checkCall(job, item, readRun(job.id, stem, { requireRecord: true }), key);
-}
-
-function checkCall(job, item, run, key) {
+  const run = readRun(job.id, stem, { requireRecord: true });
   const owner = ownerOf(job);
   const bot = owner ? findJob(owner) : null;
   if (!run?.session || run.workspace !== job.workspace || owner && (!isBotJob(bot) || !bot.enabled) ||
-      bindingOf(job, item.stem, run.session, key) !== item.binding) throw stale();
+      bindingOf(job, stem, run.session, key) !== item.binding) throw stale();
   const call = savedCalls(runSession(job, run.session)).get(key);
   if (!call || !allowed(call.name)) throw stale();
   const sent = sentCall(call, job.workspace);
@@ -167,8 +185,18 @@ export function readySteps(job) {
 }
 
 function preview({ name, args }) {
-  return name === 'run_shell' ? { kind: name, text: args.command, folder: args.cwd }
-    : { kind: name, text: [String(args.method ?? 'GET').toUpperCase(), args.path].filter(Boolean).join(' ') };
+  if (name === 'run_shell') return { kind: name, text: args.command, folder: args.cwd };
+  const message = args.body?.message ?? args.body ?? {};
+  const to = [message.toRecipients, args.body?.toRecipients, message.attendees].find(Array.isArray) ?? [];
+  const people = to.map(entry => entry?.emailAddress?.address).filter(address => typeof address === 'string');
+  return { kind: name, text: [[String(args.method ?? 'GET').toUpperCase(), args.path].filter(Boolean).join(' '),
+    people.length && `To: ${people.join(', ')}`, typeof message.subject === 'string' && `Subject: ${message.subject}`].filter(Boolean).join('\n') };
+}
+
+// What a step that was decided or can no longer be approved was.
+function decidedPreview(job, item, calls) {
+  const call = calls().get(item.key);
+  return call ? preview(sentCall(call, job.workspace)) : {};
 }
 
 export function stepViews(job, stem) {
@@ -176,15 +204,36 @@ export function stepViews(job, stem) {
     const items = steps(job.id).read().items.filter(item => item.stem === stem);
     const latest = items.length ? listRunStems(job.id)[0] : null;
     const history = reviewed.read();
+    let saved;
+    const calls = () => {
+      try { return saved ??= savedCalls(runSession(job, readRun(job.id, stem, { requireRecord: true }).session)); }
+      catch { return saved = new Map(); }
+    };
     return items.map(item => {
       const state = displayState(job, item, latest);
-      if (state !== 'ready') return { state };
+      if (state !== 'ready') return { state, ...decidedPreview(job, item, calls) };
       try {
         return { state, ticket: item.ticket, ...preview(check(job, item, history)),
           expiresAt: new Date(Date.parse(runStartedOf(stem)) + LIFE).toISOString() };
-      } catch { return { state: 'stale' }; }
+      } catch { return { state: 'stale', ...decidedPreview(job, item, calls) }; }
     });
   } catch { return []; }
+}
+
+// Dismissing the issue ends an open approval and any button already shown;
+// Undo offers the steps nobody opened again.
+export function invalidateSteps(job, stem) {
+  if (!isBotId(job.id) || !runStartedOf(stem)) return;
+  const store = steps(job.id);
+  const open = item => item.stem === stem && ['ready', 'checking'].includes(item.state);
+  if (!store.read().items.some(open)) return;
+  store.update(value => {
+    for (const item of value.items.filter(open)) {
+      if (item.state === 'ready') item.ticket = newTicket();
+      else item.state = 'blocked';
+    }
+    return value;
+  }, { waitMs: 0 });
 }
 
 export function isStepTicket(job, stem, ticket) {
@@ -207,15 +256,13 @@ export async function claimStep(job, stem, ticket) {
   });
   const owner = ownerOf(job);
   const claimed = canonicalJson(call);
-  // Again when the call is dispatched: the task may have changed, been
-  // removed or dismissed while the approval was open.
+  // Everything again when the call is dispatched: while the approval was open
+  // the task may have changed or run again, and its new run has its own copy.
   function stillValid({ name, args }) {
     try {
       if (canonicalJson({ name, args }) !== claimed || botKnowledge().id !== owner || folderKey(workspaceDirectory()) !== folderKey(job.workspace)) return false;
       const item = store.read().items.find(entry => entry.stem === stem && entry.ticket === ticket);
-      const latest = findJob(job.id);
-      if (item?.state !== 'checking' || !eligibleJob(latest) || hidden(reviewed.read(), latest, stem)) return false;
-      return canonicalJson(checkCall(latest, item, readRun(latest.id, stem, { requireRecord: true }), item.key)) === claimed;
+      return item?.state === 'checking' && canonicalJson(check(findJob(job.id), item, reviewed.read())) === claimed;
     } catch { return false; }
   }
   const request = Object.freeze({ step: call, owner, workspace: job.workspace, stillValid });

@@ -119,21 +119,23 @@ const stepStates = {
   failed: 'Ran with an error', uncertain: 'Check the result before running it again', stale: 'No longer available', expired: 'Expired',
 };
 
+const oneLine = text => text.replace(/\s+/g, ' ').slice(0, 100);
+
 function SkippedSteps({ item, steps = [], next, disabled }) {
+  const [opening, setOpening] = useState('');
   if (!steps.length) return null;
   return <section className="review-decision" aria-label="Skipped steps">
     <h3>{steps.length === 1 ? 'Skipped step' : 'Skipped steps'}</h3>
     <p>{item.bot} asks again in chat before running a step. This doesn’t rerun the rest of the task.</p>
     <ol className="skipped-steps">{steps.map((step, index) => <li key={step.ticket ?? index} data-state={step.state}>
-      {step.state !== 'ready' ? <strong>{stepStates[step.state] ?? stepStates.uncertain}</strong> : <>
-        <strong>{REVIEW_KINDS[step.kind]}</strong>
-        <pre className="proposed-note"><code>{step.text}</code></pre>
-        {step.folder && <p className="review-destination">In <code><bdi>{step.folder}</bdi></code></p>}
-        <div className="review-decision-actions">
-          <Button small variant="primary" disabled={disabled} onClick={() => next.run(step.ticket)}>{next.saving ? 'Opening approval…' : 'Review and run'}</Button>
-          <span className="caption">Expires {when(step.expiresAt)}</span>
-        </div>
-      </>}
+      <strong>{[REVIEW_KINDS[step.kind], step.state !== 'ready' && (stepStates[step.state] ?? stepStates.uncertain)].filter(Boolean).join(' · ')}</strong>
+      {step.text && <pre className="proposed-note"><code>{step.text}</code></pre>}
+      {step.folder && <p className="review-destination">In <code><bdi>{step.folder}</bdi></code></p>}
+      {step.state === 'ready' && <div className="review-decision-actions">
+        <Button small variant="primary" disabled={disabled} aria-label={`Review and run: ${oneLine(step.text)}`}
+          onClick={() => { setOpening(step.ticket); next.run(step.ticket); }}>{next.saving && opening === step.ticket ? 'Opening approval…' : 'Review and run'}</Button>
+        <span className="caption">Expires {when(step.expiresAt)}</span>
+      </div>}
     </li>)}</ol>
   </section>;
 }

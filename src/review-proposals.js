@@ -82,7 +82,8 @@ export { direction as instructions };
 export const isDenied = (job, key) => refusalKeys(job, decisions(job.id).read()).includes(key);
 export async function rememberDenial(job, key) {
   await decisions(job.id).updateAsync(value => {
-    const keys = [...new Set([...refusalKeys(job, value), key])].slice(0, MAX_DENIALS);
+    // A full list refuses every call of the task: forget the oldest instead.
+    const keys = [...new Set([...refusalKeys(job, value), key])].slice(1 - MAX_DENIALS);
     return { ...value, denials: { scope: direction(job), keys } };
   });
 }

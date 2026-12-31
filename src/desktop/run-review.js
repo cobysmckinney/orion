@@ -8,7 +8,7 @@ import { knownOutcome } from '../outcomes.js';
 import { executionFacts } from '../run-outcome.js';
 import { reviewCounts } from '../run-review-facts.js';
 import { claimProposal, invalidateTicket, proposalView, reviewStates } from '../review-proposals.js';
-import { claimStep, isStepTicket, readySteps, stepViews } from '../skipped-steps.js';
+import { claimStep, invalidateSteps, isStepTicket, readySteps, stepViews } from '../skipped-steps.js';
 import { reportPage } from '../run-report-text.js';
 import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
 import { loadSession } from '../sessions.js';
@@ -126,7 +126,7 @@ export async function setReviewed(id, done) {
     lookup(id, true); // Recheck the owner after waiting for both the record and the lock.
     if (markExpired(current, job, stem, done)) return current;
     if (!run) throw unavailable();
-    if (done) invalidateTicket(job, stem);
+    if (done) { invalidateTicket(job, stem); invalidateSteps(job, stem); }
     const ids = new Set(current.ids);
     if (done) ids.add(id);
     else ids.delete(id);
