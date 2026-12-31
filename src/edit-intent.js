@@ -3,6 +3,8 @@
 // change, and then the failed one is still to be done. So nothing counts as
 // its retry (src/task-evidence.js) until
 //   - later edits changed much the same lines, whatever their final wording,
+//   - or making their replacements in the failed edit gives what it was to
+//     write (a retry with a shorter snippet),
 //   - or the file holds the lines it was to add (src/agent/written-files.js),
 //   - or the user sent new instructions and the file was edited after them.
 //
@@ -37,13 +39,27 @@ function similar(one, other) {
   return 2 * shared / (one.size + other.size) >= SIMILAR;
 }
 
+// Letters and digits only: a snippet is often misremembered in its marks.
+const wordsOf = (text) => String(text ?? "").replace(/[^\p{L}\p{N}]+/gu, "");
+
+// The lines the edit changes, without the ones it only names to be found.
+function changedLines({ old_str, new_str }) {
+  const before = linesOf(old_str), after = linesOf(new_str);
+  const later = new Set(after);
+  const kept = new Set(before.filter((line) => later.has(line)));
+  return [...before, ...after].filter((line) => !kept.has(line));
+}
+
 const holds = (content, lines) => lines.every((line) => content.includes(line));
 
 // content: the squashed file when the edit failed.
 export function waitForEdit(actionId, args, content) {
   const lines = addedLines(args);
   if (!lines || holds(content, lines)) return;
-  waiting.set(actionId, { lines, open: lines.map(pairsOf), earlier: false });
+  const text = wordsOf(args.old_str);
+  // A line that differs only in its marks cannot be told from the old text.
+  const open = lines.map((line) => ({ pairs: pairsOf(line), words: text.includes(wordsOf(line)) ? null : wordsOf(line) }));
+  waiting.set(actionId, { lines, open, text, earlier: false });
   if (waiting.size > MAX_WAITING) waiting.delete(waiting.keys().next().value);
 }
 
@@ -59,12 +75,16 @@ export function newInstructions(actionId) {
 export function laterEdit(actionId, args = {}) {
   const edit = waiting.get(actionId);
   if (!edit) return;
-  const lines = [...linesOf(args.old_str), ...linesOf(args.new_str)];
+  const lines = changedLines(args);
   // The whole file was written again.
   const rewritten = args.old_str === "" || lines.length > MAX_LATER_LINES;
   if (!edit.earlier && !rewritten) {
     const pairs = lines.map(pairsOf);
-    edit.open = edit.open.filter((line) => !pairs.some((other) => similar(line, other)));
+    const from = wordsOf(args.old_str);
+    const replaced = Boolean(from) && edit.text.includes(from);
+    if (replaced) edit.text = edit.text.replace(from, () => wordsOf(args.new_str));
+    edit.open = edit.open.filter((line) => !pairs.some((other) => similar(line.pairs, other)) &&
+      !(replaced && line.words && edit.text.includes(line.words)));
     if (edit.open.length * 2 > edit.lines.length) return;
   }
   waiting.delete(actionId);

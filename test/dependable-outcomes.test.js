@@ -118,13 +118,15 @@ test("a failed edit that a later step carried out is settled", async t => {
 });
 
 test("a different edit of the same file does not settle the one that failed", async t => {
-  const path = join(workspace, "product.txt");
-  writeFileSync(path, "price = 1\ntitle = Old\n");
-  const { agent, outcomes } = await start(t, [callsWith("edit_file", { path, old_str: "price: 1", new_str: "price = 2" }),
-    callsWith("edit_file", { path, old_str: "title = Old", new_str: "title = New" }), final("Both are done."), final("Both are done."), final("Both are done.")]);
-  await agent.submit("Set the price to 2 and the title to New");
-  assert.equal(readFileSync(path, "utf8"), "price = 1\ntitle = New\n");
-  assert.ok(!["Verified", "Finished"].includes(outcomes()[0]), outcomes()[0]);
+  for (const [old_str, new_str] of [["title = Old", "title = New"], ["price = 1\ntitle = Old", "price = 1\ntitle = New"], ["Old", "New"]]) {
+    const path = join(workspace, "product.txt");
+    writeFileSync(path, "price = 1\ntitle = Old\n");
+    const { agent, outcomes } = await start(t, [callsWith("edit_file", { path, old_str: "price: 1", new_str: "price = 2" }),
+      callsWith("edit_file", { path, old_str, new_str }), final("Both are done."), final("Both are done."), final("Both are done.")]);
+    await agent.submit("Set the price to 2 and the title to New");
+    assert.equal(readFileSync(path, "utf8"), "price = 1\ntitle = New\n");
+    assert.ok(!["Verified", "Finished"].includes(outcomes()[0]), outcomes()[0]);
+  }
 });
 
 test("a failed edit that a corrected edit carried out is settled", async t => {
@@ -140,6 +142,8 @@ for (const [what, failed, corrected, before, encoding = "utf8"] of [
   ["prose", ["It costs 9 euros today.", "It costs 10 euros today."], ["It costs **9** euros today.", "It costs **10** euros today."], "It costs **9** euros today.\n"],
   ["an argument it left out", ["run(a, b)", "load(a, b)"], ["run(a, b, opts)", "load(a, b, opts)"], "run(a, b, opts)\n"],
   ["other quotes", ['name = "old"', 'name = "fresh"'], ["name = 'old'", "name = 'fresh'"], "name = 'old'\n"],
+  ["a shorter snippet", ["The meeting is on Monday at noon.", "The meeting is on Friday at noon."], ["Monday", "Friday"], "The meeting is on **Monday** at noon.\n"],
+  ["one-line JSON", ['{"host": "a", "port": 3000}', '{"host": "a", "port": 5000}'], ["3000", "5000"], '{"host":"a","tls":true,"port":3000}\n'],
   ["UTF-16", ["price: 1", "price = 2"], ["price = 1", "price = 2"], "\ufeffprice = 1\n", "utf16le"],
 ]) {
   test(`a corrected edit with other words settles the failed one: ${what}`, async t => {

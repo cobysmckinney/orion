@@ -602,6 +602,9 @@ async function trashPath(target, stats, empty) {
     await moveToTrash(target);
     return { ...deleted(target, stats), moved_to: TRASH_NAME };
   } catch (error) {
+    if (!lstatSync(target, { throwIfNoEntry: false })) {
+      return { path: target, error: `The ${TRASH_NAME} reported a problem (${error.message}), but the item is no longer in its folder. Look for it in the ${TRASH_NAME}.` };
+    }
     // Another program may have saved or replaced it meanwhile.
     if (!stats.isDirectory() && !sameItem(target, stats)) {
       return { path: target, error: `The file changed while Gizmo tried to move it to the ${TRASH_NAME}. Nothing was deleted. Look at it again.` };

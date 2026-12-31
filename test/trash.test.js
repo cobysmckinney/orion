@@ -69,6 +69,13 @@ test("a file saved again while the trash fails is kept", async () => {
   assert.equal(readFileSync(file, "utf8"), "newer text");
 });
 
+test("an item that is gone although the trash reported a problem is not called untouched", async () => {
+  const file = join(workspace, "gone.txt");
+  writeFileSync(file, "x");
+  useTrash({ trashItem: async () => { renameSync(file, file + ".moved"); throw new Error("late error"); } });
+  assert.match((await deletePathTool({ path: file })).error, /no longer in its folder/);
+});
+
 test("an item the trash left in place is not reported as deleted", async () => {
   useTrash({ trashItem: async () => {} });
   const folder = tree("still-there");

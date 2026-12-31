@@ -41,7 +41,7 @@ export const MAX_PARALLEL_AGENTS = 4;
 // Whether a command whose exit code 1 means "no match" or "different" would
 // still have printed an error: its error stream is not redirected or silenced.
 const NO_MATCH_PROGRAM = /(?:^|[\s;|&(\/])(?:e|f)?(?:grep|rg|diff|cmp|test|findstr|select-string)(?:\.exe)?\s/i;
-const SILENCED = /[\d*]\s*>|&>|>&|\|&|silentlycontinue|\s-(?:ea|erroraction|erroractionpreference)\b|\s--no-messages\b|\s-[a-z]*s/i;
+const SILENCED = /[\d*]\s*>|&>|>&|\|&|silentlycontinue|\s-(?:ea\b|erro\w*)|\s--no-messages\b|\s-[a-z]*s/i;
 const saysWhatWentWrong = (command) => NO_MATCH_PROGRAM.test(command) && !SILENCED.test(command);
 
 export function toolLocation(args = {}) {
