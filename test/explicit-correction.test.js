@@ -1222,3 +1222,30 @@ test("an applied update belongs to the running task, and a late receipt change u
   assert.ok(!after.turns.a.receipt.correction);
   assert.equal(after.turns.b, before.turns.b);
 });
+
+test("a correction sent with a quote during a task keeps its time, its reply and its offered text (#1548)", async () => {
+  const correct = async quoted => {
+    let agent, running = false;
+    const f = await fixture({ api: async () => {
+      if (running) {
+        running = false;
+        const { conversationId, replyRecords: [{ id: replyId }] } = agent.sessionSnapshot();
+        const quote = { conversationId, replyId, digest: "a".repeat(64), start: 0, text: "Totals by invoice" };
+        await agent.submit("/update Actually, always use order dates instead of invoice dates.", quoted ? { quote } : {});
+      }
+      return final("Totals by invoice date are ready.");
+    } });
+    agent = f.agent;
+    await f.send("Summarize the deliveries");
+    running = true;
+    const reply = await f.send("Report revenue");
+    assert.equal(JSON.stringify(agent.conversation).includes("selected this passage"), quoted, "the quote reached the task");
+    const shown = { time: reply.correctedAt === reply.updates.at(-1), corrects: reply.corrects ?? null, state: reply.correction,
+      goal: f.call("correction")?.goal, text: f.call("correction")?.text };
+    await f.call("decide-correction", "dismiss", {});
+    return shown;
+  };
+  const expected = { time: true, corrects: null, state: "offered", goal: "Report revenue", text: "always use order dates instead of invoice dates." };
+  assert.deepEqual(await correct(false), expected);
+  assert.deepEqual(await correct(true), expected);
+});

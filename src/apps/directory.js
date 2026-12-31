@@ -120,15 +120,6 @@ const apps = [
     reads: ["Top-level collections and saved bookmarks", "Titles, links, excerpts, notes and tags"],
   },
   ...COLLABORATION_DIRECTORY, ...DESIGN_DIRECTORY, ...HOSTING_DIRECTORY, ...OPERATIONS_DIRECTORY,
-  {
-    id: "tanium", name: "Tanium ARAD", category: "Windows",
-    description: "Question results, patch deployments and saved reports",
-    permissions: [
-      { id: "gateway", name: "Gateway", description: "Sign-in status, patch deployment timing and restart settings, and saved report dates and status counts." },
-      { id: "cached_compliance", name: "Cached C2C counts", description: "If enabled with Windows CAC, compliance counts for up to 25 endpoints. No live scan or device details." },
-      { id: "server", name: "Server (REST)", description: "Sign-in status and status counts from a question you already ran. Gizmo never submits a question." },
-    ],
-  },
 ];
 
 export const APP_INFO = Object.fromEntries(apps.map(app => [app.id, app]));

@@ -20,15 +20,11 @@ export function insertDictation(text, start, end, words) {
   return { text: before + inserted + after, caret: from + lead.length + spoken.length };
 }
 
-// A follow-up or failed send can come back while the preview is showing.
-// In an empty box that text is still useful on cancel, but a successful
-// recording takes precedence. An explicit replacement always wins.
+// The draft once dictation ends: the finished words in the text it started
+// from, or that text as it was. Null when something replaced the draft.
 export function finishDictation(base, draft, words) {
-  if (!base || (draft !== base.text && draft !== base.fallback)) return null;
-  if (!words?.trim()) {
-    return draft === base.text ? { text: draft, start: base.start, end: base.end }
-      : { text: draft, start: draft.length, end: draft.length };
-  }
+  if (!base || draft !== base.text) return null;
+  if (!words?.trim()) return { text: draft, start: base.start, end: base.end };
   const { text, caret } = insertDictation(base.text, base.start, base.end, words);
   return { text, start: caret, end: caret };
 }

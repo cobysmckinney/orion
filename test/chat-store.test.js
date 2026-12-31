@@ -1018,5 +1018,14 @@ test("one-off hints change a nonce so the view can react once", () => {
   const focused = applyChatEvent(chat, { type: "focus", seq: 1 });
   assert.equal(focused.focusRequest, chat.focusRequest + 1);
   const restored = applyChatEvent(chat, { type: "restore-input", seq: 9, text: "draft" });
-  assert.deepEqual(restored.restoreInput, { text: "draft", nonce: 9 });
+  assert.deepEqual(restored.restoreInput, { text: "draft", nonce: 9, ifEmpty: true });
+});
+
+test("a message the host hands back goes to Unsent once when the message box is occupied (#1566)", () => {
+  const offered = receiveEvent(twoChats(), ev(A, "restore-input", { text: "Tidy the folder" }));
+  const { nonce } = offered.chats[A].restoreInput;
+  const kept = inputRestored(offered, A, nonce, true).chats[A];
+  assert.equal(kept.restoreInput, null);
+  assert.deepEqual(kept.failedSends.map(({ kind, text }) => ({ kind, text })), [{ kind: "submit", text: "Tidy the folder" }]);
+  assert.deepEqual(inputRestored(offered, A, nonce).chats[A].failedSends, [], "an empty box took it");
 });

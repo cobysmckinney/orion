@@ -24,7 +24,7 @@ A site that asks for a smart card or another client certificate waits for you to
 
 Open the site in the browser of the bot that should learn the skill. Choose **Take over to teach** (or **Take over** if the bot is working), then **Start teaching**.
 
-As you work through the page, describe each action and choose **Confirm step**. Teaching keeps only the descriptions you confirm. It does not record clicks, keystrokes, page contents or screenshots.
+As you work through the page, describe each action and choose **Confirm step** or press Enter. The field is then ready for the next step. Teaching keeps only the descriptions you confirm. It does not record clicks, keystrokes, page contents or screenshots.
 
 - For a weekly export, add an **Action** such as “Choose Weekly activity”.
 - Choose **Input name** and enter `report_week`. Leave out the actual week and any private details.

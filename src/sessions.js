@@ -579,11 +579,15 @@ function sessionFileNames() {
 // New runs name the bot as well as the job, so cancelling the job cannot
 // reassign its conversation. Explicit null belongs to the main Gizmo bot.
 // Older records only have the job and need a schedule lookup for recall.
-function scheduledFields(scheduled, scheduledBot) {
+// automaticRun: the permission stamp of a run the bot started by itself
+// (src/automatic-work.js), on its checkpoint and its session, so recall can
+// decide without the run's record (#1549). Older versions ignore it.
+function scheduledFields(scheduled, scheduledBot, automaticRun) {
   if (typeof scheduled !== "string" || !JOB_ID_PATTERN.test(scheduled)) throw new Error("Invalid scheduled job id.");
-  if (scheduledBot === undefined) return { scheduled };
+  const run = { scheduled, ...(typeof automaticRun === "string" && { automaticRun }) };
+  if (scheduledBot === undefined) return run;
   if (scheduledBot !== null && !isBotId(scheduledBot)) throw new Error("Invalid scheduled bot id.");
-  return { scheduled, scheduledBot };
+  return { ...run, scheduledBot };
 }
 
 // Saves the conversation as a new session. A save never fails because of a
@@ -594,10 +598,10 @@ function scheduledFields(scheduled, scheduledBot) {
 // (a chat closing with recovery turned off): unlike a save the user asked
 // for, it is replaced by a later record that holds the same conversation
 // (removeRedundantCopies).
-export function saveSession(state, { scheduledJob, scheduledBot, automatic = false } = {}) {
+export function saveSession(state, { scheduledJob, scheduledBot, automaticRun, automatic = false } = {}) {
   const payload = serializeSession({ ...state, conversationId: state.conversationId || makeSessionId() });
   if (scheduledJob !== undefined) {
-    const run = scheduledFields(scheduledJob, scheduledBot);
+    const run = scheduledFields(scheduledJob, scheduledBot, automaticRun);
     return writeSession(`${SCHEDULED_PREFIX}${scheduledJob}-${makeSessionId()}`, { ...payload, ...run });
   }
   return writeSession(makeSessionId(), automatic ? { ...payload, automatic: true } : payload);
@@ -746,7 +750,7 @@ function readStoredSession(id, { payload, stats } = readSessionFile(id)) {
   const session = { ...validated, savedAt: typeof payload.savedAt === "string" ? payload.savedAt : stats.mtime.toISOString(),
     recovery: payload.recovery === true, owner: Object.hasOwn(payload, "owner") ? payload.owner : { unknown: true },
     ...(typeof payload.scheduled === "string" && JOB_ID_PATTERN.test(payload.scheduled)
-      ? scheduledFields(payload.scheduled, payload.scheduledBot) : {}),
+      ? scheduledFields(payload.scheduled, payload.scheduledBot, payload.automaticRun) : {}),
     ...(payload.automatic === true && payload.recovery !== true ? { automatic: true } : {}), kept: keptOf(payload) };
   return { raw: payload, session, key: keyOf(stats) };
 }
@@ -1267,8 +1271,8 @@ function assertRecoveryWritable(id, ownerToken) {
 function recoveryPayload(state, id, ownerToken) {
   if (typeof ownerToken !== "string" || !ownerToken) throw new Error("Recovery requires an instance owner token.");
   assertRecoveryWritable(id, ownerToken);
-  const { scheduled, scheduledBot, ...conversation } = state;
-  const run = scheduled === undefined ? {} : scheduledFields(scheduled, scheduledBot);
+  const { scheduled, scheduledBot, automaticRun, ...conversation } = state;
+  const run = scheduled === undefined ? {} : scheduledFields(scheduled, scheduledBot, automaticRun);
   return { ...serializeSession({ ...conversation, conversationId: conversation.conversationId || id }), recovery: true,
     ...run, owner: { pid: process.pid, token: ownerToken, startedAt: PROCESS_STARTED_AT } };
 }
