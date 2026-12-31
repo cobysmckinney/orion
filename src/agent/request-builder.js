@@ -77,7 +77,7 @@ export function installRequestBuilder(ctx) {
   function volatileNotes(turn, memory) {
     const userText = latestUserText(turn);
     if (!turn.notes) {
-      turn.notes = featureTurnNotes(ctx.featureStates, { userText, skills: ctx.userSkills });
+      turn.notes = featureTurnNotes(ctx.featureStates, { userText, skills: ctx.userSkills, access: ctx.featureAccess() });
       // Said once, in the first turn after the user changed the chat's folder.
       const folderNote = ctx.takeDirectoryNote();
       if (folderNote) turn.notes["Working folder changed"] = folderNote;

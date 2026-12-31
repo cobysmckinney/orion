@@ -538,6 +538,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     useModel: guarded(useModel),
     memories: guarded(botId => botId ? [] : data.memories),
     trackers: { list: value(() => []) },
+    sharedResults: { view: value(() => ({ bots: [], tasks: [], results: [] })) },
     memoryConflicts: guarded(() => ({ pairs: [], more: false })),
     memorySourceStates: guarded(() => ({})),
     relatedMemories: guarded(() => []), // The demo has no local embedding model.
@@ -638,6 +639,7 @@ export const DEMO_REFUSES = Object.freeze([
   'addPermission', 'removePermission', 'removeScopedPermission', 'movePermission', 'subagents.save', 'subagents.create', 'subagents.remove',
   'saveMemory', 'deleteMemory', 'undoMemory', 'setMemoryRecall', 'confirmMemory', 'keepMemories', 'revealMemorySource',
   ...['read', 'choose', 'create', 'change', 'exportCsv'].map(name => `trackers.${name}`),
+  ...['versions', 'create', 'setReader', 'setExpiry', 'remove'].map(name => `sharedResults.${name}`),
   ...['undo', 'restore', 'archive', 'unarchive', 'decide', 'source', 'edit', 'pstackCatalog', 'pstackPreview', 'pstackInstall',
     'forgetLegacyRoles', 'forgetGroupDuties', 'manageProcedure'].map(name => `learning.${name}`),
   'createScheduledTask', 'scheduleAction', 'events.source', 'events.linearStatuses', 'events.create',

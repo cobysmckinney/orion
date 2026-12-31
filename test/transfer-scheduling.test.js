@@ -250,12 +250,12 @@ test("an entry this version does not know never stops the rest of an export", ()
 });
 
 test("an export names the private work it leaves behind", () => {
-  const files = { "task-queues/one.json": "{}", "side-questions/one.json": "{}", "bot-permissions.json": "{}",
+  const files = { "task-queues/one.json": "{}", "side-questions/one.json": "{}", "bot-permissions.json": "{}", "shared-results.json": "{}",
     "brief-decisions.json": "{}", "open-work/main.json": "{}", "notes.md": "A note" };
   const { folder, manifest } = exported(null, files);
   assert.deepEqual(manifest.categories.map(({ id }) => id), ["notes"]);
   const { text } = terminal("export", [place("terminal")], { home: exported(null, files).source });
-  for (const kind of [/queued messages/i, /side questions/i, /permissions given to one bot/i, /daily brief/i, /open work/i, /file change history/i]) {
+  for (const kind of [/queued messages/i, /side questions/i, /permissions given to one bot/i, /results your bots share/i, /daily brief/i, /open work/i, /file change history/i]) {
     assert.ok(manifest.not_moved.some(line => kind.test(line)), String(kind));
     assert.match(text, kind);
   }

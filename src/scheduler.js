@@ -11,6 +11,7 @@ import { watchFile, unwatchFile } from "node:fs";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
+import { forgetSharing } from "./shared-results.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { hasTaskThread, ownerOf } from "./bot-tasks.js";
 import { readContinueArgument, continueArgument, WAITING_OUTCOME, claimContinue, createDoneSteps, dropWait, endWait, finishContinue, joinChecks, joinFacts, markContinued, newEntry, noteSkipped, ranSince,
@@ -239,6 +240,7 @@ function afterJobRemoved(job) {
   for (const task of job.removedTasks ?? []) afterJobRemoved(task);
   stopJobRun(job);
   if (isWaiting(job.id)) dropWait(job.id).catch(error => recordDiagnostic("scheduled_run_wait_failed", { job: job.id, phase: "scheduler", error }));
+  forgetSharing(job).catch(error => recordDiagnostic("shared_results_cleanup_failed", { phase: "scheduler", error }));
   try { removeRunRecords(job.id); }
   catch (error) { recordDiagnostic("scheduled_run_records_not_removed", { job: job.id, phase: "scheduler", error }); }
   return job;
@@ -1351,7 +1353,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     return Boolean(current && current.created_at === job.created_at && ownerOf(current) === ownerOf(job) &&
       current.workspace === job.workspace && current.prompt === job.prompt && current.history_generation === job.history_generation);
   };
-  const agent = createAgent(ui, { headless: true, scheduledJob: job.id, scheduledBot: ownerOf(job), scheduledPrompt: job.prompt, usedToolGroups: usedToolGroups(job), machinePolicy: policy, learningEligible,
+  const agent = createAgent(ui, { headless: true, scheduledJob: job.id, scheduledStarted: started, scheduledBot: ownerOf(job), scheduledPrompt: job.prompt, usedToolGroups: usedToolGroups(job), machinePolicy: policy, learningEligible,
     scheduledApprovalMode: jobRunMode(job), excludeTools: CLIPBOARD_TOOL_NAMES,
     ...((brief || isBriefFollowUp(job)) && { readOnly: true, admitTool: brief?.admit }),
     ...(automatic && { automaticRun: automatic.key }), ...work?.dependencies,

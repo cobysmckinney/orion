@@ -300,6 +300,10 @@ To set a rule to Not a Finding, give the evidence: what was checked and what it 
 
 What Gizmo reads goes to your AI provider, including host names, addresses and findings. Check that your provider is approved for them first. Open an updated checklist in STIG Viewer before you submit it.
 
+### Shared results
+
+With this Lab on, one bot can publish a result that other bots use, such as weekly figures that your report bot needs. You choose [who publishes and who reads](bots-and-schedules.md#share-a-result-between-bots) under **Bot settings → Shared results**. Nothing is shared until you do. A published result goes to the AI provider of each bot that reads it.
+
 ## Keyboard shortcuts
 
 Use Cmd instead of Ctrl on a Mac, except for Ctrl+Tab. Each works anywhere in the window, also while a page in the browser has the keyboard; none approves or denies a request. Help lists them too.
