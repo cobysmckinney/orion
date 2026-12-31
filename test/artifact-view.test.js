@@ -660,7 +660,7 @@ test("showing a restored file again clears the panel's error (#1555)", { skip },
 });
 
 test("a file restored while the panel was still opening it is loaded again (#1555)", { skip }, async t => {
-  const { file, user, show, record, onView } = await shownAgain(t, "restored-late.html");
+  const { file, user, show, record, onView, manager } = await shownAgain(t, "restored-late.html");
   const { revision } = record();
   const away = join(home, "restored-late-away.html");
   renameSync(file, away);
@@ -677,8 +677,15 @@ test("a file restored while the panel was still opening it is loaded again (#155
   const reloading = user.reload();
   await held;
   renameSync(away, file);
+  // Let the page load once the bot's request waits for the panel, however
+  // long it takes to get there.
+  const { confirmPreview } = manager;
+  t.mock.method(manager, "confirmPreview", (...args) => {
+    const waiting = confirmPreview(...args);
+    release();
+    return waiting;
+  });
   const shown = show();
-  setTimeout(release, 50);
   assert.equal((await shown).preview_status, "shown");
   assert.equal((await reloading).problem, "");
   assert.equal(onView(), revision);
