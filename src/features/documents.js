@@ -481,6 +481,7 @@ export default {
     id: "documents",
     title: "Office files",
     summary: "Load to save a .docx or .xlsx or change part of one.",
+    about: "Write Word and Excel files, or change part of one.",
   },
   definitions: [definition, editDefinition],
   handlers: { [TOOL]: writeDocument, [EDIT_TOOL]: editDocumentTool },

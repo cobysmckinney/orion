@@ -6,7 +6,8 @@
 //   "every 30m" / "every 2h" / "every 1d"
 //   "at 2026-09-26 09:00"  once
 import { randomUUID } from "node:crypto";
-import { isExistingDirectory, workspaceDirectory } from "./workspace.js";
+import { hasChosenDirectory, isExistingDirectory, workspaceDirectory } from "./workspace.js";
+import { systemFolderKind } from "./start-folder.js";
 import { botComputer, checkBotFolder, isManagedFolder, withComputer } from "./bot-computer.js";
 import { botKnowledge } from "./bot-knowledge.js";
 import { SCHEDULE_PATH } from "./constants.js";
@@ -459,6 +460,12 @@ function taskPreview(schedule, job, lastDay, now, review) {
   return plan;
 }
 
+// A task asked for in a chat whose user chose to work in a system folder
+// stays there without asking again (src/saved-folder.js). A bot's chat may be
+// in one nobody chose: its bot's.
+const chosenSystemFolder = (folder) => folder === workspaceDirectory() && hasChosenDirectory() &&
+  botKnowledge().id === null && systemFolderKind(folder) !== null;
+
 // kind "bot" jobs are persistent task bots (src/bots.js): `prompt` is the
 // bot's mission, and their schedule is optional (null: runs on demand).
 // An "event" checks for matches before it can run the approved response.
@@ -507,7 +514,7 @@ function createJob(fields, now = Date.now()) {
     ...(followUp && { scope: fields.scope }),
     ...(fields.notificationMode !== undefined && { notification_mode: checkNotificationMode(fields.notificationMode) }),
     schedule: parsed ? parsed.spec : null, ...(fields.lastDay && { last_day: fields.lastDay }),
-    prompt: instruction, workspace, ...(mode ? { approval_mode: mode } : {}),
+    prompt: instruction, workspace, ...(chosenSystemFolder(workspace) && { system_folder_ok: workspace }), ...(mode ? { approval_mode: mode } : {}),
     // Desktop control is gone (27.1); the field stays false so 6.4 reads the job as it wrote them.
     allow_computer: false, enabled, created_at: new Date(now).toISOString(),
     ...(!enabled && kind !== "bot" && { disabled_reason: "paused" }),

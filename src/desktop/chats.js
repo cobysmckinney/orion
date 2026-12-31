@@ -4,9 +4,11 @@
 // number. Independent of Electron so it can be tested with mock agents.
 // The IPC protocol built on this is described in PROTOCOL.md.
 import { randomBytes } from "node:crypto";
+import { homedir } from "node:os";
 import { createDesktopUI } from "./ui.js";
 import { loadSession as loadSavedSession, prepareResume, sessionTitle, savedSessionInfo, updateSavedConversation, sessionExists, deleteSession as deleteSavedSession } from "../sessions.js";
 import { sameFile } from "../paths.js";
+import { isHomeFolder, systemFolderLabel } from "../start-folder.js";
 import { restoredMessages, showHistory } from "../agent/history-view.js";
 import { postedArtifact, postedLabel } from "../agent/host-posts.js";
 import { clearFileChanges } from "../file-undo.js";
@@ -41,6 +43,13 @@ const STARTING = "This bot is still starting.";
 const BACKGROUND_BUSY = "The bot is finishing its task in the background. Wait for it to finish or choose Stop.";
 const WORKSPACE_PENDING = "Choose Continue here to use this chat in the current workspace.";
 const foreignWorkspace = saved => !saved.workspace || !sameFile(saved.workspace, process.cwd());
+// The system folder a saved chat worked in because Gizmo was started there
+// (#1627): { folder, what, here? }, or null. One the user picked for the chat
+// is their choice. here: the default folder now, when it is not the home folder.
+function systemWorkspace(saved) {
+  const what = saved.directory ? null : systemFolderLabel(saved.workspace);
+  return what && { folder: saved.workspace, what, ...(!isHomeFolder(process.cwd()) && { here: process.cwd() }) };
+}
 // The most hand-back notes an idle chat keeps for the user's next message,
 // and the longest one (MAX_HAND_BACK_NOTE_CHARS of src/desktop/browser-view.js,
 // which this module does not import: it stays independent of Electron).
@@ -230,7 +239,7 @@ export function createChatManager(options) {
       // A chat not opened yet (only the shown chat starts at launch) is not
       // ready; it names the session it will reopen, and starts when shown.
       sessionId: chat.agent?.conversation.length ? chat.agent.recoveryId : chat.restoreSessionId ?? null, ready: Boolean(chat.agent?.ready),
-      ...(chat.workspaceMismatch && { workspaceMismatch: true }),
+      ...(chat.workspaceMismatch && { workspaceMismatch: true, ...(chat.systemWorkspace && { systemFolder: chat.systemWorkspace }) }),
       // Also matches a manual save when the current recovery record was never written.
       conversationId: chat.agent?.conversation.length ? chat.agent.conversationId : null,
       // Keep in History; a chat not opened yet says what its saved conversation says.
@@ -474,7 +483,7 @@ export function createChatManager(options) {
       // idle, sent with their next message (handBackNote). In memory only.
       heldNotes: [], postingNote: false,
       // From the open-chat list (a path or null); undefined once applied.
-      savedDirectory: directory, workspaceMismatch: false,
+      savedDirectory: directory, workspaceMismatch: false, systemWorkspace: null,
     };
     // /exit asks the app to close. The chat goes on until that is decided:
     // the close may be cancelled (another chat is working), and the agents
@@ -526,6 +535,7 @@ export function createChatManager(options) {
         try { preview = loadSession(id); } catch { /* /resume reported the failure */ }
         if (preview?.messages.length) {
           chat.workspaceMismatch = true;
+          chat.systemWorkspace = systemWorkspace(saved);
           chat.ui.enterConversation();
           showHistory(chat.ui, restoredMessages(preview), { bridge: preview.toolMode === "bridge", preview: true, replies: preview.replyRecords });
         }
@@ -1458,7 +1468,14 @@ export function createChatManager(options) {
 
   function checkSessionRequest(sessionId, here) {
     if (typeof sessionId !== "string" || !SESSION_ID_PATTERN.test(sessionId)) throw new Error("Invalid session ID.");
-    if (typeof here !== "boolean") throw new Error("Invalid resume option.");
+    if (typeof here !== "boolean" && here !== "home") throw new Error("Invalid resume option.");
+  }
+
+  // The system folder a saved chat worked in, for the question before it
+  // continues elsewhere; null for any other folder.
+  function savedSystemFolder(sessionId) {
+    checkSessionRequest(sessionId, false);
+    return systemWorkspace(loadForResume(sessionId));
   }
 
   // A preview is only a view onto a save. If that save was deleted, drop
@@ -1580,6 +1597,8 @@ export function createChatManager(options) {
         finishRestore(chat);
         reports.deliverRunReports(chat);
       }
+      // Gizmo's default is the home folder unless it was started elsewhere.
+      if (here === "home" && systemWorkspace(resume)?.here) chat.agent.setDirectory(homedir());
     } catch (error) {
       if (openingToShow === chat.id) openingToShow = null;
       if (created && !chat.closing && !quitting) await close(chat.id).catch(() => {});
@@ -1773,6 +1792,30 @@ export function createChatManager(options) {
     return { chatId: id };
   }
 
+  function moveBotChat(chat, folder) {
+    if (folder === (chat.botFolder ?? null)) return;
+    chat.botFolder = folder ?? undefined;
+    if (chat.agent.ready && !chat.workspaceMismatch) setDirectory(chat.id, folder);
+    else { chat.savedDirectory = folder; persistList(); }
+  }
+
+  // Use home folder (src/saved-folder.js) moves the bot's chat too, but only
+  // if it still works in the bot's folder. Its tabs and downloads go on.
+  function folderChange(botId) {
+    const { checkIdle } = computerChange(botId);
+    return {
+      checkIdle: () => { checkIdle(false); },
+      folderChanged(folder) {
+        const chat = botChat(botId);
+        if (!chat) return;
+        const own = directoryOf(chat);
+        if (own && own !== chat.botFolder) chat.botFolder = folder ?? undefined;
+        else moveBotChat(chat, folder);
+        emitStatus(true);
+      },
+    };
+  }
+
   // A computer change leaves the conversation, unsent draft and notebook
   // in place. End the old tabs before the next request can use a new profile.
   function computerChange(botId) {
@@ -1794,11 +1837,7 @@ export function createChatManager(options) {
         const chat = botChat(botId);
         if (!chat) return;
         resetBrowser(chat.id);
-        if (folder !== (chat.botFolder ?? null)) {
-          chat.botFolder = folder ?? undefined;
-          if (chat.agent.ready && !chat.workspaceMismatch) setDirectory(chat.id, folder);
-          else { chat.savedDirectory = folder; persistList(); }
-        }
+        moveBotChat(chat, folder);
         if (chat.startError && chat.id === activeChatId) startWhenNeeded(chat);
         emitStatus(true);
       },
@@ -1985,7 +2024,7 @@ export function createChatManager(options) {
     continueSide: (chatId, id, text) => sideChat(chatId).agent.continueSide(id, text),
     forgetSide: (chatId, id) => sideChat(chatId).agent.forgetSide(id),
     list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, finishProblem, autoDone, windowShown, windowLeft, setInView, interruption, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setDirectory,
-    openSession, resumeInto, deleteConversation, chatWithSession, openBot, closeBot, computerChange, forgetMissingBots,
+    openSession, savedSystemFolder, resumeInto, deleteConversation, chatWithSession, openBot, closeBot, computerChange, folderChange, forgetMissingBots,
     botRunFinished: reports.botRunFinished, deliverBotReports: reports.deliverBotReports, anyWorking, anyTaskRunning, assertNoneWorking, providersInUse, settingsChat, afterSettingsChange, quitAll, debugState,
     prepareQuit, drain: handoffs.drain, runningTasks,
     get draining() { return handoffs.draining; },

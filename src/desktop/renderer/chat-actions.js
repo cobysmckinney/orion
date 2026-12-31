@@ -69,7 +69,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     for (const { id } of store.list) noteDraft(id);
     for (const id of reportedDrafts.current.keys()) if (!store.chats[id]) reportedDrafts.current.delete(id);
   }, [store.list, savedDraft, loading]);
-  const [workspacePrompt, setWorkspacePrompt] = useState(null); // { sessionId }: resuming it asks first
+  const [workspacePrompt, setWorkspacePrompt] = useState(null); // { sessionId, system }: resuming it asks first
   // Discard only after a confirmed close, including a removed specialist.
   useEffect(() => {
     for (const map of [drafts.current, scrolls.current]) {
@@ -163,7 +163,8 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     } catch (error) {
       // A session from another workspace asks before resuming here.
       if (!here && error.message.includes('different workspace')) {
-        if (stillHere()) setWorkspacePrompt({ sessionId });
+        const system = await api.chats.savedSystemFolder(sessionId).catch(() => null);
+        if (stillHere()) setWorkspacePrompt({ sessionId, system });
       } else report(error);
     }
   }, []);
@@ -374,7 +375,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
         setFileRevision(revision => revision + 1);
       };
     },
-    resumeHere: sessionId => resume(sessionId, true),
+    resumeHere: (sessionId, here = true) => resume(sessionId, here),
     sendFailed: (chatId, payload) => dispatch({ type: 'send-failed', chatId, payload }),
     async resolveSend(chatId, id, action, perform) {
       const item = storeRef.current.chats[chatId]?.failedSends.find(entry => entry.id === id);

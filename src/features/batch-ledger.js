@@ -393,6 +393,7 @@ export default {
     title: "CSV batch ledger",
     summary: "Load to work through the rows of a CSV file one by one with an auditable ledger " +
       "(at most 100 rows; batch_link ties file, browser or Microsoft 365 work to a row).",
+    about: "Work through a CSV file row by row and keep track of each one.",
   },
   // Saved as the session's taskBatch field, as before this was a feature.
   session: {

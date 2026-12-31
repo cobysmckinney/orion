@@ -28,7 +28,8 @@ const read = { evidence: false };
 export default {
   name: "gizmo",
   lab: "self-knowledge",
-  group: { id: "gizmo", title: "About Gizmo", summary: "Load for questions about Gizmo's own settings, status or problems, or how to use it." },
+  group: { id: "gizmo", title: "About Gizmo", summary: "Load for questions about Gizmo's own settings, status or problems, or how to use it.",
+    about: "Answer questions about Gizmo’s own settings, status and problems." },
   definitions: [
     toolDefinition(STATUS, "Gizmo's version, updates, model, approvals, scheduled tasks, Labs and recent problems.", {}, [], read),
     toolDefinition(SETTINGS, "Gizmo's settings: value, default, source and where the user changes each. Secrets show only whether they are configured.",

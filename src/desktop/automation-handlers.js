@@ -7,6 +7,7 @@ import { gmailPicker } from '../apps/gmail-watch.js';
 import { eventPicker } from './event-picker.js';
 import { resetTaskHistory, taskHistory } from '../task-continuity.js';
 import { createBriefDecisions } from '../brief-decisions.js';
+import { setStartingTool, startingToolsView } from './starting-tools.js';
 
 // One pending switch per bot. The editor can abandon its own wait without
 // cancelling the download or a newer editor's request. Check cancellation
@@ -99,11 +100,14 @@ export function installAutomationHandlers({ handle, chats, specialties, onBotDel
   handle('bot-notebook-history', id => bots.notebookHistoryView(id));
   handle('task-sources', bots.taskSources);
   handle('bot-folder', (id, taskId) => openWorkingFolder(bots.botFolder(id, taskId)));
+  handle('bot-starting-tools', id => startingToolsView(id));
+  handle('bot-starting-tool-set', (id, group, on) => setStartingTool(id, group, on));
   handle('bot-instruction-history', id => bots.instructionHistoryView(id));
   handle('bot-restore-instructions', (id, version, revision, undo) => bots.restoreInstructionsFromDesktop(id, version, revision, undo));
   handle('bot-action', async (id, action, payload) => {
     if (action === 'cancel-computer') return changes.cancel(id, payload);
-    const controls = action === 'remove' ? { closeBot: chats.closeBot, clearBotProfile } : undefined;
+    const controls = action === 'remove' ? { closeBot: chats.closeBot, clearBotProfile }
+      : action === 'home-folder' ? chats.folderChange(id) : undefined;
     const view = action === 'computer' ? await changes.save(id, payload) : await bots.botActionFromDesktop(id, action, payload, controls);
     if (action === 'remove') {
       specialties.cancel(id);

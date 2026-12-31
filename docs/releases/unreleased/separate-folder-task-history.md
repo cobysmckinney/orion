@@ -1,0 +1,1 @@
+Turning a bot’s separate working folder on or off no longer makes its repeating tasks forget which items they already processed. Their history stays; checks for changes, such as in files, start afresh.

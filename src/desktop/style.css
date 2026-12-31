@@ -1082,6 +1082,10 @@ dialog .toast { max-height: 20dvh; }
 .view-error p { margin: 0; }
 .view-error-overlay { position: fixed; z-index: 40; right: 16px; bottom: 16px; margin: 0; box-shadow: 0 12px 30px var(--shadow); }
 .page-warning { margin-top: 18px; padding: 10px 14px; border-radius: var(--radius); background: var(--attention-tint); color: var(--attention); font-size: var(--t-ui); overflow-wrap: anywhere; }
+.folder-notice { display: grid; gap: 10px; }
+.folder-notice :is(p, .row-actions) { margin: 0; }
+.bots-page > .folder-notice, .settings-card > .folder-notice { margin-block: 14px; padding: 10px 14px; }
+.folder-path { overflow-wrap: anywhere; }
 /* A store that could not be read (#778). */
 .store-notice { gap: 12px; margin-top: 14px; padding: 10px 14px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); overflow-wrap: anywhere; }
 .store-notice span { flex: 1; min-width: 0; }

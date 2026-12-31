@@ -66,7 +66,8 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 | `delete(chatId)` | `{ deleted, activeChatId }` | Delete in the chat's menu, after the renderer has asked the user: closes the chat without saving it and deletes every saved record of its conversation. The active chat is replaced by a new chat first. Rejects for a bot's chat or while the chat works; rejects after closing when a record could not be deleted. |
 | `activate(chatId)` | `{ chatId }` | Selects the chat. Clears unseen results only when the chat is visible in a focused window. |
 | `snapshot(chatId)` | `Snapshot` | Without changing the active chat. |
-| `openSession(sessionId, here = false)` | `ChatSummary` | Opens a saved conversation in a new chat, or activates the chat that already has it open. Asked again while that chat is still opening, it resolves (or rejects) with the first call. `here` resumes a session from another workspace in this one (otherwise rejects with `...different workspace...`). |
+| `openSession(sessionId, here = false)` | `ChatSummary` | Opens a saved conversation in a new chat, or activates the chat that already has it open. Asked again while that chat is still opening, it resolves (or rejects) with the first call. `here` resumes a session from another workspace in this one (otherwise rejects with `...different workspace...`). `'home'` does the same in the home folder, for a chat saved in a system folder. |
+| `savedSystemFolder(sessionId)` | `{ folder, what, here? } | null` | The system folder a saved conversation worked in only because Gizmo was started there, and what it is in words. `here` is the default folder now when that is not the home folder. Null for any other folder, and for one the user picked for the chat. |
 | `newConversation(chatId)` | ChatSummary | Reuse an untouched general conversation in the same working folder before allocating another one. Its predecessor keeps its draft, work and tabs. Save an idle specialist conversation and begin a fresh one with the same owner, folder and tabs. Refuse if unfinished work or a draft would be lost. |
 | `taskQueue(chatId)` | Task queue | Pending messages for the active conversation. Files are shown by name only. Each item has an opaque revision covering its instructions and file references. Edits still require the queue revision. |
 | `enqueue(chatId, conversationId, id, text, attachmentIds = [])` | Task queue | Queue plain text and staged attachments as an independent task. A unique message id prevents duplicate acceptance. |
@@ -75,7 +76,7 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 | `cancel(chatId)` | `true` | Stop button: dismisses that chat's prompt and cancels its request only. |
 | `stopHelper(chatId, requestId, helperId)` | boolean | Stop just the live helper from this chat’s step-helper event. Returns false for a stale request, another chat or a helper already stopped or finished. Earlier changes remain. |
 | `setReasoning(chatId, visible)` | `visible` | "Show reasoning in replies": a boolean (validated in the preload and main). The main process owns the flag, which `/thinking` also toggles; the chat's `reasoning-visible` event reports it. |
-| `pickDirectory(chatId)` | path or `null` | Shows a folder dialog in the main process and makes the chosen folder the chat's working folder: its relative paths, `run_shell`, approvals' workspace, and the model's `Workspace` use it (`src/workspace.js`). The renderer never supplies a path. Resolves the folder now in use; a cancelled dialog changes nothing. Rejects while the chat works or awaits an answer. The folder is `meta.directory`, is saved with the open-chat list and the conversation, and survives `/new`. Changing it ends the chat's shell (and Administrator) session. |
+| `pickDirectory(chatId)` | path or `null` | Shows a folder dialog in the main process and makes the chosen folder the chat's working folder: its relative paths, `run_shell`, approvals' workspace, and the model's `Workspace` use it (`src/workspace.js`). The renderer never supplies a path. Resolves the folder now in use; a cancelled dialog changes nothing. A system folder asks once more before it is used. Rejects while the chat works or awaits an answer. The folder is `meta.directory`, is saved with the open-chat list and the conversation, and survives `/new`. Changing it ends the chat's shell (and Administrator) session. |
 | `clearDirectory(chatId)` | `string | null` | Back to the bot’s working folder, or the default workspace if it uses Gizmo’s folder. Same rules as `pickDirectory`. |
 | `openDirectory(chatId)` | `true` | Opens the chat's folder (`meta.directory`), or the default workspace without one, in the file manager. The folder is the chat's own; the renderer sends none. Rejects when it no longer exists. |
 | `revealFile(chatId, fileId)` | `true` | Show in folder selects a file in the file manager without opening it. Main resolves a chat-local id from turn-files, conversation-files or restored history. Unknown ids, missing files and private app files are refused. |
@@ -341,13 +342,25 @@ null. The tag colour of an `outcome` comes from src/outcomes.js.
 (recorded as a new version). A run report placed in the bot's chat ends
 with a line saying the notebook changed, with its version.
 
+Saved system folders: a bot's or task's view carries `systemFolder` (what
+the folder is, in words) while its `workspace` is a system folder the user has
+not chosen to keep. A bot's task leaves it to its bot. Both actions take that
+`workspace` as payload and refuse if it changed: `home-folder` moves the bot
+(with its tasks) or the task to the home folder. It keeps valid task history
+without its last verified checks, and refuses while one of them runs or when
+the folder is not a system folder;
+`keep-folder` stops asking about this folder. `locations.originalSystem` says
+the same of the folder a bot would leave its separate one for: the `computer`
+action then needs `systemFolder: <that folder>`.
+
 `schedule()` jobs (`JobView`) also carry `recentRuns` (as a bot's, without
 `notebookVersion`) and `newResults`: runs not looked at yet.
 `scheduleAction(id, action, payload)` takes `edit` (payload `{ name,
 schedule, prompt }`, checked as on creation; a health check
 takes `{ name, schedule }`; the id, run count and runs stay, and an
 unchanged schedule keeps the next run), `seen` (the displayed report's
-`{ owner, started }`, as for a mission) and `make-bot` (the task becomes a bot with the same
+`{ owner, started }`, as for a mission), `home-folder` and `keep-folder`
+(see Saved system folders) and `make-bot` (the task becomes a bot with the same
 id, runs and saved reports. The view has `bot` with
 its id). Health checks cannot become bots. The `schedule()` and bots views
 also have `background`: `{ supported, enabled, running, current?,
@@ -972,6 +985,7 @@ batched per chat). Events without `chatId` are global.
                   kept,         // protected from automatic cleanup by Keep in History
                   background,   // true while another Gizmo process finishes this chat's task
                   workspaceMismatch?, // true while showing a saved conversation for reading only
+                  systemFolder?, // with it: the system folder it worked in ({ folder, what, here? })
                   selection,    // the chat's own { providerId, model }, or null
                   handoff?,     // { replyId, members: [{ id, name, handle }], authorIds?, authorId?, team?, retryIds?, direct? } while idle
                   botId }       // the bot this chat is with (see Bot chats), or null
@@ -987,7 +1001,8 @@ batched per chat). Events without `chatId` are global.
   When an automatic reopen fails in a different workspace, the read-only
   fallback sets `workspaceMismatch` and keeps its saved `sessionId`. Disable input
   until the user accepts the new folder with `openSession(sessionId, true)`
-  or `resume(chatId, sessionId, true)`. Opening it again without confirmation
+  or `resume(chatId, sessionId, true)` (`'home'` instead of `true` for the home
+  folder). Opening it again without confirmation
   still shows the saved messages.
   `admin` is `true` while the chat has an elevated (Administrator) PowerShell
   session (`run_shell_elevated`); the header shows "Admin session" with a close
@@ -1265,6 +1280,7 @@ in main.
 | `chats.activate(chatId)` | `chats:activate` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.snapshot(chatId)` | `chats:snapshot` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.openSession(sessionId, here = false)` | `chats:open-session` | none | |
+| `chats.savedSystemFolder(sessionId)` | `chats:saved-system-folder` | none | |
 | `chats.newConversation(chatId)` | `chats:new-conversation` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.taskQueue(chatId)` | `chats:task-queue` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.enqueue(chatId, conversationId, id, text, attachmentIds = [])` | `chats:enqueue` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `conversationId`: text of at most 160 characters, not blank; `id`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `text`: text of at most 50000 characters; `attachmentIds`: up to 10 distinct staged attachment IDs (default `[]`) | Check this request and its attachments. |
@@ -1454,6 +1470,8 @@ in main.
 | `bots.taskSources(botId, taskId = null, includeFolder = false)` | `task-sources` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `taskId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) (default `null`); `includeFolder`: a boolean (default `false`) | Invalid task. |
 | `bots.openFolder(id, taskId = null)` | `bot-folder` | `id`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `taskId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) (default `null`) | Invalid bot. |
 | `bots.action(id, action, payload = null)` | `bot-action` | `id`: text; `action`: text | Invalid bot action. |
+| `bots.startingTools(id)` | `bot-starting-tools` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
+| `bots.setStartingTool(id, group, on)` | `bot-starting-tool-set` | `id`: a bot id (`/^[a-f0-9]{8}$/`); `group`: text of at most 32 characters, not blank; `on`: a boolean | Invalid starting tool. |
 | `bots.notebookHistory(id)` | `bot-notebook-history` | `id`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
 | `bots.instructionHistory(id)` | `bot-instruction-history` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid bot. |
 | `bots.restoreInstructions(id, version, revision, undo)` | `bot-restore-instructions` | `id`: a bot id (`/^[a-f0-9]{8}$/`); `version`: a safe integer, at least 1; `revision`: text of at most 64 characters, not blank; `undo`: a boolean | Invalid instruction revision. |

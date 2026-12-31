@@ -111,6 +111,7 @@ export default {
     title: "Personal skills",
     // Sent with every request (the group catalog), so it is kept short.
     summary: "Load to correct one.",
+    about: "Correct one of this bot’s personal skills.",
   },
   definitions: [definition],
   handlers: { [TOOL]: updateSkill },

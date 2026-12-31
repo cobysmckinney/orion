@@ -208,15 +208,31 @@ Select the avatar beside the bot’s name above its messages. This works for Giz
 
 For still faces, turn off **Animate bot avatars** in Settings, General, Appearance. Gizmo also follows your computer’s reduced motion preference.
 
+## Starting tools
+
+Gizmo loads most tools when a request needs them, which takes the bot a step. A bot that always works in your mail or writes documents can have those tools ready from its first step. Right-click the bot, choose **Bot settings**, open **Starting tools** and turn on the groups it always needs. All of them start off. They load in the bot’s chats and in its scheduled tasks, whatever language you write in.
+
+- Each choice makes every request of the bot larger. The settings show roughly how many tokens each group adds, measured from the tools themselves. Choose only what the bot uses nearly every time.
+- A choice gives no permission. Your approval rules, connected accounts and the accounts this bot may use apply as before.
+- If you disconnect an account, exclude it for this bot, turn off a Lab or an administrator blocks a tool, the bot skips that group without an error. Your choice stays saved and works again when the group does. Some groups can only be used in chats, and the settings say so.
+- A change counts from the next message or run. A conversation keeps the tools it has already loaded.
+
+Gizmo itself has no starting tools. A copy made with **Use as a template** starts without them.
+
 ## Folder and browser profile
 
 Right-click a bot and choose **Folder and browser profile**. Both settings apply to this device and its user account. New specialists start with a separate folder and profile. Existing bots keep their settings until you change them.
 
-- **Working folder** sets the starting folder for the bot and its tasks. **Open current folder** shows its files. A separate folder has its own Downloads subfolder. Switching back to the original workspace restores your usual Downloads location. A folder you choose for a chat takes precedence for that chat alone. If the separate folder goes missing, restore it or choose **Create folder** for an empty replacement. Gizmo leaves existing files and links alone.
+- **Working folder** sets the starting folder for the bot and its tasks. **Open current folder** shows its files. A separate folder has its own Downloads subfolder. Switching back to the original workspace restores your usual Downloads location. The bot and its tasks keep their **Task history** when the folder changes, but checks for changes start afresh: the next run has no earlier check to compare with. A folder you choose for a chat takes precedence for that chat alone. If the separate folder goes missing, restore it or choose **Create folder** for an empty replacement. Gizmo leaves existing files and links alone.
 - **Browser profile** controls website sign-ins and browsing history. Choose **Open browser** in bot details to sign in yourself. A separate profile belongs to this bot and its tasks. Sharing gives the bot and its tasks access to sites signed into Gizmo’s profile. Clearing shared data signs everyone using that profile out. Each task uses fresh tabs and closes them when it finishes.
 - **Bookmarks** are shared across profiles. **Connected accounts** and their permissions stay as configured in **Settings → Accounts**. Choosing a separate working folder still allows access to other files permitted by your account and Gizmo’s tools.
 
-Bots and scheduled tasks made while Gizmo ran from `C:\Windows\System32` (an earlier version did when Windows started it at sign-in) still work there: Gizmo doesn't move them on its own. A bot's folder shows here and a task's under **Workspace** in its details. For a bot, turn on **Separate working folder**, which moves its tasks too. For one of Gizmo's own tasks, create it again and delete the old one.
+Bots and scheduled tasks made while Gizmo ran from a system folder such as `C:\Windows\System32` (an earlier version did when Windows started it at sign-in) still work there. Their settings name the folder and offer two choices. Nothing moves until you choose. Gizmo’s own tasks show the notice in the task’s row. A bot shows it above its settings, for all of its tasks.
+
+- **Use home folder** moves the bot with its tasks, or the task, to your home folder. Schedule, instructions, reports and **Task history** stay, including notes on processed items and an open daily digest. Checks for changes, such as in files, start afresh: the next run has no earlier check to compare with. A file name without a folder in the instructions now means a file in your home folder. While the task, or for a bot any of its work, is running, Gizmo asks you to try again when the run ends.
+- **Keep this folder** leaves everything as it is, and Gizmo doesn’t ask about that folder again.
+
+If you switch a bot from its separate folder back to a system folder, select **Work in this system folder anyway** before you save, or choose **Use home folder instead**. Picking a system folder for a chat with **+ → Work in a folder…** asks once.
 
 Review the current and proposed folders, download locations, website sign-ins and affected tasks. Finish any running work. **Save changes** waits for this bot’s downloads, then closes its tabs. **Cancel switch** leaves downloads running. Turn off **Wait for downloads to finish** only if you want to stop unfinished downloads when saving. If the task list changes while you wait, review the updated list before saving again. Switching, renaming or deleting a bot leaves existing files in place.
 

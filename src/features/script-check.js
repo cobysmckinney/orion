@@ -36,6 +36,7 @@ export default {
     id: "powershell",
     title: "PowerShell checks",
     summary: "Check syntax, compatibility and risks in a PowerShell command or file without running it.",
+    about: "Check a PowerShell command or script for mistakes and risks without running it.",
   },
   handlers: { check_script: handleCheckScript },
   guidance: "Before running or saving a non-trivial PowerShell script, check it with check_script and fix syntax errors, "
