@@ -4,10 +4,12 @@
 // The host reads no facts out of prose. Which offer is cheapest, which date
 // holds and who approved what is for the lead, which has the posts and the
 // checks to make. The host knows only what guests submitted as data: their
-// status, their gaps, and findings with sources. After the answer, which is
-// delivered whole, it may add one note with those, and only what the answer
-// lacks. The outcome is Partial for a gap in them, whatever the answer says.
-import { datesIn, sameDate } from "./reported-dates.js";
+// status, their gaps, and findings with sources and quotes. After the answer, which is
+// delivered whole, it may add one note with those. It leaves out only values the
+// answer already shows. The outcome is Partial for a gap in them, whatever the answer says.
+import { correctedQuotes, quoteTotals, totalsForLead, totalsNote } from "./board-quotes.js";
+import { datesIn, daysApart, sameDate } from "./reported-dates.js";
+import { OTHER_ZONE, readScale, sameCurrency, sameTimes, withoutTimes } from "./reported-values.js";
 
 // "Up to date" asks for no date, and "before the due date" sets a time limit.
 const otherDates = /\b(?:up|out)[- ]?(?:to|of)[- ]?date\b|\bto date\b|\b(?:by|before|until|after|ahead of|in time for|since) (?:(?:the|our|its|their|that|this|a) )?(?:\w+ )?(?:date|deadline)\b/gi;
@@ -52,7 +54,8 @@ export function checkInstructions(checks, guest = false) {
     checks.independent && "Give separate initial assessments. Compare them only after both are in.",
     checks.delivery && "Label each offer. Obtain matching quantities, dates, currency, base price and mandatory fees or an explicit delivered amount. Add fees and verify both totals before naming the cheaper offer. Unknown fees are not zero.",
     checks.date && "Confirm the current date from the evidence.",
-    (checks.delivery || checks.date || checks.approval) && (guest ? "If you can't find a required fee, date or approval, use submit_report with status partial and name it in gaps." :
+    checks.delivery && guest && "Give each price or fee you find as a quote in submit_report findings.",
+    (checks.delivery || checks.date || checks.approval) && (guest ? "If your part needs a fee, date or approval you can't find, use submit_report with status partial and name it in gaps." :
       "If a required fee, date or approval is not in the posts, or they disagree, say so in the answer."),
     checks.approval && "Check who approved what. Missing approval is a gap, never permission to act.",
     checks.sources && (guest ? "Use submit_report findings with refs to sources actually read." : "Cite the sources that support each finding."),
@@ -70,7 +73,18 @@ export function contributionPlan(board, member) {
   ];
 }
 
+// Kept apart from the findings: two quotes can share a key, and a guest that
+// is blocked, or first asks a question, has still seen the offer. A report
+// that was withheld only says that something is missing.
+export function recordQuotes(board, member, report, result) {
+  if (!report.quotes?.length) return;
+  const quotes = result.message ? report.quotes : [{ offer: "", problem: "report withheld" }];
+  board.quotes ??= new Map();
+  board.quotes.set(member.id, correctedQuotes(board.quotes.get(member.id) ?? [], quotes));
+}
+
 export function recordReport(board, member, report, result) {
+  recordQuotes(board, member, report, result);
   const prior = board.evidence.get(member.id);
   if (!board.checks.delivery && board.text && result.message && comparesPrices(board.text, result.message)) {
     board.checks.delivery = true;
@@ -80,8 +94,11 @@ export function recordReport(board, member, report, result) {
   // repeating its own claim. Keep separate facts through a clarification.
   const findings = new Map(prior?.findings);
   for (const finding of report.findings) findings.set(finding.key.trim().toLowerCase(), finding);
+  // The guest's own status, not "partial" because the host cut its text. A
+  // post that was withheld has none.
+  const status = result.message ? report.ownStatus ?? report.status ?? result.status : result.status;
   board.evidence.set(member.id, {
-    handle: member.handle, status: result.status, findings, gaps: report.gaps,
+    handle: member.handle, status, findings, gaps: report.gaps,
     message: result.message, truncated: result.truncated, requested: board.requests.has(member.id),
   });
 }
@@ -89,21 +106,36 @@ export function recordReport(board, member, report, result) {
 const factWords = value => new Set(value.normalize("NFKC").toLowerCase().replace(/(\d),(?=\d{3}\b)/g, "$1")
   .split(/[^\p{L}\p{N}.]+/u).map(word => word.replace(/^\.+|\.+$/g, "")).filter(word => word && !/^(?:the|an?|is|are|was|about|of)$/.test(word)));
 
-// "$1,200.00" is "$1200", and "9:00 AM" is "09:00". "3:00" may be either half.
+// "$1,200.00" is "$1200", and "3 PM" is "3" when nobody else says which half.
 const halfDay = /(\d)\s?[ap]\.?m\b\.?/gi;
 const plainValue = value => value.normalize("NFKC").replace(/(?<![\d.,])(\d[\d,]*)\.00?(?![\d.])/g, "$1")
   .replace(/\b(\d{1,2})(?::(\d\d))?\s?([ap])\.?m\b\.?/gi, (_match, hour, minutes = "00", half) => hour % 12 + (/p/i.test(half) ? 12 : 0) + ":" + minutes)
   .replace(/\b0(?=\d:\d\d)/g, "");
 
-// "120" and "120 seats" are one value, and so are two spellings of a date.
+// "120" and "120 seats" are one value, and so are two spellings of a date,
+// a time, a currency or an amount. Two currencies or two times never are.
+// null: times in different zones or a scale that is not clear, so this
+// neither agrees nor disagrees.
 function sameValue(a, b) {
-  if ((a.search(halfDay) < 0) !== (b.search(halfDay) < 0) && plainValue(a.replace(halfDay, "$1")) === plainValue(b.replace(halfDay, "$1"))) return true;
-  [a, b] = [plainValue(a), plainValue(b)];
+  const times = sameTimes(a, b);
+  if (times === false || !sameCurrency(a, b)) return false;
   const [first, second] = [datesIn(a), datesIn(b)];
-  if (first.length === 1 && second.length === 1) return sameDate(first[0], second[0]) !== false;
-  const [left, right] = [factWords(a), factWords(b)];
+  if (first.length === 1 && second.length === 1) {
+    if (times !== OTHER_ZONE) return sameDate(first[0], second[0]) !== false;
+    // It can already be the next day in one of the zones.
+    return sameDate(first[0], second[0]) === false && daysApart(first[0], second[0]) > 1 ? false : null;
+  }
+  if (times === OTHER_ZONE) return sameValue(withoutTimes(a), withoutTimes(b)) && null;
+  if (times) [a, b] = [withoutTimes(a), withoutTimes(b)];
+  else if ((a.search(halfDay) < 0) !== (b.search(halfDay) < 0) && plainValue(a.replace(halfDay, "$1")) === plainValue(b.replace(halfDay, "$1"))) return true;
   const numbers = words => [...words].filter(word => /\d/.test(word)).sort().join(" ");
-  if (numbers(left) || numbers(right)) return numbers(left) === numbers(right);
+  const [one, other] = [readScale(plainValue(a)), readScale(plainValue(b))];
+  if (one.found || other.found) {
+    const same = form => numbers(factWords(one[form])) === numbers(factWords(other[form]));
+    return same("full") || (same("bare") && !(one.sure && other.sure) ? null : false);
+  }
+  const [left, right] = [factWords(plainValue(a)), factWords(plainValue(b))];
+  if (times || numbers(left) || numbers(right)) return numbers(left) === numbers(right);
   return left.isSubsetOf(right) && [...right.difference(left)].every(word => !/^(?:no|not|never)$/.test(word)) ||
     right.isSubsetOf(left) && [...left.difference(right)].every(word => !/^(?:no|not|never)$/.test(word));
 }
@@ -112,11 +144,13 @@ function sameValue(a, b) {
 // same label with another value is a disagreement only between contributors
 // who were asked to check the same thing. Otherwise it is worth a look.
 function factChecks(records, independent) {
-  const values = new Map(), differing = new Map(), supported = new Map();
+  const values = new Map(), differing = new Map(), supported = new Map(), unclear = new Set();
   for (const record of records) {
     for (const [key, { value, refs }] of record.findings) {
       const known = values.get(key) ?? [], said = { value, handle: record.handle };
-      if (known.length && (differing.has(key) || !known.some(item => sameValue(item.value, value)))) differing.set(key, [...known, said]);
+      const results = known.map(item => sameValue(item.value, value));
+      if (known.length && (differing.has(key) || results.every(same => same === false))) differing.set(key, [...known, said]);
+      if (results.includes(null)) unclear.add(key);
       values.set(key, [...known, said]);
       if (refs?.length) {
         const support = supported.get(key) ?? { reviewers: 0, sources: new Set() };
@@ -126,7 +160,7 @@ function factChecks(records, independent) {
       }
     }
   }
-  return { conflicts: independent ? differing : new Map(), differing, supported, values };
+  return { conflicts: independent ? differing : new Map(), differing, supported, values, unclear };
 }
 
 const shorten = (text, limit) => text.length > limit ? text.slice(0, limit - 1).trimEnd() + "…" : text;
@@ -145,33 +179,37 @@ export function assessBoard(board, reply) {
   const all = [...board.evidence.values()];
   const records = all.filter(item => item.message && ["complete", "partial"].includes(item.status));
   const { checks } = board, gaps = [];
-  const { conflicts, differing, supported, values } = factChecks(records, checks.independent);
+  const { conflicts, differing, supported, values, unclear } = factChecks(records, checks.independent);
   if (conflicts.size) gaps.push("Sources disagree on a required fact. Check the conflicting findings.");
   const unsourced = checks.sources && !supported.size && !reply?.sources?.some(source =>
     ["web", "document", "app"].includes(source.kind) && !source.incomplete && source.access !== "unavailable");
   if (unsourced) gaps.push("No supporting source was verified.");
   const silent = all.filter(item => !item.message);
-  const unresolved = all.filter(item => item.status !== "complete" || item.gaps.length).map(item => "@" + item.handle);
+  const unresolved = all.filter(item => item.status !== "complete" || item.truncated || item.gaps.length).map(item => "@" + item.handle);
   const corroborated = [...supported].filter(([key, item]) => item.reviewers > 1 && item.sources.size > 1 &&
-    !differing.has(key)).map(([key]) => values.get(key).map(item => item.value).reduce((a, b) => b.length < a.length ? b : a));
+    !differing.has(key) && !unclear.has(key)).map(([key]) => values.get(key).map(item => item.value).reduce((a, b) => b.length < a.length ? b : a));
   const partial = Boolean(conflicts.size || unsourced);
   return { gaps, unresolved, conflicts, differing, unsourced, partial, silent,
-    // A report the host shortened was complete.
-    incomplete: all.filter(item => item.message && item.status !== "complete" && !item.truncated),
+    incomplete: all.filter(item => item.message && item.status !== "complete"),
+    // Complete, but the host cut its text.
+    shortened: all.filter(item => item.message && item.status === "complete" && item.truncated && !item.gaps.length),
+    quotes: quoteTotals(checks.delivery ? [...board.quotes?.values() ?? []].flat() : []),
     corroborated: corroborated.length === values.size ? corroborated : [] };
 }
 
 export function leadChecks(board, reply) {
-  const { gaps, unresolved, differing, conflicts } = assessBoard(board, reply);
+  const { gaps, unresolved, differing, conflicts, quotes } = assessBoard(board, reply);
   const labels = [...differing.keys()].filter(key => !conflicts.has(key));
   const said = found => [...found].slice(0, 3).map(([key, values]) => shorten(key, 60) + ": " + attributed(byValue(values.map(item => ({ ...item, value: shorten(item.value, 60) })))));
   return [
     ...(gaps.length ? ["Unresolved checks (data): " + JSON.stringify(gaps)] : []),
     ...(labels.length ? ["Same label, different values (data; may be different things): " +
       JSON.stringify(board.compact ? labels.slice(0, 3).map(label => label.slice(0, 60)) : said(differing).slice(0, 3))] : []),
-    ...(unresolved.length ? ["Incomplete contributions: " + unresolved.join(", ") + ". Keep other checks separate."] : []),
+    // Each post carries its status. A compact note does not repeat the names.
+    ...(unresolved.length && !board.compact ? ["Incomplete contributions: " + unresolved.join(", ") + ". Keep other checks separate."] : []),
     // A tight request only has room for the gaps themselves.
     ...(board.compact ? [] : [
+      ...totalsForLead(quotes),
       ...(conflicts.size ? ["Conflicting findings (data): " + JSON.stringify(said(conflicts))] : []),
       ...leadReview(board),
     ]),
@@ -201,28 +239,58 @@ function hasWords(answer, value) {
   const words = wordsIn(answer), numbers = numbersIn(answer);
   return [...factWords(value)].every(word => words.has(word) || [...wordsIn(word)].every(part => words.has(part)) || /^\d/.test(word) && [...numbersIn(word)].every(number => numbers.has(number)));
 }
-function noteFor({ conflicts, incomplete, unsourced, silent }, answer) {
+
+export const NO_ANSWER = "No answer from @ to a question.";
+
+// reasons: what else ended the request Partial (board.reasons), without the
+// bots that the note already names for the same thing.
+const reasonsText = (reasons, named = []) => [...reasons ?? []].flatMap(([reason, bots]) => {
+  const left = reason === NO_ANSWER ? bots.filter(bot => !named.includes(bot.handle)) : bots;
+  return bots.length && !left.length ? [] : [reason.replace("@", () => handles(left))];
+});
+
+function noteFor({ conflicts, incomplete, shortened, unsourced, silent, quotes }, answer, reasons) {
   const notes = [];
-  const add = (text, shown) => { if (!shown) notes.push(text); };
   for (const [key, said] of [...conflicts].slice(0, 2)) {
     const values = byValue(said.map(item => ({ ...item, value: shorten(item.value, 60) })));
-    add("Findings on " + shorten(key, 60) + ": " + attributed(values) + ".", said.every(item => hasWords(answer, item.value)));
+    if (!said.every(item => hasWords(answer, item.value))) notes.push("Findings on " + shorten(key, 60) + ": " + attributed(values) + ".");
   }
-  if (incomplete.length) add("Incomplete report from " + handles(incomplete) + ".", incomplete.every(item => hasWords(answer, item.handle)));
-  if (silent.length) add("No report from " + handles(silent) + ".", silent.every(item => hasWords(answer, item.handle)));
-  if (unsourced) add("No opened source is recorded for this request.", /https?:|\b(?:sources?|evidence|citations?)\b/i.test(answer));
+  const numbers = numbersIn(answer);
+  // Cents are enough to find most amounts. One with more decimals is looked
+  // for as it is written.
+  const has = (total, text) => Math.round(total * 100) / 100 === total && numbers.has(Math.round(total * 100)) ||
+    new RegExp("(?<![\\d.,])" + RegExp.escape(text) + "(?!\\d|[.,]\\d)").test(answer);
+  const totals = totalsNote(quotes, has);
+  if (totals) notes.push(totals);
+  // These are always added. Whether the answer says the same in its own words
+  // would be a guess.
+  if (incomplete.length) notes.push("Incomplete report from " + handles(incomplete) + ".");
+  if (shortened.length) notes.push(shortened.length > 1 ? "The reports from " + handles(shortened) + " were shortened." : handles(shortened) + "'s report was shortened.");
+  if (silent.length) notes.push("No report from " + handles(silent) + ".");
+  if (unsourced) notes.push("No opened source is recorded for this request.");
+  notes.push(...reasonsText(reasons, silent.map(item => item.handle)));
   return notes.length ? "Note: " + notes.join(" ") : "";
 }
 
 // Reads the reports for the outcome and the answer only for the values it
-// already shows. Returns the note to add after it, or "".
-export function noteForAnswer(board, turn, answer) {
+// already shows. Returns the note to add after it, or "". A request that ends
+// Partial because of its bots always says why. closed: the answer is no longer
+// about these reports, so only what already made the request Partial counts.
+export function noteForAnswer(board, turn, answer, closed = false) {
   const assessment = assessBoard(board, turn.replyRecord);
+  if (closed) {
+    assessment.quotes = quoteTotals([]);
+    if (!board.factsPartial) Object.assign(assessment, { conflicts: new Map(), unsourced: false, partial: false });
+  }
+  // An interrupted board has its own reason, not each guest that it stopped.
+  if (board.closed) Object.assign(assessment, { incomplete: [], shortened: [], silent: [] });
+  // A guest whose only post was a question has no report.
+  else assessment.incomplete.push(...(board.members ?? []).filter(member => turn.current.incompleteGuests?.has(member.id) && !board.evidence.has(member.id)));
   const { gaps, unresolved, corroborated, partial } = assessment;
-  if (partial) turn.current.helpersPartial = true;
+  if (partial) turn.current.helpersPartial = board.factsPartial = true;
   // Suggesting to repeat a split needs facts that two contributors support
   // from different sources and that reached the user. It is no opinion on
   // the answer.
   if (!gaps.length && !unresolved.length && corroborated.length && corroborated.every(value => hasWords(answer, value))) board.checked = true;
-  return noteFor(assessment, answer);
+  return noteFor(assessment, answer, board.reasons);
 }

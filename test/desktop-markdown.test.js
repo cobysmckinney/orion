@@ -53,6 +53,7 @@ globalThis.document = {
 };
 
 const { renderMarkdown, createMarkdownView, renderedMarkdown, safeLinkUrl, tableRowData } = await import("../src/desktop/markdown.js");
+const { quoteTotals, totalsNote } = await import("../src/agent/board-quotes.js");
 const { orderedRows, spreadsheetRows } = await import("../src/desktop/renderer/reply-table.js");
 
 function fullRender(text) {
@@ -89,6 +90,13 @@ test("the streaming Markdown view matches a full render at every step", () => {
     }
   }
   assert(steps > 10_000);
+});
+
+test("an offer named with markup is plain text in the note after an answer", () => {
+  const usd = (offer, amount) => ({ offer, currency: "USD", amount, fee: 0 });
+  const names = ["A\n\n# Big", "**B** and *b*", "[C](https://evil.example)", "https://d.example/x", "`E`", "| F |\n| --- |\n| f |", "- G\n- g", "1. H"];
+  const note = totalsNote(quoteTotals(names.map((name, i) => usd(name, i + 1))), () => false);
+  assert.match(fullRender("Done.\n\n" + note), /^<div><p>Done\.<\/p><p>[^<]*<\/p><\/div>$/);
 });
 
 test("quotes use the rendered heading, exact link occurrence, escaped cells and code, without markup or control labels", () => {
