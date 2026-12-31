@@ -24,6 +24,7 @@ import { reportIncident } from "../incidents.js";
 import { toolStarted } from "../watchdog-state.js";
 import { captureUndo, observeCall } from "./reply-record.js";
 import { scopedApproval } from "../approval-scopes.js";
+import { authoredSkillName, settleSkillRequest } from "../learning/skill-request.js";
 import { refusalKeys, MAX_DENIALS } from "../task-evidence.js";
 import { workspaceDirectory } from "../workspace.js";
 import { featurePreflight, featureToolLocation, assessFeatureTool, prepareFeatureCall, bindFeatureCall, checkFeatureCall, notifyFeatureEvidence, featureResultImage,
@@ -293,7 +294,7 @@ export function installToolDispatch(ctx) {
       actionId: actionIds.get(tool) ?? null, replyId: turn.replyRecord?.id,
       ...(current.review && { singleDirectory: true }),
       scheduled: Boolean(ctx.dependencies?.scheduledJob),
-      authorizedSkillName: ctx.skillAuthoringName, conversationId: ctx.conversationId,
+      authorizedSkillName: authoredSkillName(ctx, tool.args), conversationId: ctx.conversationId,
       // What a running /learn task learns from ("" otherwise): save_skill
       // then takes the skills the model names.
       learningSource: ctx.learningSource() ?? "",
@@ -378,12 +379,13 @@ export function installToolDispatch(ctx) {
     // the parsed commands add precise findings to the text classifier's.
     // A deny rule still wins without a parse.
     const denied = deniedEverywhere(approvalRules.rules, tool);
-    // Feature tools can have their own preflight: validation,
+    // Features and definitions can have their own preflight: validation,
     // risk findings and details for the approval text.
     // A tool with a current directory of its own (a shell session after
     // Set-Location) says where this call's relative paths start.
     const location = featureToolLocation(ctx.featureStates, tool);
-    const preflight = denied ? null : await (featurePreflight(tool, { signal: context.signal }) ?? preflightShell(tool, { signal: context.signal, location }));
+    const preflight = denied ? null : await (featurePreflight(tool, { signal: context.signal }) ??
+      definition?.preflight?.(ownToolArgs(tool.name, tool.args ?? {}), context) ?? preflightShell(tool, { signal: context.signal, location }));
     checkTurn(turn);
     if (preflight?.blocked) {
       const errors = preflight.errors ?? [];
@@ -625,7 +627,7 @@ export function installToolDispatch(ctx) {
           return call;
         } catch (error) { finished(); throw error; }
       }), context.signal);
-      if (tool.name === "save_skill" && result?.action === "skill_saved") ctx.skillAuthoringName = "";
+      if (tool.name === "save_skill" && result?.action === "skill_saved") settleSkillRequest(ctx, result.name);
       return result;
     }
   }

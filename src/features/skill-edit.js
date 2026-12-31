@@ -57,8 +57,8 @@ const definition = {
     description: "Correct one of the user's personal skills when they ask, e.g. \"change step 3 of my invoice skill\". " +
       "First call it with name alone: it returns the skill's Markdown and version. Then call it with the complete corrected " +
       "Markdown as content and that version. Change only what the user asked for and keep the rest as it is. Each update is " +
-      "a new version the user can undo on the Skills page. Built-in skills cannot be changed; a new workflow is captured " +
-      "with /author-skill, not with this tool.",
+      "a new version the user can undo on the Skills page. Built-in skills cannot be changed; a new skill is saved " +
+      "with save_skill, not with this tool.",
     parameters: {
       type: "object",
       properties: {
