@@ -2262,7 +2262,8 @@ test("independent checks of the same claim remain separate until comparison", as
   ], true);
   assert.match(requests[0].text, /separate initial assessments/);
   assert.match(requests[1].text, /Verify the same claim independently/);
-  assert.doesNotMatch(requests[1].text, /Bulletin Alpha|Monday/);
+  // The request also says which day it is today.
+  assert.doesNotMatch(requests[1].text.replace(/Current local time: [A-Z][a-z]+/g, ""), /Bulletin Alpha|Monday/);
   assert.match(requests[2].text, /Bulletin Alpha.*Bulletin Bravo/);
   assert.match(requests[2].text, /they disagree, say so in the answer/);
   assert.equal(final, "The launch date is Friday. Verified.");
