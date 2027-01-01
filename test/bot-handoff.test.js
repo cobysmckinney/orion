@@ -561,9 +561,10 @@ test("only the two writers shown in the preview receive a shared revision, even 
   await until(() => summary(main).status === "idle");
   assert.deepEqual(requests.slice(4).map(r => r.bot), [...preview.selected.bots.map(bot => bot.name), null]);
   assert.match(requests[4].text, /Opening from Writer/);
-  assert.doesNotMatch(requests[4].text, /Closing from Editor|Friday|Available to invite/);
+  // The request also says which day it is today.
+  assert.doesNotMatch(requests[4].text.replace(/Current local time: [A-Z][a-z]+/g, ""), /Closing from Editor|Friday|Available to invite/);
   assert.match(requests[5].text, /Closing from Editor/);
-  assert.doesNotMatch(requests[5].text, /Opening from Writer|Friday|Available to invite/);
+  assert.doesNotMatch(requests[5].text.replace(/Current local time: [A-Z][a-z]+/g, ""), /Opening from Writer|Friday|Available to invite/);
   assert.match(requests[5].text, /Short opening/);
   assert.doesNotMatch(requests[6].text, /Available to invite/);
 });
