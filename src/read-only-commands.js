@@ -1064,3 +1064,23 @@ export async function onlyLooked(command, { platform = process.platform, signal,
   if (typeof command !== "string" || !command.trim()) return false;
   return platform === "win32" ? powerShellLooked(command, signal, parse) : !bashReadOnlyProblem(command, "", LOCAL_LOOKS);
 }
+
+// Whether a look also leaves PowerShell's session as it was. A look may keep
+// what it found (-OutVariable), assign a variable or define a function, and
+// a later command in the session then means something else. So it assigns
+// and defines nothing, and has only parameters known not to.
+const SESSION_NEUTRAL_PARAMETERS = new Set(["path", "literalpath", "filter", "include", "exclude", "recurse", "force", "name", "file", "directory", "depth", "hidden",
+  "pattern", "simplematch", "casesensitive", "context", "list", "quiet", "allmatches", "notmatch", "first", "last", "skip", "unique", "index", "property",
+  "expandproperty", "excludeproperty", "raw", "totalcount", "tail", "encoding", "erroraction", "algorithm", "descending", "autosize", "wrap", "average", "sum",
+  "minimum", "maximum", "line", "word", "character", "pathtype", "leaf", "parent", "format", "compress", "stream", "width",
+  // Operators of a comparison.
+  "eq", "ne", "gt", "ge", "lt", "le", "like", "notlike", "match", "contains", "notcontains", "in", "notin", "and", "or", "not"]);
+const DEFINES = /=|(?:^|[;{}()|&>\r\n])\s*(?:function|filter|workflow|configuration|class|enum|trap|using|param|data|dynamicparam)[\s({]|[\u2013-\u2015]/i;
+export async function leavesSession(command, { platform = process.platform, signal, parse } = {}) {
+  if (!await onlyLooked(command, { platform, signal, parse })) return false;
+  // Every bash command has a shell of its own, and a program has its own process.
+  if (platform !== "win32" || /^\s*(?:rg|git|findstr)(?:\.exe)?\s[^\r\n;]*$/i.test(command)) return true;
+  if (DEFINES.test(command)) return false;
+  // PowerShell also reads a parameter right after a quote or bracket: "."-ov d.
+  return [...command.matchAll(/(?<!\w)-([a-z_]\w*)/gi)].every(([, name]) => SESSION_NEUTRAL_PARAMETERS.has(name.toLowerCase()));
+}

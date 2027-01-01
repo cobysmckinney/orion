@@ -114,9 +114,36 @@ function ReviewDecision({ item, run, next, disabled }) {
   return null;
 }
 
+const stepStates = {
+  checking: 'Approval open in chat', completed: 'Approved and run', denied: 'Declined', blocked: 'Did not run',
+  failed: 'Ran with an error', uncertain: 'Check the result before running it again', stale: 'No longer available', expired: 'Expired',
+};
+
+const oneLine = text => text.replace(/\s+/g, ' ').slice(0, 100);
+
+function SkippedSteps({ item, steps = [], next, disabled }) {
+  const [opening, setOpening] = useState('');
+  if (!steps.length) return null;
+  return <section className="review-decision" aria-label="Skipped steps">
+    <h3>{steps.length === 1 ? 'Skipped step' : 'Skipped steps'}</h3>
+    <p>{item.bot} asks again in chat before running a step. This doesn’t rerun the rest of the task.</p>
+    <ol className="skipped-steps">{steps.map((step, index) => <li key={step.ticket ?? index} data-state={step.state}>
+      <strong>{[REVIEW_KINDS[step.kind], step.state !== 'ready' && (stepStates[step.state] ?? stepStates.uncertain)].filter(Boolean).join(' · ')}</strong>
+      {step.text && <pre className="proposed-note"><code>{step.text}</code></pre>}
+      {step.folder && <p className="review-destination">In <code><bdi>{step.folder}</bdi></code></p>}
+      {step.state === 'ready' && <div className="review-decision-actions">
+        <Button small variant="primary" disabled={disabled} aria-label={`Review and run: ${oneLine(step.text)}`}
+          onClick={() => { setOpening(step.ticket); next.run(step.ticket); }}>{next.saving && opening === step.ticket ? 'Opening approval…' : 'Review and run'}</Button>
+        <span className="caption">Expires {when(step.expiresAt)}</span>
+      </div>}
+    </li>)}</ol>
+  </section>;
+}
+
 function RunDetail({ item, handlers, next, disabled }) {
   return <div className="review-details">
-    <RunReport key={item.continuation} id={item.id}>{(run, body) => <>
+    <RunReport key={`${item.continuation}/${item.steps}`} id={item.id}>{(run, body) => <>
+      <SkippedSteps item={item} steps={run.steps} next={next} disabled={disabled} />
       <ReviewDecision item={item} run={run} next={next} disabled={disabled} />
       {!run.actions.length && run.review?.steps?.length > 0 && <ul className="review-steps">
         {run.review.steps.map(({ status, kind }, index) => <li key={index}>{REVIEW_KINDS[kind]} · {states[status]}</li>)}
@@ -135,8 +162,9 @@ function ReviewRow({ item, handlers, onMark, saving }) {
   const followUp = useSubmission(() => handlers.reviewRun(item.id));
   const next = useSubmission((ticket, edit) => handlers.continueReview(item, ticket, edit), () => setOpen(false));
   const disabled = saving || followUp.saving || next.saving;
-  const issues = [decisions[item.continuation] || (!isSuccess(item.outcome) && !item.review && item.outcome),
-    !item.continuation && item.refused > 0 && `${item.refused} skipped for approval`, reviewLine(item.review),
+  const ready = item.continuation === 'ready' || item.steps > 0;
+  const issues = [item.steps > 0 && `${item.steps} ${item.steps === 1 ? 'step awaits' : 'steps await'} approval`, decisions[item.continuation] || (!isSuccess(item.outcome) && !item.review && item.outcome),
+    !item.continuation && !item.steps && item.refused > 0 && `${item.refused} skipped for approval`, reviewLine(item.review),
     item.gaps > 0 && `${item.gaps} ${item.gaps === 1 ? 'gap' : 'gaps'}`,
     !item.gaps && item.partial && 'Incomplete coverage',
     item.errorCount > 0 && `${item.errorCount} ${item.errorCount === 1 ? 'error' : 'errors'}`].filter(Boolean);
@@ -158,13 +186,13 @@ function ReviewRow({ item, handlers, onMark, saving }) {
     <div className="page-actions">
       {item.watch && <Button small variant="primary" icon="clock" onClick={() => handlers.openRun({ jobId: item.watch.id })}>Open watch</Button>}
       {!item.expired && <>
-        <Button small variant={item.watch || item.continuation ? 'outline' : 'primary'} icon="chat" disabled={disabled} onClick={() => followUp.run()}>
+        <Button small variant={item.watch || item.continuation || ready ? 'outline' : 'primary'} icon="chat" disabled={disabled} onClick={() => followUp.run()}>
           {item.review || item.refused ? 'Review and edit in chat' : 'Review in chat'}</Button>
-        <Button small aria-expanded={open} aria-controls={detailId} variant={!open && item.continuation === 'ready' ? 'primary' : 'outline'}
-          onClick={() => { next.setError(''); setOpen(!open); }}>{open ? 'Hide report' : item.continuation === 'ready' ? 'Review proposal' : 'View report'}</Button>
+        <Button small aria-expanded={open} aria-controls={detailId} variant={!open && ready ? 'primary' : 'outline'}
+          onClick={() => { next.setError(''); setOpen(!open); }}>{open ? 'Hide report' : item.steps > 0 ? 'Review steps' : item.continuation === 'ready' ? 'Review proposal' : 'View report'}</Button>
       </>}
       <Button small icon="check" disabled={disabled} onClick={() => onMark(item, true)}>
-        {total > 1 ? `Mark ${total} reviewed` : item.continuation === 'ready' ? 'Dismiss' : 'Mark reviewed'}
+        {total > 1 ? `Mark ${total} reviewed` : ready ? 'Dismiss' : 'Mark reviewed'}
       </Button>
     </div>
   </li>;

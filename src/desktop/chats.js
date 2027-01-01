@@ -1774,7 +1774,7 @@ export function createChatManager(options) {
   // renderer immediately so the user can see and answer the fresh prompt.
   async function reviewAction(request, settleDecision) {
     const { owner, workspace } = request;
-    const { id } = owner ? openBot(owner) : create({ title: request.text === null ? "Review scheduled folder" : "Review scheduled note" });
+    const { id } = owner ? openBot(owner) : create({ title: request.step ? "Approve a skipped step" : request.text === null ? "Review scheduled folder" : "Review scheduled note" });
     await whenStarted(id);
     const chat = getForInput(id);
     assertCanSubmit(chat);

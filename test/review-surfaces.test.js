@@ -41,6 +41,14 @@ test('a prompt names the acting bot, the original skip when known, and the curre
   assert.doesNotMatch(show({ approvalReason: 'PRIVATE' }), /PRIVATE|approval-decision/);
 });
 
+test('a run lists how many skipped steps can still be approved', () => {
+  const item = { id: 'main/a/b', owner: 'main', bot: 'Gizmo', task: 'Tidy up', started: when, outcome: 'Finished', summary: 'Report.', refused: 2, review: { skipped: 2 } };
+  const show = extra => markup(ReviewPage, { review: { data: { items: [{ ...item, ...extra }], unreadable: 0 }, reload() {} }, handlers: {} });
+  assert.match(show({ steps: 2 }), /2 steps await approval[\s\S]*Review steps[\s\S]*Dismiss/);
+  assert.match(show({ steps: 1 }), /1 step awaits approval/);
+  assert.match(show({}), /2 skipped for approval[\s\S]*View report/);
+});
+
 test('permissions identify the owner, scope, duration and individual command reference safely', () => {
   const scopes = { bots: [{ id: 'main', name: 'Gizmo' }, { id: 'baadbeef', name: '<Accounts>' }], warnings: [],
     grants: [

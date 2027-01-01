@@ -5,6 +5,7 @@ import { isReplyRole } from "./ui-roles.js";
 import { plainLine } from "./approval-wording.js";
 import { isReadOnlyTool } from "./tool-definitions.js";
 import { captureProposal, priorDenials, saveProposal } from "./review-proposals.js";
+import { captureStep, saveSteps } from "./skipped-steps.js";
 import { countReviewStep, reviewInfo, reviewKind } from "./run-review-facts.js";
 
 export function createHeadlessUI({ onActivity = () => {}, onToolFinished, job, started } = {}) {
@@ -19,6 +20,7 @@ export function createHeadlessUI({ onActivity = () => {}, onToolFinished, job, s
   const skipped = new WeakMap();
   let dispatched = 0, latest = 0;
   let proposal;
+  const steps = [];
   const ui = {
     transcript,
     // No person is watching: risky shell commands are refused, not prompted.
@@ -32,11 +34,18 @@ export function createHeadlessUI({ onActivity = () => {}, onToolFinished, job, s
     get prompting() { return false; },
     get refusedSteps() { return review.skipped ?? 0; },
     get review() { return reviewInfo(review).review; },
-    skippedApproval(tool, reason, context) {
+    // context: the change may become a proposal (review-proposals.js). step:
+    // the call may be kept for the user to approve (skipped-steps.js).
+    // Returns whether it is kept.
+    skippedApproval(tool, reason, context, step) {
       skipped.set(tool, { order: ++dispatched, kind: reviewKind(tool.name), reason });
       if (context) proposal = captureProposal(job, started, tool, context);
+      const key = step && captureStep(job, tool, step);
+      if (key) steps.push(key);
+      return Boolean(key);
     },
     async saveReview(sessionId) {
+      await saveSteps(job, started, sessionId, steps);
       if (review.skipped === 1 && !review.uncertain && !review.denied && !review.blocked) {
         await saveProposal(job, started, sessionId, proposal);
       }
