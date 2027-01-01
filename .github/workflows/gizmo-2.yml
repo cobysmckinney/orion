@@ -1,0 +1,63 @@
+name: Sign Gizmo 2
+
+# Signs a release of Gizmo 2 with the release key (docs/maintaining.md, "Gizmo 2").
+# Its app zip is already in the pre-release gizmo-2, which may still be a draft.
+# scripts/gizmo2-sign.js checks that zip and the pinned Electron runtime, and
+# latest.json is added to the same pre-release. A dry run signs and adds nothing.
+#   gh workflow run gizmo-2.yml -f release="$(cat out/release/release.json)" -f dry_run=false
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'The text of out/release/release.json'
+        type: string
+        required: true
+      dry_run:
+        description: 'Check and sign only; add nothing to the pre-release'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The release key is only here: no npm ci, no action but GitHub's own.
+  sign:
+    name: Check and sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      # To see a draft release, and to add latest.json to it.
+      contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Download the app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          VERSION=$(node -p 'String(JSON.parse(process.env.RELEASE).version)')
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]] || { echo "::error::The release has no usable version."; exit 1; }
+          gh release download gizmo-2 --repo "$REPO" --pattern "gizmo-$VERSION.zip" --output "$RUNNER_TEMP/gizmo.zip"
+      - name: Check and sign
+        env:
+          EDITH_RELEASE_KEY_PEM: ${{ secrets.EDITH_RELEASE_KEY_PEM }}
+          RELEASE: ${{ inputs.release }}
+        run: node scripts/gizmo2-sign.js --zip "$RUNNER_TEMP/gizmo.zip" --out "$RUNNER_TEMP/latest.json"
+      - name: Add latest.json
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh release upload gizmo-2 "$RUNNER_TEMP/latest.json" --repo "$REPO" --clobber

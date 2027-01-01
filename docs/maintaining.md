@@ -332,6 +332,16 @@ gh workflow run release-assets.yml -f which=both|runtime|model [-f dry_run=true]
 
 runs `scripts/release-assets.js` on GitHub Actions with the workflow's own token (`contents: write` only). It downloads each file from `https://agent.ascii.computer/content/`, checks its size and SHA-256 against the pin, and uploads only once every file has matched: the bytes are never rebuilt, re-signed or repacked. Each release is created as a draft, filled, then published as a pre-release that is never "Latest", so nothing takes it for a Gizmo release. Running it again is safe: a release whose assets match is left alone, a draft an interrupted run left is completed, and an asset that differs from its pin, or one the pin does not name, stops the run before anything changes. The tags follow the pins (`test/release-assets.test.js`): the runtime's carries the version and the first 12 characters of the archive's SHA-256, like its install folder, and the model's is `model-<id>`. A newly approved runtime gets a new release of its own; an existing one is never changed.
 
+### Gizmo 2
+
+Gizmo 2 is made in the private repository `cobysmckinney/gizmo`. Until it replaces this Gizmo, its files are in one pre-release here, `gizmo-2`, and the same release key signs them. Installed copies of this Gizmo never read that pre-release, and its signature never fits one of theirs.
+
+```
+gh workflow run gizmo-2.yml -f release="$(cat out/release/release.json)" [-f dry_run=false]
+```
+
+checks the app zip that is already in the pre-release and the pinned Electron runtime (`src/desktop/electron-runtime.json`), signs (`scripts/gizmo2-sign.js`), and adds `latest.json`. It is a dry run unless `dry_run=false`. How the other files are made and added is in Gizmo 2's own `docs/installing.md`.
+
 ### Vendored bundle
 
 For carrying Gizmo to a computer that cannot reach the website:
