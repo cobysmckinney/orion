@@ -45,9 +45,10 @@ const DEFAULT_PARAMETERS = /psdefaultparametervalues/i;
 // The conservative read-only test of a command's text: the safety
 // classifier, state-changing verbs, .NET write methods and file redirection.
 // Returns null or the reason, ending in suffix.
-export function readOnlyCommandProblem(command, suffix = "The command must be read-only.") {
-  const risk = classifyCommand(command, { shell: "powershell" });
-  if (risk.risky) return `Refused: the safety classifier flagged this command (${describeRisk(risk.findings).join("; ")}). ${suffix}`;
+// ignore: a risk category that does not count (powerShellLooked).
+export function readOnlyCommandProblem(command, suffix = "The command must be read-only.", { ignore } = {}) {
+  const risk = { findings: classifyCommand(command, { shell: "powershell" }).findings.filter((finding) => finding.category !== ignore) };
+  if (risk.findings.length) return `Refused: the safety classifier flagged this command (${describeRisk(risk.findings).join("; ")}). ${suffix}`;
   const verbs = mutatingVerbs(command);
   if (verbs.length) return `Refused: ${verbs.join(", ")} can change the system. ${suffix}`;
   if (MUTATING_METHOD.test(command)) return `Refused: the command calls a .NET method that can change files or processes. ${suffix}`;
@@ -545,8 +546,8 @@ export function parsedReadOnlyProblem(parsed, suffix) {
 // Both halves for one command: null when it is read-only, else the reason.
 // A command the parser cannot read (no PowerShell here, a timeout, syntax
 // errors) is not known to be read-only. `parse` replaces parsePowerShell.
-export async function powerShellReadOnlyProblem(command, { suffix = "The command must be read-only.", parse = parsePowerShell, signal } = {}) {
-  const textProblem = readOnlyCommandProblem(command, suffix);
+export async function powerShellReadOnlyProblem(command, { suffix = "The command must be read-only.", parse = parsePowerShell, signal, ignore } = {}) {
+  const textProblem = readOnlyCommandProblem(command, suffix, { ignore });
   if (textProblem) return textProblem;
   let parsed = null;
   try { parsed = await parse(command, { signal, ...READ_ONLY_PARSE }); } catch (error) { if (signal?.aborted) throw error; }
@@ -884,7 +885,7 @@ const BASH_ARGUMENT_CHECKS = {
   awk: awkProblem,
   // "hostname NAME" renames the computer; "uniq IN OUT" writes OUT.
   hostname: (args) => (args.some((word) => !HOSTNAME_READ_FLAG.test(word)) ? "hostname changes" : null),
-  uniq: (args) => (args.filter((word) => !word.startsWith("-")).length > 1 ? "uniq writing a file" : null),
+  uniq: (args) => (args.includes("--") || args.filter((word) => word === "-" || !word.startsWith("-")).length > 1 ? "uniq writing a file" : null),
   ss: (args) => (args.some((word) => /^-[a-zA-Z]*[KD]/.test(word) || longOption(word, ["kill", "diag"])) ? "ss --kill" : null),
   dmesg: (args) => (args.some((word) => /^-[a-zA-Z]*[cCnDE]/.test(word) || longOption(word, ["clear", "read-clear", "console-level", "console-off", "console-on"]))
     ? "dmesg changes" : null),
@@ -930,8 +931,8 @@ function bashArgumentProblem(program, words) {
 // writing modes of programs that have one, and no expansion that can run
 // code or carry text past these checks.
 // looks: the only programs to accept instead, by name, with what is wrong
-// with their arguments (LOCAL_LOOKS). Never pass it for a command that is yet
-// to run.
+// with their arguments (LOCAL_LOOKS). It only says that a command
+// looks, for the two uses of onlyLooked, never that a host may run it.
 export function bashReadOnlyProblem(command, suffix = "The command must be read-only.", looks = null) {
   const text = String(command ?? "");
   if (/`|\$\(|<\(|>\(/.test(text)) return `Refused: command substitution is not allowed here. ${suffix}`;
@@ -975,13 +976,14 @@ export function bashReadOnlyProblem(command, suffix = "The command must be read-
 }
 
 // ---------------------------------------------------------------------------
-// Whether a local command that already ran only looked
+// Whether a local command only looks
 
 // The only programs that count, each reading local files or this computer's
-// own state. This list never lets a command run: it only tells a search that
-// found nothing from a change that failed (src/agent/tool-dispatch.js). The
-// checks above, which do decide what may run on a read-only host, do not
-// know it. A program in doubt stays out: its failure is then shown.
+// own state. src/agent/tool-dispatch.js uses it twice: to tell a search that
+// found nothing from a change that failed, and before a flagged command runs,
+// to not ask about a risky name that is only searched for. So a program that
+// can change anything must stay out. The checks above, which decide what may
+// run on a read-only host, do not know it.
 const GIT_LOOKS = new Set(["status", "log", "show", "diff", "grep", "ls-files", "ls-tree", "rev-parse", "blame", "describe", "cat-file", "merge-base", "rev-list", "show-ref", "check-ignore"]);
 const anything = () => null;
 function gitProblem(args) {
@@ -1041,6 +1043,8 @@ const isWrittenOut = (command) => !BUILT_TEXT.test(command.replace(LOCAL_VARIABL
 
 async function powerShellLooked(command, signal, parse = parsePowerShell) {
   if (NETWORK_PATH.test(command)) return false;
+  // The first or last lines of what a program printed.
+  command = command.replace(/\s*\|\s*select(?:-object)?\s+-(?:first|last)\s+\d+\s*$/i, "");
   const program = /^\s*(rg|git|findstr)(?:\.exe)?\s/i.exec(command)?.[1].toLowerCase();
   if (program) {
     const words = plainWords(command);
@@ -1048,7 +1052,9 @@ async function powerShellLooked(command, signal, parse = parsePowerShell) {
   }
   if (!isWrittenOut(command)) return false;
   let parsed;
-  const problem = await powerShellReadOnlyProblem(command, { signal, parse: async (...args) => (parsed = await parse(...args)) });
+  // The text rules find a name anywhere (SendKeys, user32.dll). Here every
+  // command must be one that only looks, so the name is what it looks for.
+  const problem = await powerShellReadOnlyProblem(command, { signal, ignore: "desktop_takeover", parse: async (...args) => (parsed = await parse(...args)) });
   if (problem || !parsed?.commands?.length || parsed.members?.length || parsed.types?.length) return false;
   return parsed.commands.every((entry) => POWERSHELL_LOOKS.has(String(entry.resolved ?? entry.name ?? "").toLowerCase().replace(/^.*[\\/]/, "").replace(/\.exe$/, "")));
 }

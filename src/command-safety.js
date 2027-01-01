@@ -2,7 +2,7 @@
 // approval ("flag risky only": everything not matched here is left to the
 // normal approval settings).
 //
-// classifyCommand(command, { shell, cwd, workspace }) returns
+// classifyCommand(command, { shell, cwd, workspace, local }) returns
 //   { risky: boolean, findings: [{ category, label, reason }] }
 // shell is "powershell" (default on Windows), "bash" (default elsewhere) or
 // "cmd". cwd is the command's working directory and workspace the Gizmo
@@ -72,6 +72,8 @@ import { dataFolderNamePattern } from "./data-dir.js";
 import { ipCommandProblem } from "./command-verbs.js";
 import { isSystemPath, classifyPath, resolvedWriteTarget, pathArgs, DRIVE_ROOT, REGISTRY_PATH, DEVICE_SINK } from "./command-paths.js";
 
+import { CONSEQUENCE_RULES, CONSEQUENCE_TEXT_RULES, DOCUMENT_OPENERS, OPENS_DOCUMENT_LABEL, deletesOnlyGenerated, isPlainLine, leavesFolders, opensDocument } from "./command-consequences.js";
+
 // Path classification lives in command-paths.js; these two stay public here.
 export { isSystemPath, classifyPath };
 
@@ -86,6 +88,8 @@ export const RISK_CATEGORIES = Object.freeze({
   git_data_loss: "Git data loss",
   network_exposure: "Network exposure",
   desktop_takeover: "Desktop takeover",
+  remote_loss: "Live resources and databases",
+  data_transfer: "Sends or publishes",
 });
 
 export const TAKEOVER_LABEL = "Takes control of your screen/keyboard (launches or focuses apps / sends input)";
@@ -858,9 +862,9 @@ const gitArgs = (args) => {
 const SEGMENT_RULES = [
   // Destructive file operations
   { category: "destructive", commands: DELETE, label: "Deletes files recursively",
-    test: (a) => recursiveDelete(a) && "a recursive delete can remove whole folder trees" },
+    test: (a, ctx) => recursiveDelete(a) && !deletesOnlyGenerated(ctx) && "a recursive delete can remove whole folder trees" },
   { category: "destructive", commands: DELETE, label: "Force-deletes files",
-    test: (a) => !recursiveDelete(a) && forcedDelete(a) && "a forced delete also removes hidden or read-only files without asking" },
+    test: (a, ctx) => !recursiveDelete(a) && forcedDelete(a) && !deletesOnlyGenerated(ctx) && "a forced delete also removes hidden or read-only files without asking" },
   { category: "destructive", commands: DELETE, label: "Deletes a drive root, profile or system folder",
     test: (a, ctx) => deleteTargets(a, ctx) === "system" && "the target is a drive root, user profile or system location" },
   { category: "destructive", commands: DELETE, label: "Deletes outside the workspace",
@@ -1099,10 +1103,13 @@ const SEGMENT_RULES = [
 
   // Desktop takeover
   { category: "desktop_takeover", commands: START_PROCESS, label: TAKEOVER_LABEL,
-    test: (a, ctx) => startProcessTakesOver(a, ctx) && "opens an app, document or URL in your session, which can take focus" },
+    test: (a, ctx) => startProcessTakesOver(a, ctx) && !opensDocument(a, ctx) && "opens an app, document or URL in your session, which can take focus" },
   { category: "desktop_takeover", commands: GUI_APPS, label: TAKEOVER_LABEL,
     test: (a, ctx) => !(BROWSERS.has(ctx.name) && a.some((arg) => /^--?headless/.test(arg))) && !(ctx.name === "gio" && a[0] !== "open")
+      && !(DOCUMENT_OPENERS.includes(ctx.name) && opensDocument(a, ctx))
       && `${ctx.name} opens a window on your desktop` },
+  { category: "desktop_takeover", commands: DOCUMENT_OPENERS, label: OPENS_DOCUMENT_LABEL,
+    test: (a, ctx) => opensDocument(a, ctx) && "opens the document in its own program, which can take focus" },
   { category: "desktop_takeover", match: (name) => /\.(msc|cpl)$/.test(name) || /^ms-settings:/.test(name), label: TAKEOVER_LABEL,
     test: () => "opens a window on your desktop" },
   { category: "desktop_takeover", commands: ["rundll32"], label: TAKEOVER_LABEL,
@@ -1118,6 +1125,9 @@ const SEGMENT_RULES = [
   // ddagrab is a filter: the start of a filter graph or a part of one, not a file name or a help topic.
   { category: "desktop_takeover", commands: ["ffmpeg", "ffplay"], label: SCREEN_LABEL,
     test: (a, ctx) => a.some((arg) => /(?:^|[;,\]])\s*ddagrab(?=$|[\s=,;[@])/.test(arg)) && `${ctx.name} records the screen` },
+
+  // What a service keeps, publishing, sending (src/command-consequences.js)
+  ...CONSEQUENCE_RULES,
 ];
 
 // Searches for the download rules. Each is global (g) so a search can start
@@ -1282,6 +1292,7 @@ const TEXT_RULES = [
   { category: "credentials", label: "Accesses Gizmo's private config or secrets",
     pattern: new RegExp(String.raw`(?:${dataFolderNamePattern(undefined, { lowerCase: true })})\b(?![\\/]+(outputs|downloads|attachments|artifacts|scratch)(?![\w.-])(?![^\s'"]*\.\.))`),
     reason: "Gizmo's folder holds API keys and saved sign-ins, the approvals file that controls what runs without asking, and the tools and skills it loads" },
+  ...CONSEQUENCE_TEXT_RULES,
 ];
 
 // ---------------------------------------------------------------------------
@@ -1646,7 +1657,7 @@ function classifySegment(tokens, ctx, depth, add, handedOn = false) {
   const nested = nestedShellCommand(name, args, rawArgs);
   visitCommand(command, nested, handedOn || command.sourced || ctx.source?.called === true, ctx);
   const source = DELETE.includes(name) ? deleteInputSource(args, ctx) : null;
-  const ruleCtx = { ...ctx, name, raw: rawArgs, literalFirstArg: Boolean(list[1]?.quoted) && !/\(\.\.\.\)|\$/.test(list[1]?.value ?? ""),
+  const ruleCtx = { ...ctx, direct: ctx.direct === true && depth === 0 && !handedOn, name, raw: rawArgs, tokens: list.slice(1), literalFirstArg: Boolean(list[1]?.quoted) && !/\(\.\.\.\)|\$/.test(list[1]?.value ?? ""),
     piped: source && pipedTargets(source, ctx.shell) };
   for (const rule of SEGMENT_RULES) {
     if (rule.commands ? !rule.commands.includes(name) : !rule.match(name)) continue;
@@ -1826,12 +1837,24 @@ function calledVariableWrites(commands, text) {
   return writes;
 }
 
+// What the commands so far on a plain line mean for a delete of a build
+// folder after them (deletesOnlyGenerated): untouched, that none could have
+// put the user's own files there; started, that one other than cd ran.
+function afterCommand(ctx, tokens, cwd) {
+  const command = readCommand(tokens, ctx.shell);
+  // "if" of "if (Test-Path dist)" has no words left.
+  if (!command) return { ...ctx, started: true, untouched: ctx.untouched && /^(?:if|fi)$/i.test(tokens[0]?.value ?? "") };
+  const untouched = ctx.untouched && leavesFolders(command, { first: tokens[0].value, started: ctx.started });
+  return { ...ctx, untouched, started: ctx.started || cwd === ctx.cwd };
+}
+
 function classifyInto(text, ctx, depth, add) {
   if (tooDeep(depth, add)) return;
   const shell = ctx.shell;
   const commands = scanCommands(text, shell);
   const writes = shell === "powershell" ? calledVariableWrites(commands, text) : new Map();
   let cwd = ctx.cwd;
+  ctx = { ...ctx, direct: ctx.direct === true && depth === 0 && isPlainLine(text, shell), untouched: true };
   for (const command of commands) {
     // A command with no input of its own reads what its launcher was given
     // ("ssh host bash <<EOF", "echo ... | sudo sh").
@@ -1843,7 +1866,9 @@ function classifyInto(text, ctx, depth, add) {
     const write = called && writes.get(called.key);
     if (write?.built) add("remote_code", DYNAMIC_LABEL, "runs a command whose name is built at run time");
     else for (const value of write?.values ?? []) classifySegment([{ value, quoted: false }, ...called.rest], segmentCtx, depth, add);
-    cwd = workingDirectoryAfter(command.tokens, { ...ctx, cwd });
+    const next = workingDirectoryAfter(command.tokens, { ...ctx, cwd });
+    ctx = afterCommand({ ...ctx, cwd }, command.tokens, next);
+    cwd = next;
   }
   // Everything after an unclosed quote was read as one string, not as commands.
   if (commands.incomplete) add("remote_code", UNREAD_LABEL, "a quote or here-string is never closed, so the commands after it could not be checked");
@@ -1889,13 +1914,15 @@ function findingAdder(findings) {
   };
 }
 
-export function classifyCommand(command, { shell = defaultShell(), cwd, workspace } = {}) {
+// local: the command runs on this computer, in cwd. Only then can a delete
+// of a build folder or an opened document be told from others.
+export function classifyCommand(command, { shell = defaultShell(), cwd, workspace, local = false } = {}) {
   const findings = [];
   if (typeof command !== "string" || !command.trim()) return { risky: false, findings };
   const text = command.length > MAX_COMMAND_CHARS ? command.slice(0, MAX_COMMAND_CHARS) : command;
   const root = workspace || workspaceDirectory();
   const add = findingAdder(findings);
-  classifyInto(text, { shell, cwd: cwd || root, workspace: root }, 0, add);
+  classifyInto(text, { shell, cwd: cwd || root, workspace: root, direct: local }, 0, add);
   if (text.length < command.length) {
     add("remote_code", UNREAD_LABEL, `only the first ${MAX_COMMAND_CHARS.toLocaleString("en-US")} characters of this command were checked`);
   }
@@ -1981,11 +2008,14 @@ function parsedCommandTokens(command, name = command?.resolved) {
   return tokens;
 }
 
-export function classifyParsedCommands(parsed, { cwd, workspace } = {}) {
+// text: the command line parsed, when it runs on this computer in cwd (see
+// classifyCommand's local).
+export function classifyParsedCommands(parsed, { cwd, workspace, text } = {}) {
   const findings = [];
   if (!parsed || typeof parsed !== "object") return { risky: false, findings };
   const root = workspace || workspaceDirectory();
-  const ctx = { shell: "powershell", cwd: cwd || root, workspace: root };
+  let ctx = { shell: "powershell", cwd: cwd || root, workspace: root, untouched: true,
+    direct: typeof text === "string" && isPlainLine(text, "powershell") };
   const add = findingAdder(findings);
   let location = ctx.cwd;
   for (const command of parsed.commands ?? []) {
@@ -1998,7 +2028,9 @@ export function classifyParsedCommands(parsed, { cwd, workspace } = {}) {
     const tokens = parsedCommandTokens(command);
     if (!tokens) continue;
     classifySegment(tokens, { ...ctx, cwd: location, redirects: [] }, 0, add);
-    location = workingDirectoryAfter(tokens, { ...ctx, cwd: location });
+    const next = workingDirectoryAfter(tokens, { ...ctx, cwd: location });
+    ctx = afterCommand({ ...ctx, cwd: location }, tokens, next);
+    location = next;
   }
   for (const item of parsed.dynamic ?? []) {
     // Same tradeoff as the scanner: iex 'literal' is not flagged, nor "& $exe"

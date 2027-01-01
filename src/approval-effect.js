@@ -101,7 +101,8 @@ const CATEGORY_PHRASES = {
   destructive: "deletes or overwrites files", system_config: "changes system settings", process_power: "stops programs or restarts the computer",
   privilege: "runs with more privileges", remote_code: "runs code that is downloaded or built as it runs", credentials: "reads or changes passwords or keys",
   accounts: "changes user accounts", git_data_loss: "can lose Git history or changes", network_exposure: "opens this computer to the network",
-  desktop_takeover: "takes control of the screen or keyboard",
+  desktop_takeover: "takes control of the screen or keyboard", remote_loss: "changes or deletes live resources",
+  data_transfer: "sends or publishes something",
 };
 
 // The scanner removes quotes. For PowerShell lists, distinguish a quoted

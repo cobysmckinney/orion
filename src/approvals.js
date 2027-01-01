@@ -51,6 +51,7 @@ import { parseApprovals } from "./store-formats.js";
 import { canonicalPath, wildcardToRegExp, expandHome, shellFolder as resolveInFolder } from "./paths.js";
 import { workspaceDirectory } from "./workspace.js";
 import { classifyCommand, defaultShell, mergeFindings } from "./command-safety.js";
+import { OPENS_DOCUMENT_LABEL } from "./command-consequences.js";
 import { preflightShellCommand } from "./script-check.js";
 import { commandScripts, sameScripts, MISSING_SCRIPT, MAX_PINNED_SCRIPTS } from "./command-scripts.js";
 import { buildApprovalEffect, modelReason } from "./approval-effect.js";
@@ -425,13 +426,17 @@ export function deniedEverywhere(rules, tool) {
 // parsedFindings are extra findings from the PowerShell parser (see
 // preflightShell); they are unioned with the text classifier's, never used
 // instead of them.
-export function shellCommandRisk(tool, { shell = defaultShell(), workspace = workspaceDirectory(), location, parsedFindings = [] } = {}) {
+// attended: the user is at the chat, so a document may open in front of them.
+// looked: the command only searches or reads (onlyLooked), so a risky name in
+// it is something it looks for. What it reads still counts: a private key.
+export function shellCommandRisk(tool, { shell = defaultShell(), workspace = workspaceDirectory(), location, parsedFindings = [], attended = false, looked = false } = {}) {
   const args = tool?.args ?? {};
   if (!SHELL_COMMAND_TOOLS.has(tool?.name) || typeof args.command !== "string") return null;
   const cwd = shellCommandCwd(args, workspace, location);
-  const { findings } = classifyCommand(args.command, { shell, cwd, workspace });
+  const { findings } = classifyCommand(args.command, { shell, cwd, workspace, local: true });
   mergeFindings(findings, parsedFindings);
-  return findings.length ? { findings } : null;
+  const risks = findings.filter((finding) => !(attended && finding.label === OPENS_DOCUMENT_LABEL) && !(looked && finding.category !== "credentials"));
+  return risks.length ? { findings: risks } : null;
 }
 
 // The run_shell working directory, resolved the way run_shell resolves it.
@@ -496,9 +501,10 @@ function exactAllowRule(rules, tool, scope) {
 // and toolFindings from a feature
 // assessment (a command for other hosts); both ask like a risky run_shell
 // command.
+// attended and looked: see shellCommandRisk. Without them every finding asks.
 // policy ({ reasons }) always asks, regardless of allow rules;
 // only a deny rule still wins.
-export function decideApproval(tool, { readOnly, confirmTools, approval, rules = [], shell, workspace, location, parsedFindings, toolFindings, policy, alwaysConfirm = false, learning = false }) {
+export function decideApproval(tool, { readOnly, confirmTools, approval, rules = [], shell, workspace, location, parsedFindings, toolFindings, policy, alwaysConfirm = false, learning = false, attended, looked }) {
   const scope = callScope(tool, { workspace, location });
   const rule = rules.find((candidate) => ruleMatches(candidate, tool, scope));
   const deny = rule?.decision === "deny" ? rule : rules.find((candidate) => candidate.decision === "deny" && ruleMatches(candidate, tool, scope));
@@ -511,7 +517,7 @@ export function decideApproval(tool, { readOnly, confirmTools, approval, rules =
   if (tool.name === "save_skill" && !learning) return { decision: "ask", source: "builtin" };
   // A definition that always requires review takes priority over an allow rule.
   if (approval === "always") return { decision: "ask", source: "builtin" };
-  let risk = shellCommandRisk(tool, { shell, workspace, location, parsedFindings });
+  let risk = shellCommandRisk(tool, { shell, workspace, location, parsedFindings, attended, looked });
   if (!risk && !SHELL_COMMAND_TOOLS.has(tool.name)) {
     const findings = [...(parsedFindings ?? []), ...(toolFindings ?? [])];
     if (findings.length) risk = { findings };

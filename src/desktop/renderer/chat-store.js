@@ -992,6 +992,7 @@ export const RISK_CATEGORIES = {
   destructive: 'Destructive', system_config: 'System configuration', process_power: 'Processes and power',
   privilege: 'Elevated privileges', remote_code: 'Remote code', credentials: 'Credentials', accounts: 'Accounts',
   git_data_loss: 'Git data loss', network_exposure: 'Network exposure', desktop_takeover: 'Desktop takeover',
+  remote_loss: 'Live resources', data_transfer: 'Sends or publishes',
 };
 const RISK_LINE = /^⚠ Risky command: /;
 const text = boundedText;
