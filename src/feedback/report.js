@@ -159,6 +159,8 @@ const FEATURE_ONLY = ["benefit", "today", "needs", "how_often"];
 
 // Built-in tools a report may name. A tool that is not listed, a custom one
 // or a connected app's is OTHER_TOOL: its name can hold anything.
+// The feedback Worker checks reports against this list too, so a removed
+// tool (checklist_*, 27.3 betas) stays for the copies that still name it.
 export const OTHER_TOOL = "another tool";
 export const OTHER_PROBLEM = "another error";
 const TOOLS = [

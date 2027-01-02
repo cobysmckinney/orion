@@ -226,7 +226,7 @@
     "src/graph/policy.js": "d53c0a2861fb3641758c0118b44188d6a9c4ef02a6c031cd59ca90efa25ce81f",
     "src/group-workflow.js": "e3eb11be977ecbd98dc7ebb03c8c1e3e304aa28af9c32667ce796b83ca88e308",
     "src/is-record.js": "f3e0f5d208909a27c07f55aa84aa1f2e6fd64f97a5ba7bbab734293a957a7b48",
-    "src/labs/list.js": "5b1be36f97f8c4ed1af424afa4244b189e097b755991d6a3bd62484bc5e37e10",
+    "src/labs/list.js": "58170a6f5a6b9745052a80c368fde500fb91525b2a2e7beac84889068dff2e45",
     "src/labs/rules.js": "1941996cc65f736f3a772fab5cdfdaef2de9cbb5e4c610a164585760dbdb2a77",
     "src/learning/redact.js": "9cf1e333567a0fa52b0cfa9c10e9fb368447019349e55c9c9f9f218b37d6e445",
     "src/legacy-names.js": "814ba4c77d60d2f875e00c19a088404fb3eb7b0c00531dfb960e46faf609cf7d",
@@ -264,7 +264,7 @@
   },
   "outputs": {
     "assets/index.css": "96c1e6c93604017b36fb190c9d08ead64821fad0f91f47a3452f926205d22e84",
-    "assets/index.js": "52520e22e7e95ee609119abee673a982c29c10487b28c1624a554483f2d1e1ad",
+    "assets/index.js": "6485842e52889b07c4b4ee50acb38fa7f6a857318d92e6aae030b473fd007b4a",
     "assets/orion-mark.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
     "assets/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "index.html": "aa4ddf2037fef9f67b5e4e0b74ad21aea0e003b0067a18bd7cce77b5ff088a60"

@@ -74,15 +74,6 @@ export function declareCommandTools(definitions = []) {
   }
 }
 
-// Arguments that are paths in one tool only (pathArguments on its
-// definition), beside PATH_FIELDS. Declared by src/features/index.js for
-// Gizmo's own tools: a custom tool's definition is never asked, and no
-// declaration takes a field out of the general lists.
-const PATH_ARGUMENTS = new Map();
-export function declarePathArguments(definitions = []) {
-  for (const { pathArguments, function: tool } of definitions) if (pathArguments) PATH_ARGUMENTS.set(tool.name, pathArguments);
-}
-
 // What a call that asks will do, in plain words (src/approval-effect.js):
 // { kind, title, what, where, undo, undoable, count? }, or null for a tool
 // Gizmo cannot describe, which keeps its usual approval text. detail: the
@@ -300,8 +291,8 @@ function writtenPath(path, workspace) {
 // call only reads; an allow rule must not start covering those calls.
 function toolPaths(tool, workspace) {
   const { name } = tool, args = tool.args ?? {};
-  const named = [], guarded = [], declared = PATH_ARGUMENTS.get(name) ?? [];
-  for (const field of [...GUARDED_FILE_FIELDS, ...declared]) {
+  const named = [], guarded = [];
+  for (const field of GUARDED_FILE_FIELDS) {
     const value = args[field];
     for (const path of Array.isArray(value) ? value : [value]) {
       if (typeof path !== "string" || !path) continue;
@@ -310,7 +301,7 @@ function toolPaths(tool, workspace) {
         continue;
       }
       const canonical = toSlashes(canonicalPath(resolveInFolder(path, workspace)));
-      if ((PATH_FIELDS.includes(field) || declared.includes(field)) && !Array.isArray(value)) named.push(canonical);
+      if (PATH_FIELDS.includes(field) && !Array.isArray(value)) named.push(canonical);
       guarded.push(canonical);
     }
   }
