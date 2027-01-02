@@ -464,6 +464,7 @@ test("Gizmo does not take keyboard focus from someone who is typing", async () =
   assert.equal(policy.promptFocus({ active: field("INPUT", { type: "url" }), lastKeyAt: NOW - 50, now: NOW }), "stay");
   assert.equal(policy.promptFocus({ active: field("TEXTAREA"), lastKeyAt: 0, now: NOW }), "stay");
   assert.equal(policy.promptFocus({ active: field("OPTION"), lastKeyAt: 0, now: NOW }), "stay", "browsing a dropdown");
+  assert.equal(policy.promptFocus({ active: field("BODY"), lastKeyAt: 0, now: NOW, elsewhere: true }), "stay", "the page has the keyboard");
   // The message box was just disabled under the user's hands: the card gets
   // focus, where Space and Enter answer nothing.
   assert.equal(policy.promptFocus({ active: field("TEXTAREA", { disabled: true }), lastKeyAt: NOW - 200, now: NOW }), "card");
@@ -503,6 +504,75 @@ test("Gizmo does not take keyboard focus from someone who is typing", async () =
   assert.equal(policy.lastTypedAt(), before);
   policy.noteKey({ key: "a", target: field("TEXTAREA") }, NOW);
   assert.equal(policy.lastTypedAt(), NOW);
+});
+
+// A page takes a sign-in prompt away while a password is typed into it (#1606).
+test("the rest of what was typed into a prompt that is gone reaches nothing", async (t) => {
+  const policy = await import("../src/desktop/renderer/focus-policy.js");
+  const { createPromptKeyboard, keyboard } = await import("../src/desktop/renderer/prompt-keyboard.js");
+  const PAUSE = policy.TYPING_WINDOW_MS;
+  t.after(keyboard.release);
+  let time = 0;
+  const rule = createPromptKeyboard({ now: () => time });
+  rule.show({ tab: "t1", prompts: [], sent: "", commits: 1 });
+  const press = (key, at, { mac = false, ...extra } = {}) => { time = at; return rule.key({ key, code: "", ...extra }, { mac }); };
+  // A prompt the user was typing in goes.
+  const goes = (held = rule) => { time = 0; held.release(); held.promptLeft("t1:s1", { tab: "t1", kind: "sign-in", engaged: true }); };
+  assert.equal(press("R", 0), "pass", "nothing is held by itself");
+
+  const field = (tagName) => ({ tagName, type: "" });
+  goes(keyboard);
+  assert.equal(policy.mayTakeFocus(null), false, "the address bar and the message box leave the keyboard alone");
+  assert.equal(policy.promptFocus({ active: field("BODY"), lastKeyAt: 0, now: PAUSE * 9 }), "card", "a request of the bot's gets no button focused");
+  goes();
+  for (const key of ["R", "Enter", " ", "Backspace", "ArrowDown", "Process"]) assert.equal(press(key, 100), "drop", key);
+  // Tab after a user name, also twice, quickly or backwards.
+  assert.equal(press("Tab", 100 + PAUSE - 1), "drop", "typing goes on");
+  assert.equal(press("Tab", 100 + PAUSE), "land", "the first unhurried Tab goes to who asks");
+  assert.equal(press("Tab", 100 + PAUSE + 50), "drop", "not on to a field at once");
+  assert.equal(press("S", 200 + PAUSE), "drop", "what follows it is typed nowhere");
+  assert.equal(press("Tab", 200 + PAUSE * 2, { shiftKey: true }), "pass", "the next one moves on");
+  assert.equal(press("a", 201 + PAUSE * 2), "pass", "and typing works again");
+
+  // Editing keys are still typing. The app's and the browser's shortcuts are not.
+  for (const [key, extra] of [["v", { ctrlKey: true }], ["a", { ctrlKey: true }], ["Backspace", { ctrlKey: true }], ["l", { ctrlKey: true, altKey: true }], ["l", { ctrlKey: true, mac: true }]]) {
+    goes();
+    assert.equal(press(key, PAUSE * 2, extra), "drop", JSON.stringify([key, extra]));
+  }
+  for (const [key, extra] of [["l", { ctrlKey: true }], ["T", { ctrlKey: true }], ["j", { ctrlKey: true }], ["Tab", { ctrlKey: true }], ["l", { metaKey: true, mac: true }], ["Tab", { ctrlKey: true, mac: true }]]) {
+    goes();
+    assert.equal(press(key, 1, extra), "pass", JSON.stringify([key, extra]));
+    assert.equal(rule.held(), false);
+  }
+  goes();
+  assert.equal(press("Escape", 1), "pass");
+  assert.equal(press("Shift", 1), "pass");
+  assert.equal(press("x", 2), "drop", "neither ends it");
+
+  // In a window: a key is stopped before anything sees it, a click ends it.
+  const listeners = {}, active = globalThis.document;
+  const target = { addEventListener: (name, listener, capture) => { assert.equal(capture, true); listeners[name] = listener; }, removeEventListener: (name) => { delete listeners[name]; } };
+  let blurred = 0;
+  globalThis.document = { activeElement: { ...field("INPUT"), blur() { blurred++; } } };
+  t.after(() => { if (active) globalThis.document = active; else delete globalThis.document; });
+  const stop = policy.watchTyping(target);
+  const event = (key) => { const stopped = []; return { key, code: "", target: field("INPUT"), stopped, preventDefault: () => stopped.push("default"), stopImmediatePropagation: () => stopped.push("listeners") }; };
+  const typed = event("R"), pasted = event();
+  listeners.keydown(typed);
+  listeners.beforeinput(pasted);
+  assert.deepEqual([typed.stopped, pasted.stopped, blurred], [["default", "listeners"], ["default"], 1]);
+  listeners.click({ isTrusted: false });
+  assert.equal(policy.mayTakeFocus(null), false, "a click made by code is not the user's");
+  for (const release of [() => listeners.pointerdown({}), () => listeners.click({ isTrusted: true })]) {
+    goes(keyboard);
+    release();
+    const free = event("R");
+    listeners.keydown(free);
+    listeners.beforeinput(free);
+    assert.deepEqual(free.stopped, []);
+  }
+  stop();
+  assert.deepEqual(Object.keys(listeners), []);
 });
 
 // --- Focus, side panels, stale loads, the command menu (renderer audit) ----------
@@ -609,13 +679,34 @@ test("the browser panel does not take the keyboard from someone typing, nor answ
   const prompt = componentBody(panel, "BrowserPrompt");
   assert.match(prompt, /<div ref=\{card\} tabIndex=\{-1\}[^>]*role="alertdialog"/, "the prompt can hold focus");
   assert.match(prompt, /<form [^}]*event\.preventDefault\(\); if \(armed\) onAccept\(\);/, "Enter answers nothing until armed");
+  // Taken away, it tells the keyboard's rule before anything else can take focus.
+  assert.match(prompt, /useLayoutEffect\(\(\) => \{[\s\S]*return \(\) => \{[\s\S]*keyboard\.promptLeft\(id, \{ tab, kind, engaged: node\.contains\(active\)/);
+  assert.match(prompt, /<form [^\n]*\n\s*<p id=\{asksId\} className=\{asksClass\} tabIndex=\{0\}>\{asks\}<\/p>/, "Tab reaches who asks before any field");
+  assert.match(await rendererSource("App.jsx"), /event\?\.type === 'browser-shortcut'[^\n]*\{\s+keyboard\.shortcut\(event\.action\);/, "a shortcut pressed in a page ends it too");
+  assert.match(await rendererSource("app-shortcuts.js"), /'app-shortcut'[^\n]*return;\s+keyboard\.shortcut\(event\.action\);/);
+  for (const file of ["BrowserPanel.jsx", "App.jsx", "workspace-layout.js"]) {
+    assert.doesNotMatch(await rendererSource(file), /api\.browser\.(?!open\('')(?:open|navigate|back|forward|reload|reloadFresh|reopen|openBookmark|focusPage)\(/, `${file}: the user's loads go through load-page.js`);
+  }
   for (const [name, key] of [["PageDialog", "dialog.id"], ["CertificatePrompt", "certificate.id"]]) {
     const body = componentBody(panel, name);
     assert.doesNotMatch(body, /primary\.current\?\.focus\(\)|field\)\.current\?\.focus\(\)/, `${name} does not focus its button by itself`);
-    assert.match(body, new RegExp(`const armed = usePromptFocus\\(\`\\$\\{tab\\.id\\}:\\$\\{${key.replace(".", "\\.")}\\}\`, card, `), name);
-    assert.match(body, /<BrowserPrompt card=\{card\}[^>]*armed=\{armed\} onAccept=\{\(\) => answer\(/, `${name}: use the guarded form`);
-    assert.match(body, /<Button ref=\{primary\} type="submit" variant="primary" small aria-disabled=\{!armed\}/, name);
+    assert.match(body, new RegExp(`const armed = usePagePromptFocus\\(\`\\$\\{tab\\.id\\}:\\$\\{${key.replace(".", "\\.")}\\}\`, card\\);`), name);
+    assert.doesNotMatch(body, /\.focus\(\)/, `${name}: nothing else moves focus into it`);
+    assert.match(body, /<BrowserPrompt id=\{[^>]* card=\{card\}[^>]*armed=\{armed\} onAccept=\{\(\) => answer\(/, `${name}: use the guarded form`);
+    assert.match(body, /<Button type="submit" variant="primary" small aria-disabled=\{!armed\}/, name);
   }
+  // A page can swap one of these for another at any moment: focus goes to the
+  // card, where keys do nothing, never to a field or a button.
+  assert.match(await rendererSource("focus-policy.js"), /usePagePromptFocus = \(promptId, cardRef\) =>\s+usePromptFocus\(promptId, cardRef, cardRef, \{ elsewhere: \(\) => !document\.hasFocus\(\) \}\);/);
+  // A password is typed there: the same rule, and never kept in state.
+  const signIn = componentBody(panel, "SignInPrompt");
+  assert.match(signIn, /const armed = usePagePromptFocus\(`\$\{tab\.id\}:\$\{signIn\.id\}`, card\);/, "the fields never take the keyboard themselves");
+  assert.equal(signIn.match(/\.focus\(\)/g).length, 1, "only the user's own Sign in without a name goes to the field");
+  assert.match(signIn, /const about = \[`\$\{id\}-asks`, where && [^\n]*signIn\.refused && [^\n]*warning && /);
+  assert.match(signIn, /ref=\{name\}[^>]*aria-describedby=\{about\}/, "who asks, a refusal and the warning are read with the name field");
+  assert.match(panel, /role="alert">\{tab \? promptAnnouncement\(tab\) : ''\}/, "a prompt that takes no focus is still announced");
+  assert.match(signIn, /<BrowserPrompt id=\{[^>]* card=\{card\}[^>]*armed=\{armed\} onAccept=\{\(\) => answer\(true\)\}/);
+  assert.doesNotMatch(signIn, /useState|useFields/);
   // Escape and "Continue without one" are the safe answers and stay immediate.
   assert.match(componentBody(panel, "CertificatePrompt"), /onClick=\{\(\) => answer\(null\)\}>Continue without one/);
 });

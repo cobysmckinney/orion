@@ -14,11 +14,11 @@ import { join } from "node:path";
 import { CONFIG_DIR } from "./constants.js";
 import { defineStore, jsonObjectParser } from "./core/store.js";
 import { isRecord } from "./is-record.js";
+import { HOST } from "./run-causes.js";
 
 export const WAITING_RUNS_PATH = join(CONFIG_DIR, "waiting-runs.json");
 const STATES = new Set(["waiting", "queued", "continuing"]);
 const TICKET = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const SITE = /^[a-z0-9_.:[\]-]{1,255}$/;
 const isTime = value => typeof value === "string" && Number.isFinite(Date.parse(value));
 
 // No backup copy: a restored one could offer a run that already went on.
@@ -29,7 +29,7 @@ function isWebOrigin(value) {
 }
 
 const isEntry = entry => isRecord(entry) && STATES.has(entry.state) && TICKET.test(entry.ticket) && typeof entry.session === "string" &&
-  [entry.started, entry.since, entry.until].every(isTime) && typeof entry.stem === "string" && SITE.test(entry.site) && isWebOrigin(entry.origin) && isRecord(entry.basis);
+  [entry.started, entry.since, entry.until].every(isTime) && typeof entry.stem === "string" && HOST.test(entry.site) && isWebOrigin(entry.origin) && isRecord(entry.basis);
 
 const entriesOf = saved => isRecord(saved?.runs) ? saved.runs : {};
 

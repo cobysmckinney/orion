@@ -228,6 +228,7 @@ test("a page that asks for a sign-in names the site that was asked for, never th
   assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url: signIn, tab: "t1" }),
     browse({ operation: "show", tab: "t1" }, { error: "nobody", not_executed: true, tab: "t1" })]), cause);
   assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url, tab: "t1", certificate_request: { site: "portal.example.invalid" } })]), cause);
+  assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url, tab: "t1", sign_in_request: { site: "portal.example.invalid" } })]), cause);
   // The single sign-on finished by itself.
   assert.deepEqual(seen([browse({ operation: "open", url }, { ok: true, url: signIn, tab: "t1" }), browse({ operation: "read", tab: "t1" }, { ok: true, url, tab: "t1", text: "x" })]), []);
 });
@@ -243,6 +244,19 @@ test("the site that needs the user is the one the tab is on, not one it came fro
   assert.deepEqual(stopOf([opened, click(portal), show("pay.example.invalid")]), atPay, "the page went on by itself");
   // Sent to a sign-in, the site asked for is still the one to open.
   assert.deepEqual(stopOf([opened, click(login), show("login.example.invalid")]), { cause: "sign_in_needed", site: "portal.example.invalid", origin: "https://portal.example.invalid" });
+  // A sign-in prompt names who asks, which may be neither: here a proxy, and a site the page passes through.
+  const asks = sign_in_request => browse({ operation: "open", url: portal }, { ok: true, url: "about:blank", tab, sign_in_request });
+  const proxy = stopOf([asks({ proxy: "10.0.0.7:3128", origin: "https://portal.example.invalid" })]);
+  assert.deepEqual(proxy, { cause: "sign_in_needed", site: "10.0.0.7:3128", origin: "https://portal.example.invalid", proxy: true, page: "portal.example.invalid" });
+  assert.deepEqual(stopOf([asks({ site: "sso%21.example.invalid:8443", origin: "https://sso!.example.invalid:8443" })]),
+    { cause: "sign_in_needed", site: "sso%21.example.invalid:8443", origin: "https://sso!.example.invalid:8443", page: "portal.example.invalid" });
+  assert.deepEqual(stopOf([asks({ site: "portal.example.invalid", origin: "https://portal.example.invalid" })]), { cause: "sign_in_needed", site: "portal.example.invalid", origin: "https://portal.example.invalid" });
+  assert.equal(stopOf([asks({ proxy: "10.0.0.7:3128" }), opened]), null, "the page was shown after all");
+  // Failed or not, the prompt is the cause.
+  assert.equal(stopOf([browse({ operation: "open", url: portal }, { error: "The page took too long.", timed_out: true, tab, sign_in_request: { site: "portal.example.invalid" } })]).cause, "sign_in_needed");
+  assert.equal(causesText([proxy]), "Sign-in needed: the proxy 10.0.0.7:3128.");
+  assert.equal(causesText([{ cause: "sign_in_needed", site: "sso%21.example.invalid:8443" }]), "Sign-in needed: sso%21.example.invalid:8443.");
+  for (const site of ["a.example/path", "user@a.example", "a.example:80:80", "a%2g.example", "a b"]) assert.equal(causesText([{ cause: "sign_in_needed", site }]), "Sign-in needed.", site);
   assert.equal(causesText([atPay]), "Needs you: pay.example.invalid.");
   assert.match(causeStep(atPay).hint, /Do what it asks/);
 });

@@ -372,7 +372,7 @@ test("the browser's own quit closes its pages, clears once, and does so after it
   assert.equal(page.isDestroyed(), true);
   assert.equal(browser.quit(), quit);
   await quit;
-  assert.deepEqual(standIn.cleared, ["serviceworkers", "storage", "cache", "auth", "flush"]);
+  assert.deepEqual(standIn.cleared, ["connections", "serviceworkers", "storage", "cache", "sign-ins", "flush"]);
   assert.equal(browser.quit(), null, "nothing is left to wait for");
   assert.throws(() => browser.user.open("https://portal.example/"), /./, "no page loads after it");
 

@@ -14,7 +14,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isBotJob } from "./bot-tasks.js";
 import { recordDiagnostic } from "./diagnostics.js";
-import { causeText, causesText, runAccounts, runCauses } from "./run-causes.js";
+import { causeText, causesText, runAccounts, runCauses, siteName } from "./run-causes.js";
 import { markReviewed } from "./run-issues.js";
 import { amendRunRecord } from "./run-records.js";
 import { updateJobsAsync } from "./schedule.js";
@@ -59,6 +59,11 @@ export const CHANGED = Object.freeze({
 });
 
 // --- Whether it can go on -------------------------------------------------------
+
+// Whether the run got past what it waited for. sites: those that showed it a
+// page (src/step-causes.js). Who asked in a sign-in prompt may show none of
+// its own: a proxy, a frame, a site that only passes on.
+export const gotPast = ({ site, page }, sites) => sites.has(page ?? site);
 
 // Whether the task has had another run since. 6.4 and earlier 27.x leave
 // last_run_stem alone, but every release sets when the task last ran.
@@ -114,11 +119,11 @@ async function onlyLooks({ name, args }) {
 const localTime = value => new Date(value).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 // The site wants something else than a sign-in: a check, a code, a review.
 const handedOver = entry => entry.cause === "needs_user";
-export const waitCause = ({ cause, site }) => ({ cause: cause ?? "sign_in_needed", site });
-export const waitedFor = entry => handedOver(entry) ? `This run waited for you at ${entry.site}.` : `This run waited for a sign-in to ${entry.site}.`;
+export const waitCause = ({ cause, site, proxy }) => ({ cause: cause ?? "sign_in_needed", site, ...(proxy && { proxy }) });
+export const waitedFor = entry => handedOver(entry) ? `This run waited for you at ${entry.site}.` : `This run waited for a sign-in to ${siteName(entry)}.`;
 const waitsUntil = entry => `${causeText(waitCause(entry))}. This run waits until `;
 const waitingNote = entry => `${waitsUntil(entry)}${localTime(entry.until)}. ` +
-  `${handedOver(entry) ? `Do what ${entry.site} asks` : `Sign in to ${entry.site}`} in the bot’s browser, then choose Continue in Needs review.`;
+  `${handedOver(entry) ? `Do what ${entry.site} asks` : `Sign in to ${siteName(entry)}`} in the bot’s browser, then choose Continue in Needs review.`;
 
 export const waitingReport = (entry, answer) => [waitingNote(entry), answer].filter(Boolean).join("\n\n");
 // Without that note, which is its first paragraph.
@@ -137,7 +142,7 @@ export const waitingNotice = (job, entry) => `${causeText(waitCause(entry))}. �
 
 // --- Its steps ------------------------------------------------------------------
 
-// fields: { stem, ran (the task's last_run_at), started, cause, site, origin, profile, session, used, basis,
+// fields: { stem, ran (the task's last_run_at), started, cause, site, origin, proxy, page, profile, session, used, basis,
 // done (createDoneSteps), browser (src/browser-steps.js), earlier }.
 // previous: the entry this run went on from, when it stopped once more. It
 // keeps the time the first wait was given.

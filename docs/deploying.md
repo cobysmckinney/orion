@@ -31,6 +31,7 @@ Only `version` is required. Omitted switches are off and omitted lists are empty
 | `disableCustomTools` | Prevents Gizmo from importing user JavaScript tools. A disabled tool name alone does not prevent a module from loading. |
 | `disableScheduledRuns` | Pauses scheduled tasks, bots and direct jobs. Disables **Run once in background**. Existing schedules stay on disk. Review overdue jobs before lifting the restriction. |
 | `disableLabs` | Keeps every experimental feature in [Labs](desktop.md#labs) off, whatever a user chose. See [Turn off Labs](#turn-off-labs) before you add it. |
+| `windowsSignInHosts` | The only sites Gizmo's browser may sign in to with the user's Windows account. It replaces the user's own list, and an empty list allows no site. See [Windows sign-in in Gizmo's browser](#windows-sign-in-in-gizmos-browser) before you add it. |
 
 Use the exact case-sensitive tool names from the deployed build, up to 256 per list. Names accept ASCII letters, digits and underscores, start with a letter or underscore, and are at most 64 characters. There are no wildcards. A valid name that matches no tool has no effect. The file limit is 32 KiB. A missing file leaves the normal settings in force. An unreadable file, invalid field, unknown setting or unsupported version pauses agent tools, scheduled runs and custom JavaScript. The desktop displays an alert. Fix the file and restart Gizmo.
 
@@ -44,18 +45,45 @@ To turn off public Gizmo issue reports, include `submit_gizmo_issue` in `disable
 
 Do not add `disableLabs` while any computer that receives the policy runs one of those older builds, which includes stable 27.2. Update every computer first, check the full version each one records for detection, and only then deploy the changed file. Do the same check before you roll a computer back.
 
+### Windows sign-in in Gizmo's browser
+
+Gizmo's browser can sign in to intranet sites with the user's Windows account (Kerberos or NTLM). No site may until it is listed. Without this setting, users keep their own list in the Browser panel's options. With it, your list applies to everyone, users see it as managed, and they cannot add or remove sites.
+
+```json
+{
+  "version": 1,
+  "windowsSignInHosts": ["intranet", "portal.example.com"]
+}
+```
+
+Each entry is one exact host name, up to 100. `portal.example.com` does not cover `sub.portal.example.com`, `example.com` or `portal.example.com.` with a dot at the end. It covers every port and both `http` and `https` on that host. Wildcards, suffixes such as `.example.com`, addresses, ports, paths and IP addresses make the whole policy invalid. Enter a name with letters outside ASCII in its `xn--` form. A policy that is invalid allows no site.
+
+- A listed site signs the user in without asking, for every bot and scheduled task. List only sites your organization controls, and prefer `https`.
+- Gizmo does not use Windows' Local intranet zone. Versions without this setting did, and signed in to single-word host names such as `intranet` by themselves. List such sites if people rely on that.
+- A site that is not listed, and a proxy that uses Basic or Digest, asks for a name and password in the Browser panel.
+- **Proxies are not covered.** A proxy set in Windows that asks for Kerberos or NTLM gets the user's Windows account without a prompt, as in Edge and Chrome. Electron has no setting for this. Control it through the proxy settings you deploy.
+- Gizmo does not turn on Kerberos delegation.
+
+<!-- TODO(coordinator, #1606): name the oldest version that accepts windowsSignInHosts once a release has it, as "Turn off Labs" does. -->
+The oldest version that accepts the setting is not named here yet, because no release has it. Every older build that reads the policy rejects it: it treats the whole file as invalid and pauses agent tools, scheduled runs and custom JavaScript. Do not add `windowsSignInHosts` while any computer that receives the policy runs one of those builds. Update every computer first, check the full version each one records for [detection](#detection-rule), and only then deploy the changed file. Do the same check before you roll a computer back.
+
+These have not been tested with Gizmo's browser: Kerberos and NTLM on a domain-joined computer, security keys, Windows Hello, and device-based conditional access. Check them in your pilot.
+
+### Settings an older version does not know
+
 A setting Gizmo does not know always makes the whole policy invalid, in this and later versions. It could be a misspelled restriction, or one that only a newer build can enforce, and Gizmo will not keep running as if that restriction were in place. Each new setting is therefore accepted by a release before it is needed, and this page names the oldest version that accepts it.
 
 ## Pilot checks
 
 Before broad deployment, use a managed test computer and a disposable account with your organization's usual policies. Record the build, policy, runtime and result for each check. Use test data. Keep credentials, account names, conversation content, card details, checklist findings, host names and screenshots of internal sites out of test reports. File each failure as its own issue.
 
-**Not yet tested on a real managed computer:** the rows from Start folder to Files behind links. Security keys, Windows Hello and sites that require a managed device have not been tested at all, so it is not known whether they work in Gizmo's browser. Until you have checked them, finish such a sign-in in your usual browser. The other rows have been checked only with stand-ins. Never type a PIN for someone else, and never make Gizmo's browser report itself as a different one to pass a check.
+**Not yet tested on a real managed computer:** the Windows sign-in row and the rows from Start folder to Files behind links. Windows sign-in has been checked only against test servers on one computer, never with Kerberos or a real domain account. Security keys, Windows Hello and sites that require a managed device have not been tested at all, so it is not known whether they work in Gizmo's browser. Until you have checked them, finish such a sign-in in your usual browser. The other rows have been checked only with stand-ins. Never type a PIN for someone else, and never make Gizmo's browser report itself as a different one to pass a check.
 
 | Check | Passing result |
 | --- | --- |
 | Fresh install and upgrade | An ordinary user can launch the approved runtime. The version reported to deployment tools agrees with the active release. Existing chats and settings survive an upgrade. |
 | Restrictions | A blocked tool stays unavailable. A required approval still appears with Auto and an allow rule. An unattended call is refused. Removing a restriction takes effect after restart. |
+| Windows sign-in | On a domain-joined computer, open sites that use Kerberos and sites that use NTLM, with hosts that are and are not on the allowed list, directly and through the company proxy. Only listed hosts get the Windows sign-in; the proxy itself may get it too, as in Edge. Any other host, also a subdomain or one a listed site redirects to, asks for a name and password. |
 | Microsoft 365 | Use a test tenant to check the configured cloud and permissions. Verify the recipient list and file before any share and confirm that denying it leaves the item private. |
 | Recovery | Stop an in-progress task, reopen the app and inspect uncertain effects before continuing. Exercise signed rollback and verify the older build can open the same data. |
 | Start folder | Sign out and in, then open a chat from the tray. It works in the home folder, also after an update restart. |

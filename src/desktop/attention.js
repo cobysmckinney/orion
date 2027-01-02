@@ -26,6 +26,8 @@ export function outcomeText(outcome, reason = null) {
 }
 
 const promptText = (promptKind) => (promptKind && promptKind !== "confirm" ? "Needs your answer." : "Needs your approval.");
+const BROWSER_NEEDS = Object.freeze({ certificate: "Needs you to choose a certificate in the Browser panel.",
+  "sign-in": "Needs you to sign in to a site in the Browser panel." });
 const titleOf = (title) => (typeof title === "string" && title.trim() ? title.trim().slice(0, 80) : "Gizmo");
 
 export function createAttentionNotifier({ attending, flash, notify, enabled = () => true, windowless = () => false }) {
@@ -46,11 +48,11 @@ export function createAttentionNotifier({ attending, flash, notify, enabled = ()
 
   return {
     // Only the chat title and the kind of help, never a site's address,
-    // the hand-off prompt or a certificate's details.
+    // the hand-off prompt, a certificate's details or a sign-in.
     browser({ chatId, title, kind }) {
       if (notified.has(chatId) || !on() || safely(windowless) || !away()) return;
       safely(flash);
-      raise(chatId, title, kind === "certificate" ? "Needs you to choose a certificate in the Browser panel." : "Needs you in the Browser panel.");
+      raise(chatId, title, BROWSER_NEEDS[kind] ?? "Needs you in the Browser panel.");
     },
     // Every chats:status view: a chat that has just started waiting on the user.
     status(view) {

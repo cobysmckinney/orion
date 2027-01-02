@@ -80,6 +80,13 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   them or let the browser tool answer, never send one without asking, and
   never give the model a certificate's details. The card's PIN is asked by
   the operating system in its own window and never passes through Gizmo.
+  A site or proxy that asks for a name and password (Electron's `login`
+  event; src/desktop/browser-sign-in.js) waits for the user in the same
+  way: what they type goes to that callback only, never to a store, a
+  view, a log or the model. The Windows account goes only to the exact hosts
+  in src/browser/windows-sign-in.js, the user's list or the machine
+  policy's. Never give Chromium an empty list (it then signs in to the whole
+  intranet zone), and never let a tool read or change the list.
   A profile can clear its website sign-ins at quit (#1607; off by default,
   src/desktop/browser-clearing.js). Every quit goes through browser.quit():
   before-quit waits for it once (src/desktop/quit-teardown.js), except while

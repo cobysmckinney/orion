@@ -15,6 +15,9 @@
 //                finds no adapter. Gizmo's own window does not use WebGPU;
 //                WebGL is untouched. Every renderer is sandboxed
 //                (app.enableSandbox), whatever its webPreferences say.
+//                No site gets the user's Windows account: without a list
+//                Chromium signs in to Windows' whole intranet zone by
+//                itself (src/browser/windows-sign-in.js, #1606).
 //
 // Not taken: JavaScript without the JIT (--js-flags=--jitless) applies to
 // every renderer, Gizmo's own window included, made script-heavy work five
@@ -24,9 +27,13 @@
 // that no code does (test/electron-pin.test.js).
 //
 // Independent of Electron: callers pass Electron's app.
+import { randomUUID } from "node:crypto";
 
 export const DISABLED_PAGE_FEATURES = Object.freeze(["WebUSB", "WebHID", "Serial", "WebBluetooth", "WebXR"]);
 export const DISABLED_PROCESS_FEATURES = Object.freeze(["WebGPUService"]);
+// A host name no site has, and no page can guess: a list of only this one
+// lets nobody use the Windows account.
+export const NOBODY = `${randomUUID()}.invalid`;
 
 // Web preferences every browser tab and artifact page gets.
 export function hardenedPagePreferences() {
@@ -49,6 +56,8 @@ export function hardenRendererProcesses(app, { record = () => {} } = {}) {
     return { applied: false, reason: "too_late" };
   }
   app.commandLine.appendSwitch("disable-features", withFeatures(app.commandLine.getSwitchValue("disable-features"), DISABLED_PROCESS_FEATURES));
+  // Electron 44 still reads the auth-server-allowlist switch by its former name.
+  app.commandLine.appendSwitch("auth-server-whitelist", NOBODY);
   app.enableSandbox();
   return { applied: true, reason: null };
 }

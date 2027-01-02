@@ -21,6 +21,7 @@ import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { BRAND } from './brand.js';
 import { canSettle, chatActivity, chatStatusView, chatTitle, pendingRestore, livePhase } from './chat-store.js';
 import { mayTakeFocus } from './focus-policy.js';
+import { keyboard } from './prompt-keyboard.js';
 import { sentMessages } from './composer-input.js';
 import { Button, useChange, useLatest, usePreferences, RenameField } from './ui.jsx';
 import { Confirmation, DeleteChatPrompt } from './Dialogs.jsx';
@@ -387,7 +388,11 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
     let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(release); });
     return () => { cancelAnimationFrame(frame); release(); };
   }, [chat.dropped]);
-  useEffect(() => { if (!chat.prompt) input.current?.focus(); }, []);
+  // Not while a page's prompt shows: a window loaded again in the middle of a
+  // password would show the rest of it here (prompt-keyboard.js).
+  useEffect(() => (chat.prompt ? undefined : keyboard.whenStarted((prompting, waited) => {
+    if (!prompting && (!waited || mayTakeFocus(document.activeElement, { ownField: input.current }))) input.current?.focus();
+  })), []);
   useEffect(() => {
     if (composeRequest) actions.consumeCompose(composeRequest);
     else if (starter) setStarter(null);

@@ -189,6 +189,20 @@ Each bot sees its own tabs. Popups stay with their opener. Each session can have
 
 Scheduled tasks use their bot’s sign-ins in fresh tabs when the open desktop app runs them. These tabs close when the run ends. The terminal and scheduler daemon have no browser. See [Tools](tools.md#browser).
 
+### Sign-in prompts and Windows sign-in
+
+Some sites and proxies ask for a name and password through the browser instead of on a page. The request appears in the Browser panel and names who asks, whether that is a proxy or a part of the page from another site, and whether the connection is not encrypted. Only you can answer it. What you type goes to that site or proxy and nowhere else: bots never see it, and Gizmo does not save it. Until Gizmo closes, the browser reuses it for that site in every tab of the same profile. **Clear browsing data** forgets it sooner. After three failed or cancelled tries for the same site or proxy, the tab stops asking for it until you reload the tab or enter an address. Parts of the page from other sites share one count of three. The request never takes the keyboard while you type in the page: click it, or press Ctrl+L (Cmd+L on a Mac) to go to the address bar and then Tab until you reach it, past the buttons beside the address. A name that could mislead shows its unusual characters as codes, such as `%21` for an exclamation mark.
+
+The request closes if the part of the page that asked goes away. If that happens while you type in it, the rest of what you type goes nowhere, not even to a request that took its place. The same holds after you press **Sign in**, until the site lets you in, and when it refuses the password and asks again. Gizmo says so in the panel, for example "The sign-in request is gone. Click, or pause and press Tab." Click where you want to type, in the page too, use a shortcut, or pause and press Tab: the first Tab goes to who asks, and the next one, after another pause, moves on.
+
+The page gets the keyboard once the site has let you in. If Gizmo cannot tell that it did, for example because the page sent other requests to the same address, or if the site has not answered yet, click in the page. It also gets it when you enter an address or go back, forward or reload in the panel, as soon as the page is there, unless a request comes first or you do something else in the meantime. While you work in another program, a page that finishes loading does not bring Gizmo to the front. The page gets the keyboard when you come back.
+
+On Windows, sites you list can sign you in with your Windows account instead. Click the bot's name at the top of Browser and add one exact host name, such as `intranet` or `portal.example.com`, under **Windows sign-in**. The list starts empty and applies to every bot, including scheduled tasks. Subdomains and other sites the page redirects to are not included. Add only sites your organization runs. If your administrator sets the list, you can see it but not change it.
+
+A proxy set in Windows can still use your Windows account without asking when it uses Kerberos or NTLM, as in Edge and Chrome.
+
+Security keys, Windows Hello and sign-in that depends on a managed device (device-based conditional access) have not been tested in Gizmo's browser. Neither have Kerberos and NTLM on a domain-joined computer.
+
 | Action | Shortcut |
 | --- | --- |
 | New, close or reopen tab | Ctrl+T, Ctrl+W or Ctrl+Shift+T |

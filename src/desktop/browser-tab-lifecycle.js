@@ -87,7 +87,7 @@ export function createTabLifecycle({ tabs, downloads, maxLoadedTabs, restoreTime
   function unloadable(tab) {
     if (tab.unloaded || tab.run || tab.view.webContents.isDestroyed() || tab.scope === viewScope()) return false;
     if (tab.scope.startsWith("chat:") && chatWorking(tab.scope.slice(5))) return false;
-    return !tab.pendingOperations && !tab.connecting && !tab.reloading && !tab.handoff && !tab.takenOver && !tab.certificateRequests.length && !tab.driver.pendingDialog() && !downloading(tab);
+    return !tab.pendingOperations && !tab.connecting && !tab.reloading && !tab.handoff && !tab.takenOver && !tab.certificateRequests.length && !tab.signInRequests.length && !tab.driver.pendingDialog() && !downloading(tab);
   }
 
   // Makes room for one more loaded page: unloads the least recently used

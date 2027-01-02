@@ -53,6 +53,7 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `browser-clear-on-quit.json` | Which browser profiles [clear their sign-ins when Gizmo quits](tools.md#how-website-sign-ins-are-stored). Not in a data export. |
 | `bookmarks.json` | The pages saved for later in Gizmo's browser, by you or by Gizmo: addresses, titles and notes. "Clear browsing data" leaves it. |
 | `labs.json` | Which [Labs](desktop.md#labs) you turned on or off. |
+| `windows-sign-in-hosts.json` | The sites that may [use your Windows account](desktop.md#sign-in-prompts-and-windows-sign-in) in Gizmo's browser. Host names only. Exports leave it out. |
 | `attachments/` | Copies of attached files, by day (removed after 90 days). |
 | `apps/` | Connected app names, account labels, permissions, check times and secure storage references. On Windows this also holds encrypted sign-in data. Excluded from data transfers. |
 | `downloads/` | Documents `web_fetch` and Microsoft 365 saved for `extract_document`. |

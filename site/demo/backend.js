@@ -594,8 +594,9 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     dataExport: refuse, dataImportPreview: refuse, dataImport: refuse,
     subagents: { view: value(() => data.subagents) },
     // Gizmo's browser is part of the desktop app: the demo's panel stays empty.
-    browser: { state: value(() => ({ tabs: [], activeTabId: null, downloads: [] })), bookmarks: value(() => []), setBounds: value(() => true),
+    browser: { state: value(() => ({ tabs: [], activeTabId: null, downloads: [] })), bookmarks: value(() => []), setBounds: value(() => true), focusPage: value(() => false),
       history: value(() => []), timeline: value(() => []), clearHistory: value(() => true),
+      signInHosts: value(() => ({ available: false, managed: false, hosts: [] })),
       clearOnQuit: value(() => ({ ownBrowser: false, on: false, pending: false, lost: false })) },
     browserFolderAccess: value(() => ({ access: 'none' })),
     // Artifacts are shown in a page of the desktop app: the demo has none.
@@ -632,7 +633,7 @@ export const DEMO_REFUSES = Object.freeze([
   'chats.correction', 'chats.decideCorrection', 'chats.undoLearning', 'chats.workflow', 'chats.prepareWorkflow',
   'chats.workSuggestions', 'chats.addWork', 'chats.changeWork',
   ...['open', 'navigate', 'back', 'forward', 'reload', 'stop', 'close', 'activate', 'reloadFresh', 'zoom', 'historyMenu', 'tabMenu',
-    'reopen', 'find', 'stopFind', 'answerDialog', 'chooseCertificate', 'handoff', 'takeOver', 'handBack', 'clearData', 'showDownload',
+    'reopen', 'find', 'stopFind', 'answerDialog', 'chooseCertificate', 'signIn', 'addSignInHost', 'removeSignInHost', 'handoff', 'takeOver', 'handBack', 'clearData', 'showDownload',
     'startTeaching', 'confirmTeachingStep', 'teachingAction', 'previewTeaching', 'saveTeaching', 'tryTeaching',
     'cancelDownload', 'addBookmark', 'updateBookmark', 'importBookmarks', 'removeBookmark', 'openBookmark', 'setClearOnQuit'].map(name => `browser.${name}`),
   ...['show', 'reload', 'review', 'stage', 'saveComparison', 'refreshComparison', 'saveAs', 'open', 'reveal'].map(name => `artifacts.${name}`),

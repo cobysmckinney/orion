@@ -207,6 +207,7 @@ test('no code weakens the sandbox, site isolation or web security of Wingman\'s 
   const found = sources.flatMap((path) => weakening.filter((pattern) => pattern.test(read(path))).map((pattern) => `${path}: ${pattern}`));
   assert.deepEqual(found, []);
   const switches = sources.flatMap((path) => [...read(path).matchAll(/appendSwitch\(\s*['"]([^'"]+)['"]/g)].map((match) => `${path}: ${match[1]}`));
-  assert.deepEqual(switches, ['src/desktop/page-hardening.js: disable-features'],
+  // auth-server-whitelist only takes away: no site gets the Windows account (#1606).
+  assert.deepEqual(switches, ['src/desktop/page-hardening.js: disable-features', 'src/desktop/page-hardening.js: auth-server-whitelist'],
     'A new Chromium switch must not turn off the sandbox or site isolation (no-sandbox, disable-site-isolation-trials, disable-web-security, ...)');
 });

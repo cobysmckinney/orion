@@ -70,6 +70,11 @@ test("Needs review lists the waiting run by its site, apart from the issues", as
   for (const label of ["Open browser", "Continue", "Cancel run"]) assert.ok(page.includes(`aria-label="${label}: Portal check"`), label);
   assert.match(page, /<section aria-label="Waiting now">/);
   assert.doesNotMatch(page, /caught up/);
+  assert.match(page, /Sign in to the site in Clerk’s browser/);
+  await moveEntry(job.id, entry.ticket, ["waiting"], current => ({ ...current, site: "10.0.0.7:3128", proxy: true }));
+  const behind = markup(ReviewPage, { review: { data: { items: [], unreadable: 0, waiting: waitingRows() }, openSite() {}, reload() {} }, handlers: {} });
+  assert.match(behind, /Sign-in needed: the proxy <bdi>10\.0\.0\.7:3128<\/bdi>/);
+  assert.match(behind, /Sign in to the proxy in Clerk’s browser/);
   assert.deepEqual(waitingEvent(job, entry), { type: "open-waiting", jobId: job.id, ticket: entry.ticket });
   const view = scheduleView().jobs[0];
   assert.equal(botStatus(view).label, "Waiting for you");

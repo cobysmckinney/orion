@@ -23,7 +23,7 @@ export function waitingRows(jobs = readJobs()) {
     if (!job || entry.state === 'continuing') continue;
     const owner = reviewOwner(job);
     rows.push({ id, ticket: entry.ticket, state: entry.state, task: job.name, owner, bot: ownerJob(job, jobs)?.name ?? MAIN_BOT_IDENTITY.name,
-      site: entry.site, signIn: waitCause(entry).cause !== 'needs_user', origin: entry.origin, since: Date.parse(entry.since), until: Date.parse(entry.until), skipped: entry.skipped?.count ?? 0,
+      site: entry.site, proxy: entry.proxy === true, signIn: waitCause(entry).cause !== 'needs_user', origin: entry.origin, since: Date.parse(entry.since), until: Date.parse(entry.until), skipped: entry.skipped?.count ?? 0,
       reviewId: reviewId(job, entry.stem), clearsOnQuit: clears(entry.profile ?? null) });
   }
   return rows.sort((a, b) => a.since - b.since || a.id.localeCompare(b.id));

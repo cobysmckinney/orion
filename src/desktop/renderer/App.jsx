@@ -11,6 +11,9 @@ import { Sidebar, SidebarOpenerContext } from './Sidebar.jsx';
 import { ChatView } from './ChatView.jsx';
 import { SectionPage, dialogPage } from './SectionPage.jsx';
 import { useAppShortcuts } from './app-shortcuts.js';
+import { keyboard } from './prompt-keyboard.js';
+import { loadPage } from './load-page.js';
+import { HeldKeys } from './HeldKeys.jsx';
 import { ActivityDrawer } from './ActivityDrawer.jsx';
 import { BrowserPanel } from './BrowserPanel.jsx';
 import { ManagedNotice } from './ManagedNotice.jsx';
@@ -67,7 +70,7 @@ function watchWidth(change) {
 // (requested: Gizmo asks for the user); the window decides where it shows.
 function useBrowserPanel(onShow) {
   // A live change can arrive before either startup request finishes.
-  const { data: view, setData: setView } = useLoader(() => api.browser.state().then(browserViewOf));
+  const { data: view, setData: setView, error: viewError } = useLoader(() => api.browser.state().then(browserViewOf));
   const { data: bookmarks, setData: setBookmarks } = useLoader(() => api.browser.bookmarks().then(bookmarksOf));
   // A browser key pressed in a page ({ action, count }) and the latest find result.
   const [shortcut, setShortcut] = useState(null);
@@ -77,14 +80,19 @@ function useBrowserPanel(onShow) {
       if (event?.type === 'browser-state') { const next = browserViewOf(event.view); if (next) setView(next); }
       else if (event?.type === 'browser-bookmarks') setBookmarks(bookmarksOf(event.bookmarks));
       else if (event?.type === 'browser-show') onShow(event.requested === true);
-      else if (event?.type === 'browser-shortcut' && typeof event.action === 'string') setShortcut(value => ({ action: event.action, count: (value?.count ?? 0) + 1 }));
+      else if (event?.type === 'browser-shortcut' && typeof event.action === 'string') {
+        keyboard.shortcut(event.action);
+        setShortcut(value => ({ action: event.action, count: (value?.count ?? 0) + 1 }));
+      }
+      else if (event?.type === 'browser-page-focus') keyboard.pageFocused(event.focused === true);
+      else if (event?.type === 'browser-user-load' && typeof event.tab === 'string') keyboard.expectPage(event.tab);
       else if (event?.type === 'browser-find' && typeof event.tab === 'string') {
         setFindResult({ tab: event.tab, active: Number(event.active) || 0, matches: Number(event.matches) || 0 });
       }
     });
     return unsubscribe;
   }, []);
-  return { view: view ?? EMPTY_BROWSER_VIEW, bookmarks: bookmarks ?? EMPTY_LIST, shortcut, findResult };
+  return { view: view ?? EMPTY_BROWSER_VIEW, known: Boolean(view || viewError), bookmarks: bookmarks ?? EMPTY_LIST, shortcut, findResult };
 }
 
 // Once per launch, when the shown chat is ready and nothing waits on the
@@ -143,7 +151,7 @@ function useUncleanExitNotice(onDetails) {
 // The site a scheduled run waits for. A tab already on it is shown again.
 function showSite(origin, view, chatId) {
   const tab = view.tabs.find(({ url }) => URL.canParse(url) && new URL(url).origin === origin);
-  return tab ? api.browser.activate(tab.id) : api.browser.open(origin, chatId);
+  return tab ? api.browser.activate(tab.id) : loadPage.open(origin, chatId);
 }
 
 // Undo brings completed work back into the conversation.
@@ -386,6 +394,8 @@ export function App() {
   // with the whole place (solo).
   const browserSolo = solo;
   const { browserShown, filesShown, panelShown } = layout;
+  // By now the panel, if it is open, has said which prompts it shows.
+  useEffect(() => { if (browser.known) keyboard.started(); }, [browser.known]);
   const { toggleWide, closeBrowser, pickArtifact, switchPanel, showChatInView, openLink: openArtifactLink } = layout;
   const files = useMemo(() => conversationFiles(chat?.artifacts, chat?.outputs), [chat?.artifacts, chat?.outputs]);
   const artifactCount = files.count;
@@ -473,6 +483,7 @@ export function App() {
       <div className="workspace-body">
         <div className="main-pane">
           {!covered && !browserSolo && notices}
+          {!browserShown && <HeldKeys />}
           {!toast && <DoneNotice notice={handlers.doneNotice} onUndo={handlers.undoDone} onDismiss={handlers.dismissDone} />}
           <FallbackBar {...update} />
           {showChat && !covered && !browserSolo && !store.setupRequired && summary?.ready && !chat?.prompt && !chat?.busy &&

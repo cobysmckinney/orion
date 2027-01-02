@@ -14,6 +14,8 @@ import { setImmediate as nextTurn, setTimeout as wait } from "node:timers/promis
 
 const stalled = new Map();
 const removed = [];
+// Who was given the keyboard: "page" or "window" (Gizmo's own).
+const focused = [];
 
 class StandInContents extends EventEmitter {
   static next = 1;
@@ -71,7 +73,7 @@ class StandInContents extends EventEmitter {
   reload() { this.reloads.push("reload"); }
   reloadIgnoringCache() { this.reloads.push("fresh"); }
   stop() {}
-  focus() {}
+  focus() { focused.push("page"); this.emit("focus"); }
 }
 
 class StandInWindow extends EventEmitter {
@@ -79,7 +81,7 @@ class StandInWindow extends EventEmitter {
     super();
     this.webContents = StandInWindow.createContents(options);
   }
-  static createContents() { return { focus() {} }; }
+  static createContents() { return { focus() { focused.push("window"); } }; }
   contentView = { addChildView() {}, removeChildView(view) { removed.push(view); } };
   isDestroyed() { return false; }
   isVisible() { return true; }
@@ -94,13 +96,18 @@ export async function standInBrowser() {
   if (installed) return installed;
   const sessionEvents = new EventEmitter();
   const cleared = [];
+  const signInLists = [];
+  // The listeners for a load's end, by webRequest event.
+  const requestEvents = {};
   const standInSession = {
     getUserAgent: () => "Mozilla/5.0 Electron/1.0", setUserAgent() {},
     setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {},
     on: (name, handler) => sessionEvents.on(name, handler), off: (name, handler) => sessionEvents.off(name, handler),
-    webRequest: { onBeforeRequest() {} },
+    webRequest: { onBeforeRequest() {}, ...Object.fromEntries(["onSendHeaders", "onCompleted", "onErrorOccurred", "onBeforeRedirect", "onResponseStarted"].map((name) => [name, (listener) => { requestEvents[name] = listener; }])) },
     clearStorageData: async (options) => { cleared.push(options?.storages?.join() ?? "storage"); }, clearCache: async () => { cleared.push("cache"); },
-    closeAllConnections: async () => {}, clearAuthCache: async () => { cleared.push("auth"); }, cookies: { get: async () => [], flushStore: async () => { cleared.push("flush"); } },
+    closeAllConnections: async () => { cleared.push("connections"); }, clearAuthCache: async () => { cleared.push("sign-ins"); }, cookies: { get: async () => [], flushStore: async () => { cleared.push("flush"); } },
+    // What Chromium was told: the hosts that get the Windows account.
+    allowNTLMCredentialsForDomains: (hosts) => { signInLists.push(hosts); },
   };
   const created = [];
   const menus = [];
@@ -113,8 +120,8 @@ export async function standInBrowser() {
   globalThis.__orionBrowserStandIn = {
     app, BrowserWindow: StandInWindow, dialog, shell: {}, Menu, clipboard: {},
     WebContentsView: class {
-      constructor() {
-        this.webContents = new StandInContents();
+      constructor(options) {
+        this.webContents = Object.assign(new StandInContents(), { options });
         created.push(this.webContents);
         // Electron releases the view's reference when its page goes away.
         this.webContents.once("destroyed", () => { this.webContents = undefined; });
@@ -141,7 +148,7 @@ export async function standInBrowser() {
   }
   const { createBrowserManager } = canStandIn ? await import("../../src/desktop/browser-view.js") : {};
   installed = {
-    createBrowserManager, StandInWindow, app, created, removed, menus, dialog, sessionEvents, cleared,
+    createBrowserManager, StandInWindow, app, created, removed, menus, dialog, sessionEvents, cleared, signInLists, requestEvents, focused,
     // Resolve when the next load starts. Leave it pending unless the test finishes it.
     holdNextLoad: url => new Promise(resolve => stalled.set(url, resolve)),
     skip: !canStandIn && "needs module.registerHooks",

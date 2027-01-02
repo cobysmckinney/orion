@@ -20,6 +20,8 @@ For a sign-in, one-time code or CAPTCHA, the bot waits until you choose **Done, 
 
 A site that asks for a smart card or another client certificate waits for you to choose it in the Browser panel. Gizmo never chooses one for you, and the card's PIN is asked by the operating system, not by Gizmo.
 
+A site or network proxy can also ask for a name and password through the browser. Type them in the Browser panel, never in the chat. Bots don't see them. On Windows you can list work sites that [sign you in with your Windows account](../desktop.md#sign-in-prompts-and-windows-sign-in).
+
 ## Teach a browser skill
 
 Open the site in the browser of the bot that should learn the skill. Choose **Take over to teach** (or **Take over** if the bot is working), then **Start teaching**.

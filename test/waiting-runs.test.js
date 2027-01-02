@@ -112,6 +112,34 @@ test("a certificate or a code only the user can give also makes the run wait", a
   }
 });
 
+// The browser itself asks for a name and password (#1606): a proxy, or the
+// site a sign-on passes through, which never shows a page of its own.
+test("a sign-in prompt makes the run wait for who asked, and it goes on once the page is there", async () => {
+  const asks = request => ({ ok: true, tab: "t1", url: "about:blank", sign_in_request: { ...request, answered_by: "the user" } });
+  const prompts = [
+    [{ site: "sso%21.example:8443", origin: "https://sso!.example:8443" }, { site: "sso%21.example:8443" }, "https://sso!.example:8443", "sso%21.example:8443"],
+    [{ proxy: "10.0.0.7:3128", origin: "https://portal.example" }, { site: "10.0.0.7:3128", proxy: true }, "https://portal.example", "the proxy 10.0.0.7:3128"],
+  ];
+  for (const [request, cause, origin, name] of prompts) {
+    const clicked = [BROWSER_TOOLS, browse({ operation: "open", url: PORTAL }), browse({ operation: "click", ref: "e2" }), browse({ operation: "snapshot" }), final("It asked for a sign-in.")];
+    const { job, result, notices, record, entry } = await waitingRun({}, clicked, REPORTS, REPORTS, asks(request));
+    assert.equal(result.outcome, "Paused", result.reply);
+    assert.deepEqual([entry.site, entry.proxy, entry.origin, entry.page], [cause.site, cause.proxy, origin, "portal.example"]);
+    assert.deepEqual(record.causes, [{ cause: "sign_in_needed", ...cause }]);
+    assert.ok(notices[0].message.startsWith(`Sign-in needed: ${name}. “Portal check” waits for you.`), notices[0].message);
+    // Not signed in, or Gizmo restarted since and forgot it: it asks once more.
+    const again = await goOn(job, stoppedAtLogin, asks(request));
+    assert.equal(again.result.outcome, "Paused", again.result.reply);
+    assert.match(JSON.stringify(again.sent[0].messages), /Uncertain, as [^"]*: click on portal\.example\./, "the step before the prompt may not have been taken");
+    settle(job, again.result);
+    assert.equal(waitingEntry(job.id).until, entry.until, "the time does not start again");
+    const { result: done, record: last } = await goOn(job, readsReports, REPORTS);
+    assert.equal(done.outcome, "Finished", last.report);
+    assert.ok(last.report.startsWith(`This run waited for a sign-in to ${name}. `), last.report);
+    assert.doesNotMatch(last.report, /Sign-in needed/);
+  }
+});
+
 test("without the choice, or without the desktop's browser, a run ends as before", async () => {
   pages(LOGIN);
   const { result } = await run(create({ waitForSignIn: false }), stoppedAtLogin);

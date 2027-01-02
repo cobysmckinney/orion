@@ -13,6 +13,7 @@ import { useLatest, useStableCallback, useStoredFlag } from './ui.jsx';
 import { mainConversation } from './bots-view.js';
 import { latestOnly } from './latest-only.js';
 import { placeToShow } from './workspace-view.js';
+import { loadPage } from './load-page.js';
 
 const api = window.orion;
 const SIDEBAR_KEY = 'orion.sidebarCollapsed';
@@ -269,7 +270,7 @@ export function useWorkspaceLayout({ store, storeRef, dispatch, report, windowWi
   // Clicking a notification already selected its chat in the main process.
   useEffect(() => { if (store.showChatRequest) showChatInView(null); }, [store.showChatRequest]);
   // A link a document asked to open goes to Gizmo's browser.
-  const openLink = useStableCallback(url => { api.browser.open(url, storeRef.current.selectedChatId).then(showBrowser, report); });
+  const openLink = useStableCallback(url => { loadPage.open(url, storeRef.current.selectedChatId).then(showBrowser, report); });
 
   return {
     page, place, collapsed: collapsed && !finding, compact, setCompact, solo, panel, panelShown, browserShown, filesShown, artifact, canSplit,

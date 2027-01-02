@@ -125,6 +125,10 @@ jobs:
         env:
           ORION_TEST_SCREENSHOT_DIR: ${{ runner.temp }}\orion-desktop-screenshots
         run: npm run test:desktop -- --events
+      - name: Check Windows, HTTP and proxy sign-in in the browser
+        env:
+          ORION_TEST_SCREENSHOT_DIR: ${{ runner.temp }}\orion-desktop-screenshots
+        run: npm run test:desktop -- --sign-in --os-focus
       - name: Accessibility check
         run: npm run test:a11y
       - name: Check the design gallery

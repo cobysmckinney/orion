@@ -24,6 +24,9 @@ export function parseLedger(text) {
   return { ...ledger, hours: isRecord(ledger.hours) ? ledger.hours : {} };
 }
 
+// The user's sites for Windows sign-in (src/browser/windows-sign-in.js).
+export const parseSignInHosts = listParser("hosts", "Not a list of sign-in sites.", { optional: true });
+
 // Which Labs are on. Ids and fields this release does not know are kept.
 export function parseLabs(text) {
   const data = JSON.parse(text);

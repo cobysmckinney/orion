@@ -7,6 +7,13 @@
 //
 // The rules, in one place and without the DOM so they can be tested:
 //   - focus is never taken from a field the user is typing in;
+//   - a prompt a web page causes leaves the keyboard alone while the page has
+//     it (the app cannot see what is typed there), and otherwise gets it on its
+//     card only: a page can swap one prompt for another at any moment, also
+//     while the user pauses in the middle of a password;
+//   - when such a prompt goes while the user is typing in it, the rest of what
+//     they type reaches nothing, whatever takes focus then, and no page is
+//     given the keyboard (one rule: prompt-keyboard.js);
 //   - a prompt that arrives while the user is typing gets focus on its card,
 //     not on a button, so no key press answers it;
 //   - a prompt's affirmative buttons accept nothing for a moment after it
@@ -16,9 +23,9 @@
 // confirm(), a site asking for a client certificate) and its address bar.
 
 import { useEffect, useState } from "react";
+import { keyboard, TYPING_WINDOW_MS } from "./prompt-keyboard.js";
 
-// How long after a key press the user still counts as typing.
-export const TYPING_WINDOW_MS = 1_500;
+export { TYPING_WINDOW_MS };
 // How long a new prompt's Approve button ignores clicks and keys.
 export const ARM_DELAY_MS = 600;
 
@@ -38,6 +45,7 @@ export function isTextEntry(element) {
 // Whether a hint to focus the message box may be followed: not while the
 // user is in another field, a menu or a dialog such as the tour.
 export function mayTakeFocus(active, { ownField = null } = {}) {
+  if (keyboard.held()) return false;
   if (!active || active === ownField) return true;
   if (isTextEntry(active)) return false;
   return !active.closest?.('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"]');
@@ -105,14 +113,16 @@ export function focusRow(element) {
 }
 
 // Where focus goes when a prompt appears:
-//   "stay"    the user is typing in a field that still works: leave it there
+//   "stay"    the user is typing in a field that still works, or the keyboard
+//             is somewhere this page cannot see (elsewhere): leave it there
 //   "card"    the user was typing (the message box has just been disabled):
 //             the card, where Space and Enter do nothing
 //   "button"  nobody is typing: the prompt's default button
 // A default button that refuses (Deny on a risky action) keeps getting focus
 // in the second case: a stray Enter there denies, which is the safe answer.
-export function promptFocus({ active, lastKeyAt = 0, now = Date.now(), affirmative = true } = {}) {
-  if (isTextEntry(active)) return "stay";
+export function promptFocus({ active, lastKeyAt = 0, now = Date.now(), affirmative = true, elsewhere = false } = {}) {
+  if (elsewhere || isTextEntry(active)) return "stay";
+  if (keyboard.held()) return "card";
   return affirmative && now - lastKeyAt < TYPING_WINDOW_MS ? "card" : "button";
 }
 
@@ -121,10 +131,10 @@ export function promptFocus({ active, lastKeyAt = 0, now = Date.now(), affirmati
 // promptId: a new value is a new prompt. cardRef: the prompt's element
 // (tabIndex -1); buttonRef: its default button or field. affirmative: false
 // when that default refuses (Deny), so it may take focus from a typist.
-export function usePromptFocus(promptId, cardRef, buttonRef, affirmative = true) {
+export function usePromptFocus(promptId, cardRef, buttonRef, { affirmative = true, elsewhere = () => false } = {}) {
   const [armed, setArmed] = useState(false);
   useEffect(() => {
-    const target = promptFocus({ active: document.activeElement, lastKeyAt: lastTypedAt(), affirmative });
+    const target = promptFocus({ active: document.activeElement, lastKeyAt: lastTypedAt(), affirmative, elsewhere: elsewhere() });
     if (target === "card") cardRef.current?.focus();
     else if (target === "button" && document.activeElement !== cardRef.current) buttonRef.current?.focus();
     setArmed(false);
@@ -133,6 +143,11 @@ export function usePromptFocus(promptId, cardRef, buttonRef, affirmative = true)
   }, [promptId]);
   return armed;
 }
+
+// The same for a prompt a web page causes (its dialog, a certificate or a
+// sign-in): the card or nothing, never a field or a button.
+export const usePagePromptFocus = (promptId, cardRef) =>
+  usePromptFocus(promptId, cardRef, cardRef, { elsewhere: () => !document.hasFocus() });
 
 // The time of the last key that types something. Modifier keys alone, and
 // keys pressed on a button, do not count as typing.
@@ -144,11 +159,37 @@ export function noteKey(event, now = Date.now()) {
 }
 export const lastTypedAt = () => lastKeyAt;
 
+// Puts focus on who asks in the prompt on display, or on the line that says it is gone.
+function landOnText() {
+  const prompt = document.activeElement?.closest(".browser-dialog") ?? document.querySelector(".browser-dialog");
+  document.activeElement?.blur();
+  (prompt?.querySelector("[tabindex='0']") ?? document.getElementById("held-keys"))?.focus();
+}
+
 // Starts watching key presses in a window; returns a function that stops.
-export function watchTyping(target) {
-  const listener = (event) => noteKey(event);
-  target.addEventListener("keydown", listener, true);
-  return () => target.removeEventListener("keydown", listener, true);
+export function watchTyping(target, { mac = false } = {}) {
+  const onKeyDown = (event) => {
+    noteKey(event);
+    const active = document.activeElement;
+    const verdict = keyboard.key(event, { mac, inControl: Boolean(active) && active !== document.body });
+    if (verdict === "pass") return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (verdict === "land") landOnText();
+    // Something took focus meanwhile: it shows no caret where nothing is typed.
+    else if (isTextEntry(document.activeElement)) document.activeElement.blur();
+  };
+  // Text that comes without a key press (dictation, the emoji window).
+  const onInput = (event) => { if (keyboard.held()) event.preventDefault(); };
+  // A screen reader presses a control without a pointer. Keys cannot click here.
+  const onClick = (event) => { if (event.isTrusted) keyboard.release(); };
+  // Gizmo's window has the keyboard again, after a page or another program.
+  const onFocus = (event) => { if (event.target === target) keyboard.windowFocused(); };
+  // Once the click itself has been handled.
+  const onUp = () => { setTimeout(keyboard.pressed); };
+  const listeners = [["focus", onFocus], ["keydown", onKeyDown], ["beforeinput", onInput], ["pointerdown", keyboard.press], ["pointerup", onUp], ["pointercancel", onUp], ["click", onClick]];
+  for (const [name, listener] of listeners) target.addEventListener(name, listener, true);
+  return () => { for (const [name, listener] of listeners) target.removeEventListener(name, listener, true); };
 }
 
 // Arrow keys in a menu (#759): Down and Up move to the next or the previous

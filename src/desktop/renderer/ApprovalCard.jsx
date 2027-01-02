@@ -118,7 +118,7 @@ function ApprovalCard({ prompt, actor, onAnswer }) {
   // approves one. No button gets focus while the user is typing, and Approve
   // accepts nothing for a moment after the prompt appears.
   const careful = view.defaultAction === 'deny';
-  const armed = usePromptFocus(prompt.id, cardRef, careful ? denyRef : approveRef, !careful);
+  const armed = usePromptFocus(prompt.id, cardRef, careful ? denyRef : approveRef, { affirmative: !careful });
   const [always, setAlways] = useState(false);
   const alwaysRef = useRef(null);
   const returned = useRef(false);
@@ -192,7 +192,7 @@ function AlwaysAllowStep({ prompt, view, onAnswer, onBack }) {
   const cardRef = useRef(null);
   const backRef = useRef(null);
   const inviting = view.effect?.kind === 'invite_bot';
-  const armed = usePromptFocus(`${prompt.id}:always`, cardRef, backRef, false);
+  const armed = usePromptFocus(`${prompt.id}:always`, cardRef, backRef, { affirmative: false });
   const choice = (id, value, label, consequence) => <div className="approval-choice">
     <Button id={id} aria-disabled={!armed} aria-describedby={`always-scope ${id}-effect`} onClick={() => { if (armed) onAnswer(value); }}>{label}</Button>
     <p className="subtext" id={`${id}-effect`}>{consequence}</p>

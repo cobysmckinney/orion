@@ -24,8 +24,9 @@ const TOOLS = Object.freeze({
   search_files: "Text search", extract_document: "Document", read_document_excerpt: "Document", read_scanned_pages: "Document",
   web_search: "Web search", web_fetch: "Web page", app_read: "Connected app", delegate_task: "Subagent",
 });
-// Host names and IP addresses only: no port, sign-in, path or query.
-const HOST = /^(?:[a-z0-9_.-]{1,253}|\[[0-9a-f:.]{2,45}\])$/;
+// Host names and IP addresses only, with odd characters escaped and the port
+// of a sign-in prompt (src/browser/http-sign-in.js): no sign-in, path or query.
+export const HOST = /^(?=.{1,262}$)(?:(?:[a-z0-9_.-]|%[0-9A-F]{2})+|\[[0-9a-f:.]{2,45}\])(?::\d{1,5})?$/;
 
 export const isKnownCause = value => typeof value === "string" && Object.hasOwn(LABELS, value);
 export const isSignInCause = value => value === "sign_in_needed" || value === "sign_in_expired";
@@ -35,12 +36,15 @@ export const isUserCause = value => isSignInCause(value) || value === "needs_use
 const isAccount = id => typeof id === "string" && (id === "microsoft" || Object.hasOwn(APP_INFO, id));
 export const accountName = id => id === "microsoft" ? "Microsoft 365" : APP_INFO[id]?.name;
 
-// One cause with what it concerns: { cause, account? | site? | tool? }.
+// A site as texts name it. proxy: it is the network's proxy that asks.
+export const siteName = ({ site, proxy }) => proxy ? `the proxy ${site}` : site;
+
+// One cause with what it concerns: { cause, account? | site?, proxy? | tool? }.
 function causeOf(value) {
   if (!isKnownCause(value?.cause)) return { cause: OTHER_CAUSE };
-  const { cause, account, site, tool } = value;
+  const { cause, account, site, proxy, tool } = value;
   if (isAccount(account)) return { cause, account };
-  if (typeof site === "string" && HOST.test(site)) return { cause, site };
+  if (typeof site === "string" && HOST.test(site)) return { cause, site, ...(proxy === true && { proxy }) };
   if (typeof tool === "string" && Object.hasOwn(TOOLS, tool)) return { cause, tool };
   return { cause };
 }
@@ -66,9 +70,9 @@ export function causesKey(value) {
   return runCauses(value).filter(item => item.cause !== OTHER_CAUSE).map(causeText).sort().join("|");
 }
 
-export function causeText({ cause, account, site, tool }) {
+export function causeText({ cause, account, site, proxy, tool }) {
   if (!isKnownCause(cause)) return GENERAL_CAUSE_TEXT;
-  const target = accountName(account) ?? site ?? TOOLS[tool];
+  const target = accountName(account) ?? siteName({ site, proxy }) ?? TOOLS[tool];
   return LABELS[cause] + (target ? `: ${target}` : "");
 }
 

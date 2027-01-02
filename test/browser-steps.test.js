@@ -23,6 +23,9 @@ test("a change that ends at a sign-in is uncertain, and named by the site it was
   assert.deepEqual(lines([open(PORTAL), act("click", page(PORTAL)), act("snapshot", page(SIGN_IN, { content: "Sign in" }))]), ["click on portal.example?"]);
   assert.deepEqual(lines([open(PORTAL), act("click", page(PORTAL)), open("https://portal.example/list", page(SIGN_IN))]), ["click on portal.example?"]);
   assert.deepEqual(lines([open(PORTAL), act("click", page(PORTAL, { certificate_request: { site: "portal.example" } }))]), ["click on portal.example?"]);
+  for (const request of [{ site: "portal.example" }, { site: "sso.example:8443" }, { proxy: "proxy.example:3128" }]) {
+    assert.deepEqual(lines([open(PORTAL), act("click", page(PORTAL)), act("snapshot", page(PORTAL, { sign_in_request: request }))]), ["click on portal.example?"]);
+  }
   assert.deepEqual(lines([open(PORTAL), act("click", page(PORTAL)), act("show", { not_executed: true, error: "nobody", tab: "t1", needs_user: { site: "portal.example" } }, { wait: true })]),
     ["click on portal.example?"]);
   // The site's own sign-in, although the run then found a page that needs none.

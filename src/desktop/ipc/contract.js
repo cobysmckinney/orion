@@ -29,13 +29,14 @@ export const HISTORY_ATTACHMENT_ID = /^h[0-9a-f]{64}$/;
 export const BOOKMARK_ID = /^b[1-9][0-9]{0,8}$/;
 export const DOWNLOAD_ID = /^d[1-9][0-9]{0,8}$/;
 export const CERTIFICATE_REQUEST_ID = /^c[1-9][0-9]{0,8}$/;
+export const SIGN_IN_REQUEST_ID = /^s[1-9][0-9]{0,8}$/;
 export const HELP_TOPIC_ID = /^[a-z0-9-]{1,64}$/;
 export const PERMISSION_RULE_ID = /^[0-9a-f]{16}$/;
 export const ERROR_AREA = /^[a-z][a-z-]{0,29}$/;
 export const ID_PATTERNS = Object.freeze({
   REPLY_ID: /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/,
   CHAT_ID, BOT_ID, TAB_ID, ARTIFACT_ID, HISTORY_FILE_ID, HISTORY_ATTACHMENT_ID, BOOKMARK_ID, DOWNLOAD_ID,
-  CERTIFICATE_REQUEST_ID, HELP_TOPIC_ID, PERMISSION_RULE_ID,
+  CERTIFICATE_REQUEST_ID, SIGN_IN_REQUEST_ID, HELP_TOPIC_ID, PERMISSION_RULE_ID,
 });
 
 // A dictation recording: 16 kHz mono samples, at most five minutes.

@@ -15,7 +15,7 @@ import { forgetSharing } from "./shared-results.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { hasTaskThread, ownerOf } from "./bot-tasks.js";
 import { readContinueArgument, continueArgument, WAITING_OUTCOME, claimContinue, createDoneSteps, dropWait, endWait, finishContinue, joinChecks, joinFacts, markContinued, newEntry, noteSkipped, ranSince,
-  openContinue, ownerJob, skippedNote, startWaiting, unclaimContinue, waitCause, waitedFor, waitingNotice, waitingReport, waitOver } from "./waiting-runs.js";
+  gotPast, openContinue, ownerJob, skippedNote, startWaiting, unclaimContinue, waitCause, waitedFor, waitingNotice, waitingReport, waitOver } from "./waiting-runs.js";
 import { isWaiting, waitingEntries } from "./waiting-store.js";
 import { waitsForSignIn } from "./sign-in-wait.js";
 import { browserStepsText, createBrowserSteps } from "./browser-steps.js";
@@ -49,7 +49,7 @@ import { LOCK_PATH, INTERRUPTED_STATUS, INTERRUPTED_NOTE, interruptedRuns, recov
 export { acquireSchedulerLock, beatSchedulerLock, schedulerStatus } from "./scheduler-lock.js";
 import { HOST_RESULT_PREFIX, startsWithMarker } from "./context.js";
 import { NETWORK_WAIT_MINUTES } from "./schedule-preview.js";
-import { causesText, causeText, expiredSignIns, isUserCause, runCauses } from "./run-causes.js";
+import { causesText, causeText, expiredSignIns, isUserCause, runCauses, siteName } from "./run-causes.js";
 import { reportSignIns, reportSite, signInsReported, signInsWork, sitesWork } from "./sign-in-notices.js";
 import { rememberToolGroups, usedToolGroups } from "./used-tool-groups.js";
 
@@ -1233,7 +1233,7 @@ function continuePrompt(job, wait, agent) {
   const inBrowser = browserStepsText(wait.browser);
   const settled = waitCause(wait).cause === "needs_user" ? "what it asked of them should be done" : "they should be signed in";
   return `/continue ${task.taskId} SCHEDULED TASK "${job.name}" (id ${job.id}) goes on, started by Gizmo's scheduler at ${new Date().toLocaleString()}.\n` +
-    `The run stopped because ${wait.site} needed the user. They have chosen Continue, so open ${wait.site} again: ${settled} now. ` +
+    `The run stopped because ${siteName(wait)} needed the user. They have chosen Continue, so open ${wait.page ? "the page you needed" : wait.site} again: ${settled} now. ` +
     "Its earlier tabs are closed. If it still asks for the user, do not wait or try to get around it: end the run and report it.\n" +
     "What this run already did stays done, unless a step is uncertain. Do not do any of it again, also not in another way, and never send a form a second time." +
     (done.length ? ` Changes so far: ${describeActions(done, MAX_DONE_LISTED)}.` : "") +
@@ -1451,7 +1451,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     }
   }
   // The site the run waited for never showed a page: the run still needs it.
-  const unreached = wait && !steps.stop() && !steps.sites().has(wait.site) ? [waitCause(wait)] : [];
+  const unreached = wait && !steps.stop() && !gotPast(wait, steps.sites()) ? [waitCause(wait)] : [];
   const causes = runCauses([...(stoppedAtLimit ? [{ cause: "timed_out" }] : []), ...unreached, ...steps.causes(), ...(wait?.earlier?.causes ?? [])]);
   const signIns = expiredSignIns(causes);
   // A task with a history says what its steps missed as it is saved
